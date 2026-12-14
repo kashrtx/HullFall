@@ -15,7 +15,7 @@ const make = () => {
 
 const snap = (phys: ShipPhysics, simTime: number): ShipStateMsg => ({
   type: 'state', ack: 0, simTime, stepMs: 0, ...structuredClone(captureState(phys, true)),
-  events: { visuals: [], impacts: [], tears: [] },
+  events: { visuals: [], impacts: [], tears: [], blasts: [], ice: [], shatters: [] },
 });
 
 describe('worker state mirror', () => {

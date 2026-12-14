@@ -176,6 +176,10 @@ export class PhysicsHost {
     for (const ev of this.pendingEvents.splice(0)) {
       for (const v of ev.visuals) for (const f of this.phys.damage.onVisual) f(v);
       for (const im of ev.impacts) for (const f of this.phys.onSeabedImpact) f(im.pos, im.energy);
+      const ob = this.phys.obstacles;
+      for (const b of ev.blasts) for (const f of ob.onBlast) f(b.pos, b.kg, b.id);
+      for (const b of ev.ice) for (const f of ob.onIce) f(b.pos, b.energy, b.slide, b.deck);
+      for (const b of ev.shatters) for (const f of ob.onShatter) f(b.pos, b.size);
       for (const t of ev.tears) {
         const p = this.phys.pulls.find((q) => q.id === t.id);
         this.phys.pulls = this.phys.pulls.filter((q) => q.id !== t.id);

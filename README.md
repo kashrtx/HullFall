@@ -61,6 +61,10 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 - **Breaks anywhere, into any number of pieces** (up to 24, at least 6 m each). Every piece floats, floods, sinks and can be cut again, and the water comes in the moment she parts.
 - **Funnels and masts** come down when she lists, breaks or goes under, or when you knock them off. They pivot, snap their guy wires, hit the decks, go over the side and sink.
 - **Seabed** from 40 m to the real 3,800 m. Pieces strike it and are damaged.
+- **Icebergs** are solid, above the water and below it, with ledges that reach out under the surface.
+  - **A glancing blow** opens seams along her side, like the real one.
+  - **Head-on at full speed** her bow folds up by some 20 m, the first three to five compartments flood, and the ice is gouged and breaks. Small bergs she smashes.
+- **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
 - **The 1912 scenario:** the iceberg damage floods the bow, she breaks near the after expansion joint at about 02:09, and founders at 02:11 (historically 02:20).
 
 ### Destruction tools
@@ -68,14 +72,21 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 |---|---|
 | **Hammer** | Dents plating, pops rivets, tears bulkheads (water flows through). Batters funnels and masts off. |
 | **Slicer** | Cuts as you drag, wherever the blade goes: the hull, the deck, through funnels and masts. Cut a section through and it parts at once. |
-| **Explosion** | A charge in kg of TNT. Holes and deforms the plating, blows the deck open, throws funnels and masts. Underwater blasts too. |
+| **Explosion** | A charge in kg of TNT. Holes and deforms the plating, blows the deck open, throws funnels and masts. Underwater blasts too. Sets off mines. |
 | **Ice** | Drag an iceberg spur along the hull to open rivet seams, like 1912. |
 | **Flood / Drain** | Add or pump out water in any compartment. |
 | **Pull** | Pliers on a winch. Lift the bow and the weight aft bends the whole hull. Wave it up and down and she snaps. Haul sliced-off pieces out and set them down elsewhere, or tear off funnels and masts. |
 | **Throw** | Throws a steel ball (10 t to 20,000 t) where you click. The bow or side crumples round it, a funnel is flattened and folds over, decks and houses are holed. Grab a ball with **Pull**, even one lodged in her, and swing it as a wrecking ball. |
+| **Place** | Puts an iceberg or a mine where you click, drags it elsewhere, or removes it. |
+
+The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip them, cut them in two, blow them up or tow them.
 
 ### World and presentation
-- **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it.
+- **Re-enact 14 April 1912, 23:40** (button in the panel and in Settings → World): she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
+- **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
+- **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.
+- **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.
+- **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it. On a moonless night the water is black, and her lights and the stars show through the surface.
 - **Sky and weather:** sun from date, time and latitude; clouds, fog, rain and stars. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
 - **Post-processing:** bloom, sun shafts and lens glare. Dynamic resolution holds the frame rate.
 - **Cameras:** orbit, chase, bridge and free. The free camera dives underwater, flies fast at depth, and can auto-follow the piece still afloat.
@@ -98,7 +109,7 @@ Click once in the page (or press a key) to start the sound; browsers need a gest
 | Y | Watertight doors switch |
 | X | Cutaway view |
 | U / M / H | Show/hide bridge controls / metrics / all panels |
-| 0–8 | Tools: camera (no tool), hammer, slicer, explosion, ice, flood, drain, pull, throw |
+| 0–9 | Tools: camera (no tool), hammer, slicer, explosion, ice, flood, drain, pull, throw, place |
 | K | Fold / unfold the key guide |
 | Space | Pause |
 | Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. |
@@ -124,7 +135,6 @@ From the roadmap in [PLAN.md](PLAN.md):
 - Visible crumpling around blasts and tears.
 - Lifeboats, deckhouses and other parts that come off.
 - Water that reacts to the ship: cavitation at the screws, sloshing in flooded compartments, and a GPU wave grid so the hull and falling pieces push water aside.
-- The iceberg as a physical object.
 - Further out: a higher-detail model, replay and save, passengers and lifeboats, and a walkable interior.
 
 ## Layout
@@ -138,6 +148,7 @@ src/
   ship/HullMesh.ts          offsets → closed triangle meshes
   ship/HullProfile.ts       visible deck-edge line: islands, wells, sheer, promenade openings
   ship/ShipPhysics.ts       rigid pieces, hydro, mass, flooding, girder, breaks, pulls (headless)
+  ship/GroundContact.ts     hull against hilly ground, slopes and shores
   ship/ShipEntity.ts        physics + visuals + render interpolation; one clipped copy per piece
   sim/Hydrostatics.ts       exact pressure integration over the hull (clipped at the free surface)
   sim/Hydrodynamics.ts      damping, resistance, cross-flow drag
@@ -146,6 +157,9 @@ src/
   sim/Flooding.ts           flooding network (orifices, weirs, doors, bulkhead tears)
   sim/HullGirder.ts         weight/buoyancy curves, shear, bending, plastic bend, fatigue, deflection
   sim/HullDamage.ts         plate cells, dents, seams, tears, cuts, blasts, deck damage → openings
+  sim/Obstacles.ts          icebergs and mines: contact, crushing, calving, blasts
+  sim/IceShape.ts           shape of an iceberg, shared by physics and drawing
+  sim/Night1912.ts          the approach, the orders and the collision of 14 April 1912
   sim/Propulsion.ts         engines, turbine, propeller thrust, rudder
   sim/physics.worker.ts     the simulation loop on its own thread
   sim/PhysicsHost.ts        main-thread side: commands out, state in, main-thread fallback
@@ -158,11 +172,15 @@ src/
   render/CutawayView.ts     x-ray view with bulkheads, floodwater and breach markers
   render/Effects.ts         wash, wake, foam, smoke, steam, explosions, sparks, spray
   render/SinkingFx.ts       air bursts as the hull goes under
+  render/TerrainView.ts     seabed and land, drawn in tiles as you go
+  render/ObstacleView.ts    icebergs and mines
   render/PostFX.ts          bloom, sun shafts, glare, anti-aliasing
   render/AdaptiveResolution.ts  dynamic resolution
   render/CameraRig.ts       orbit / chase / bridge / free cameras
   world/Waves.ts            wave spectrum (one source of truth for visuals and physics)
   world/Ocean.ts            camera-centred ocean, foam, refraction, hull mask
+  world/Terrain.ts          seabed and land: one endless function of place, and the grid the hull touches
+  world/WorldObjects.ts     placing icebergs and mines, and remembering them
   world/Environment.ts      sun position, sky, clouds, fog, lighting
   world/EnvPresets.ts       weather presets + persistence
   world/Weather.ts          stars, rain

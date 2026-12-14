@@ -14,6 +14,9 @@ import { HullGirder, TITANIC_GIRDER } from '../sim/HullGirder';
 import { Propulsion } from '../sim/Propulsion';
 import { HullDamage } from '../sim/HullDamage';
 import { crushDepth } from '../sim/CrumpleField';
+import { Obstacles } from '../sim/Obstacles';
+import { GroundContact, type Touch } from './GroundContact';
+import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Terrain';
 
 /** A rope/crane pull on a hull point (the Pull tool). */
 export interface Pull {
@@ -127,6 +130,8 @@ const MIN_PIECE = 6;
 
 /** A section cut this far through (share of its lever-weighted plating) parts at once. */
 const SEVER_BREAK = 0.85;
+/** Running up a shore: least and most force of ploughing in (N), how far she may ride up on her way (m), and how fast (m/s). */
+const GROUND_MIN = 4e7, GROUND_MAX = 3.5e8, GROUND_RISE = 2.5, GROUND_LIFT = 1.2;
 /** Lateral bending capacity relative to vertical (the hull is wider than it is deep; estimate). */
 const LATERAL_CAPACITY = 1.6;
 
@@ -230,11 +235,20 @@ export class ShipPhysics {
    */
   seabedDepth = 3800;
   private readonly seabed: RAPIER.Collider;
+  /** Shape of the sea floor and the land (see setTerrain). */
+  private terrain: TerrainSettings = FLAT_TERRAIN;
+  readonly ground = new Ground(FLAT_TERRAIN, 3800);
+  private bedY = -3800;
   /**
-   * Height of the sea floor in use (m, world). Follows seabedDepth, except that it never rises
-   * above a wreck that is already deeper (picking a shallow depth after she has sunk past it).
+   * Height of the sea floor in use (m, world), the plain its hills stand on. Follows seabedDepth, except that it
+   * never rises above a wreck that is already deeper (picking a shallow depth after she has sunk past it).
    */
-  seabedY = -3800;
+  get seabedY() { return this.bedY; }
+  set seabedY(y: number) { this.bedY = y; this.ground.set(this.terrain, -y); }
+  /** Height of the ground at a world position (m). */
+  groundY(x: number, z: number) { return this.ground.at(x, z); }
+  /** Icebergs and mines. */
+  readonly obstacles: Obstacles;
   /** Contact events from Rapier (pass to world.step, then call postStep). */
   readonly events = new RAPIER.EventQueue(true);
   /** Fired when a hull piece strikes the seabed hard: world point, energy absorbed (J). */
@@ -242,6 +256,8 @@ export class ShipPhysics {
   /** Velocity of each hull piece at the end of preStep (before the rigid-body step). */
   /** When each piece last pressed on the sea floor. */
   private readonly touched = new WeakMap<HullSegment, number>();
+  /** Work done on each piece by dragging it along the ground since it last tore something (J). */
+  private readonly scraped = new WeakMap<HullSegment, number>();
   private preStepVel = new WeakMap<HullSegment, { lin: Vec3; ang: Vec3 }>();
   /** User weights (ship frame), shared out between the pieces after a break. */
   items: WeightItem[] = [];
@@ -251,6 +267,8 @@ export class ShipPhysics {
   private tick = 0;
   /** Damage changed since the strength was last worked out (recompute next step, not in 30 ticks). */
   private strengthDirty = false;
+  /** How much of her after and fore end has been folded up by running into something (m; see Obstacles). */
+  folded: [number, number] = [0, 0];
   /** Share of each girder station's section cut away by tools (holes, cuts, deck damage), 0–1. */
   private toolSev = new Float64Array(0);   // filled by updateStrengthFromDamage
   /** The same from the tools alone, without what working back and forth has cracked. */
@@ -306,6 +324,7 @@ export class ShipPhysics {
     this.addSidelightOpenings();
     this.damage = new HullDamage(this.hull, this.flooding, geom.compartments);
     this.damage.onVisual.push(() => { this.strengthDirty = true; });
+    this.obstacles = new Obstacles(this);
     mass.dynamic = this.flooding.weights();
 
     const T = p.designDraft;
@@ -338,7 +357,8 @@ export class ShipPhysics {
       .setLinearDamping(0)
       .setAngularDamping(0);
     const body = world.createRigidBody(desc);
-    // Sea floor: a flat static slab kept under the ship (the floating origin moves the ship, not it).
+    // Sea floor: a flat static slab kept under the ship (the floating origin moves the ship, not it). Where the
+    // ground is not flat, its own triangles are laid over it (layBed) and the slab waits below them.
     this.seabed = world.createCollider(
       RAPIER.ColliderDesc.cuboid(30000, 50, 30000).setTranslation(0, -this.seabedDepth - 50, 0).setFriction(0.8).setRestitution(0),
     );
@@ -357,6 +377,19 @@ export class ShipPhysics {
   get compartments() { return this.flooding.comps; }
   /** The ship, or the bow section once she has broken (keeps the original rigid body). */
   get body() { return this.segments[0].body; }
+  /**
+   * The piece that is "the ship" to her instruments, the sea and the map: all of her while whole; then the longest
+   * still afloat, or the longest when none is. (Not the foremost: that may be a scrap of her bow on the bottom.)
+   */
+  get main(): HullSegment {
+    if (this.segments.length === 1) return this.segments[0];
+    let best = this.segments[0], most = -1;
+    for (const sg of this.segments) {
+      const len = sg.xb - sg.xa, v = len + (len > 25 && this.worldCom(sg).y > -35 ? 1000 : 0);
+      if (v > most) { most = v; best = sg; }
+    }
+    return best;
+  }
   get massProps() { return this.segments[0].massProps; }
   get last() { return this.segments[0].last; }
   get broken() { return this.segments.length > 1; }
@@ -447,10 +480,10 @@ export class ShipPhysics {
 
   /** Set the ship moving ahead at this speed along her heading (sandbox shortcut). */
   setForwardSpeed(knots: number) {
-    const r = this.body.rotation();
+    const body = this.main.body, r = body.rotation();
     const fx = 1 - 2 * (r.y * r.y + r.z * r.z), fz = 2 * (r.x * r.z - r.w * r.y);
     const l = Math.hypot(fx, fz) || 1, v = knots * 0.514444;
-    this.body.setLinvel({ x: (fx / l) * v, y: 0, z: (fz / l) * v }, true);
+    body.setLinvel({ x: (fx / l) * v, y: 0, z: (fz / l) * v }, true);
   }
 
   /** Floating origin: move the ship by (−dx, −dz) without disturbing its motion. */
@@ -460,6 +493,39 @@ export class ShipPhysics {
       sg.body.setTranslation({ x: t.x - dx, y: t.y, z: t.z - dz }, false);
     }
     for (const p of this.pulls) { p.target.x -= dx; p.target.z -= dz; }
+    this.ground.origin.x += dx; this.ground.origin.z += dz;
+    this.obstacles.shiftOrigin(dx, dz);
+  }
+
+  /** Change the shape of the sea floor and the land. Whatever the new ground would bury is set down on top of it. */
+  setTerrain(s: TerrainSettings) {
+    this.terrain = { ...s };
+    this.ground.set(this.terrain, -this.bedY);
+    for (const b of this.obstacles.bergs) b.aground = false;
+    let lift = 0;
+    for (const sg of this.segments) lift = Math.max(lift, this.buried(sg));
+    if (lift > 0.5) for (const sg of this.segments) {
+      const t = sg.body.translation();
+      sg.body.setTranslation({ x: t.x, y: t.y + lift, z: t.z }, true);
+      sg.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    }
+  }
+
+  /** How far a piece is into the ground (m): its keel and its deck, along its length. */
+  private buried(sg: HullSegment): number {
+    const t = sg.body.translation(), r = sg.body.rotation() as Quat;
+    let deep = 0;
+    for (let i = 0; i <= 12; i++) {
+      const x = sg.xa + ((sg.xb - sg.xa) * i) / 12, hb = this.hull.halfBreadth(Math.max(0, Math.min(this.p.lengthBP, x)), 8);
+      for (const [y, z] of [[0, 0], [2, hb], [2, -hb], [18, hb], [18, -hb]]) { const w = rotate(r, v3(x, y, z)); deep = Math.max(deep, this.ground.at(w.x + t.x, w.z + t.z) - w.y - t.y); }
+    }
+    return deep;
+  }
+
+  /** The flat floor follows her; hilly ground is GroundContact's, and the floor waits out of the way below it. */
+  private layBed() {
+    const t = this.segments[0].body.translation();
+    this.seabed.setTranslation({ x: t.x, y: this.ground.flat ? this.bedY - 50 : this.bedY - 2000, z: t.z });
   }
 
   reset() {
@@ -475,6 +541,9 @@ export class ShipPhysics {
     this.damage.reset();
     this.pulls = [];
     this.founderedAt = null;
+    this.obstacles.reset();
+    this.contact = null;
+    this.borne = 0;
     this.body.setTranslation({ x: -this.p.lengthBP / 2, y: -T, z: 0 }, true);
     this.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -491,6 +560,7 @@ export class ShipPhysics {
   repairHull() {
     this.flooding.reset(this.hullBreak?.openings ?? []);
     this.damage.reset();
+    this.obstacles.mend();
     this.clearWear();
     if (!this.broken) this.girder.resetStrength();
     this.pulls = [];
@@ -508,8 +578,9 @@ export class ShipPhysics {
   }
 
   /** Opens the 1912 iceberg damage on the starboard side. */
-  applyIcebergDamage1912(simTime: number) {
-    for (const dmg of DAMAGE_1912) {
+  /** @param only that one of the six openings, counted from the bow (all of them otherwise). */
+  applyIcebergDamage1912(simTime: number, only?: number) {
+    for (const dmg of only === undefined ? DAMAGE_1912 : DAMAGE_1912.slice(only, only + 1)) {
       const c = this.compartments.find((cc) => cc.name === dmg.compartment);
       if (!c) continue;
       // Boiler room 5 was holed just aft of bulkhead E; elsewhere use the middle of the compartment.
@@ -537,10 +608,15 @@ export class ShipPhysics {
     this.tick++;
     {
       const want = -this.seabedDepth;
-      if (want < this.seabedY || this.segments.every((sg) => this.worldCom(sg).y > want + 15)) this.seabedY = want;
-      const t = this.segments[0].body.translation();
-      this.seabed.setTranslation({ x: t.x, y: this.seabedY - 50, z: t.z });
+      if (want < this.seabedY) this.seabedY = want;
+      else if (want > this.seabedY && this.segments.every((sg) => this.worldCom(sg).y > want + 15)) {
+        // (Not up through a wreck lying where the new hills would be.)
+        const next = this.ground.flat ? null : new Terrain(this.terrain, -want), o = this.ground.origin;
+        if (!next || this.segments.every((sg) => { const c = this.worldCom(sg); return c.y > next.height(c.x + o.x, c.z + o.z) + 15; })) this.seabedY = want;
+      }
+      this.layBed();
     }
+    this.obstacles.step(dt, simTime);
     const poses = this.segments.map((sg) => this.poseOf(sg));
     this.flooding.step(dt, poses[0], field, simTime, poses);
     for (const sg of this.segments) {
@@ -715,6 +791,11 @@ export class ShipPhysics {
       if (!m) this.preStepVel.set(sg, (m = { lin: v3(), ang: v3() }));
       m.lin.x = l.x; m.lin.y = l.y; m.lin.z = l.z; m.ang.x = a.x; m.ang.y = a.y; m.ang.z = a.z;
     }
+    this.aground.clear();
+    if (!this.ground.flat) {
+      this.contact ??= new GroundContact(this.hull, this.ground, this.p.lengthBP);
+      for (const sg of this.segments) { const t = this.contact.solve(sg, dt); if (t) this.aground.set(sg, t); }
+    }
   }
 
   /**
@@ -723,17 +804,12 @@ export class ShipPhysics {
    * the contact points as blows to the shell — dents, sprung seams and tears as for any other impact.
    */
   postStep(dt: number, simTime: number) {
-    this.collectSeabedSupport(dt);
+    this.pressing = 0;
     this.events.drainContactForceEvents((e) => {
       const h1 = e.collider1(), h2 = e.collider2();
       if (h1 !== this.seabed.handle && h2 !== this.seabed.handle) return;
       const sg = this.segments.find((g) => g.collider.handle === h1 || g.collider.handle === h2);
       if (!sg) return;
-      const since = simTime - (this.touched.get(sg) ?? Infinity), lying = since >= 0 && since < LYING;
-      this.touched.set(sg, simTime);
-      const J = e.totalForceMagnitude() * dt;
-      const mass = sg.massProps.mass;
-      const rot = sg.body.rotation() as Quat, pos = sg.body.translation();
       const pts: Vec3[] = [];
       this.world.contactPair(this.seabed, sg.collider, (m) => {
         for (let i = 0; i < m.numSolverContacts(); i++) {
@@ -741,7 +817,25 @@ export class ShipPhysics {
           if (p) pts.push(v3(p.x, p.y, p.z));
         }
       });
-      if (!pts.length) return;
+      if (pts.length) this.struckGround(sg, pts, e.totalForceMagnitude() * dt, v3(0, 1, 0), simTime);
+    });
+    for (const [sg, t] of this.aground) {
+      this.pressing = t.J / dt;
+      // (Rough ground touches her in many places at once: a dozen of them tell.)
+      const k = Math.max(1, t.pts.length / 12), pts = t.pts.filter((_, i) => Math.floor(i / k) !== Math.floor((i - 1) / k));
+      if (t.J / dt > 1e6) { const pre = this.preStepVel.get(sg); if (pre) this.runAground(sg, pts, t.up, pre.lin, dt, simTime); this.struckGround(sg, pts, t.J, t.up, simTime); }
+    }
+    this.collectSeabedSupport(dt);
+  }
+  /** Pieces touching hilly ground this step. */
+  private aground = new Map<HullSegment, Touch>();
+  private contact: GroundContact | null = null;
+
+  /** A piece has been pushed by the ground at these points (world), all together by J (N·s) along `up`. */
+  private struckGround(sg: HullSegment, pts: Vec3[], J: number, up: Vec3, simTime: number) {
+      const since = simTime - (this.touched.get(sg) ?? Infinity), lying = since >= 0 && since < LYING;
+      this.touched.set(sg, simTime);
+      const mass = sg.massProps.mass, rot = sg.body.rotation() as Quat, pos = sg.body.translation();
       // The contact impulse also carries the static support of a wreck lying on the bottom, which
       // grows with the step (dt² in J²/2m): at high time scales a resting wreck would "strike" every
       // step. Cap it by the kinetic energy of the fastest contact point going down before the step.
@@ -750,9 +844,21 @@ export class ShipPhysics {
       if (pre) {
         const c = this.worldCom(sg);
         for (const p of pts) {
-          const rx = p.x - c.x, rz = p.z - c.z;
-          const vy = pre.lin.y + pre.ang.z * rx - pre.ang.x * rz; // (ω × r)·ŷ
-          vDown = Math.max(vDown, -vy);
+          const rx = p.x - c.x, ry = p.y - c.y, rz = p.z - c.z;
+          const vx = pre.lin.x + pre.ang.y * rz - pre.ang.z * ry, vy = pre.lin.y + pre.ang.z * rx - pre.ang.x * rz, vz = pre.lin.z + pre.ang.x * ry - pre.ang.y * rx;
+          vDown = Math.max(vDown, -(vx * up.x + vy * up.y + vz * up.z));
+        }
+        // Dragged along the bottom: the friction tears at her plating as she goes.
+        const slide = Math.hypot(pre.lin.x, pre.lin.z);
+        if (slide > 0.7) {
+          const g = (this.scraped.get(sg) ?? 0) + 0.1 * J * slide;
+          this.scraped.set(sg, g);
+          if (g > 3e6) {
+            this.scraped.set(sg, 0);
+            const p = pts[this.tick % pts.length], l = rotateInv(rot, v3(p.x - pos.x, p.y - pos.y, p.z - pos.z));
+            const x = Math.max(sg.xa, Math.min(sg.xb - 2, l.x)), y = Math.max(0.3, Math.min(this.damage.yMax - 0.3, l.y)), s = Math.sign(l.z || 1);
+            this.damage.rub(v3(x, y, s * this.hull.halfBreadth(x, y)), v3(x + 2, y, s * this.hull.halfBreadth(x + 2, y)), g / 2, 1, simTime);
+          }
         }
       }
       const E = Math.min((J * J) / (2 * mass), 0.5 * mass * vDown * vDown);
@@ -776,10 +882,52 @@ export class ShipPhysics {
         mid.x += l.x / pts.length; mid.y += l.y / pts.length; mid.z += l.z / pts.length;
         x0 = Math.min(x0, l.x); x1 = Math.max(x1, l.x);
       }
-      const into = rotateInv(rot, v3(0, 1, 0)), depth = crushDepth(E, x1 - x0);
+      const into = rotateInv(rot, up), depth = crushDepth(E, x1 - x0);
       if (depth > 0.1) this.damage.crush({ x: mid.x, y: mid.y, z: mid.z, dx: into.x, dy: into.y, dz: into.z, depth: Math.min(depth, 12), radius: 5 + (x1 - x0) / 2 });
       for (const f of this.onSeabedImpact) f(pts[0], E);
-    });
+  }
+  /** Force between the (whole) hull and rough ground this step (N), and as the girder feels it. */
+  private pressing = 0;
+  private borne = 0;
+  private lies: Touch | null = null;
+  /** Work done on each piece by running it aground since it was last told of (J). */
+  private ploughed = new WeakMap<HullSegment, number>();
+
+  /**
+   * Run up a shore at speed, she does not ride it like a ramp: her forefoot ploughs into it and folds, and that is where
+   * her way goes. The steeper the shore the sooner she is stopped; what lift is left is a few metres.
+   */
+  private runAground(sg: HullSegment, pts: Vec3[], up: Vec3, v: Vec3, dt: number, simTime: number) {
+    const way = Math.hypot(v.x, v.z), climb = way > 0.1 ? -(v.x * up.x + v.z * up.z) / way / Math.max(0.2, up.y) : 0;
+    const mass = sg.massProps.mass, b = sg.body, at = v3();
+    for (const p of pts) { at.x += p.x / pts.length; at.y += p.y / pts.length; at.z += p.z / pts.length; }
+    if (way < 0.4 || climb < 0.01 || -v.y > way) return;
+    const F = Math.min(GROUND_MAX, Math.max(GROUND_MIN, (0.5 * mass * way * way * climb) / GROUND_RISE)), J = Math.min(F * dt, 0.5 * mass * way);
+    // (The push is against her whole length, near enough level with her middle: it stops her, it does not trip her up.)
+    const c = this.worldCom(sg);
+    b.applyImpulseAtPoint({ x: (-v.x / way) * J, y: 0, z: (-v.z / way) * J }, { x: at.x, y: c.y, z: at.z }, true);
+    // What is driven up faster than this has ground and plating giving way under it instead.
+    const l = b.linvel(), a = b.angvel(), rx = at.x - c.x, rz = at.z - c.z, vy = l.y + a.z * rx - a.x * rz;
+    if (vy > GROUND_LIFT) {
+      const q = rotateInv(b.rotation() as Quat, v3(-rz, 0, rx)), I = sg.massProps.inertia;
+      const inv = 1 / mass + (q.x * q.x) / I.x + (q.y * q.y) / I.y + (q.z * q.z) / I.z;
+      b.applyImpulseAtPoint({ x: 0, y: -(vy - GROUND_LIFT) / inv, z: 0 }, { x: at.x, y: c.y, z: at.z }, true);
+    }
+    const W = (this.ploughed.get(sg) ?? 0) + J * way;
+    this.ploughed.set(sg, W);
+    if (W < 1.2e8) return;
+    this.ploughed.set(sg, 0);
+    const pos = b.translation(), rot = b.rotation() as Quat, p = rotateInv(rot, v3(at.x - pos.x, at.y - pos.y, at.z - pos.z));
+    const d = rotateInv(rot, v3((-v.x / way) * 0.8, 0.6, (-v.z / way) * 0.8));
+    // Her bottom takes it: driven up and back where it bears, scraped bare and sprung along what slides over the ground.
+    let x0 = Infinity, x1 = -Infinity;
+    const on = pts.map((w) => { const l = rotateInv(rot, v3(w.x - pos.x, w.y - pos.y, w.z - pos.z)); x0 = Math.min(x0, l.x); x1 = Math.max(x1, l.x); return l; });
+    this.damage.crush({ x: p.x, y: p.y, z: p.z, dx: d.x, dy: d.y, dz: d.z, depth: Math.min(2.5, (0.45 * W) / F), radius: 7 + Math.min(15, (x1 - x0) / 2) });
+    for (const l of on.slice(0, 6)) for (const s of Math.abs(l.z) < 0.5 ? [-1, 1] : [Math.sign(l.z)]) {
+      const a = Math.max(sg.xa + 0.2, l.x - 7), e = Math.min(sg.xb - 0.2, l.x + 3), y = Math.max(0.3, Math.min(12, l.y + 0.4));
+      if (e > a) this.damage.rub(v3(a, y, s * this.hull.halfBreadth(a, y)), v3(e, y, s * this.hull.halfBreadth(e, y)), (0.015 * W) / 10 / Math.min(6, on.length), 1.2, simTime);
+    }
+    for (const f of this.onSeabedImpact) f(at, 0.3 * W);
   }
 
   /**
@@ -793,6 +941,14 @@ export class ShipPhysics {
     const sg = this.segments[0];
     const pts = this.supportPts;
     pts.length = 0;
+    if (!this.ground.flat) {
+      // (A blow of a few hundredths of a second does not bend a ship: she feels what she is left lying on.)
+      this.borne += (Math.min(this.pressing, 4e8) - this.borne) * Math.min(1, dt / 1.5);
+      const t = (this.lies = this.aground.get(sg) ?? (this.borne > 1e6 ? this.lies : null)), all = t ? t.f.reduce((a, b) => a + b, 0) : 0;
+      if (t && all > 0) t.x.forEach((x, i) => pts.push({ x, f: (t.f[i] * this.borne) / all }));
+      this.girder.setSupport(pts);
+      return;
+    }
     this.world.contactPair(this.seabed, sg.collider, (m, flipped) => {
       for (let i = 0; i < m.numContacts(); i++) {
         const imp = m.contactImpulse(i);
@@ -986,6 +1142,11 @@ export class ShipPhysics {
         const f = 1 - Math.abs(g.p.x0 + k * g.dx - h.x) / h.reach;
         if (f > 0) g.strength[k] = Math.max(0.08, g.strength[k] * (1 - h.loss * Math.min(1, f * 1.5)));
       }
+    }
+    // An end folded up against something is crumpled steel, not cut steel: it holds together.
+    for (let k = 0; k <= g.n; k++) {
+      const x = g.p.x0 + k * g.dx;
+      if (x < g.p.x0 + this.folded[0] || x > g.p.x1 - this.folded[1]) g.strength[k] = Math.max(g.strength[k], 0.45);
     }
     if (this.cutSev.length !== g.n + 1) this.cutSev = new Float64Array(g.n + 1);
     for (let k = 0; k <= g.n; k++) this.cutSev[k] = Math.max(0, Math.min(1, (1 - g.strength[k]) / 0.9));
@@ -1343,25 +1504,26 @@ export class ShipPhysics {
   }
 
   telemetry(simTime: number): ShipTelemetry {
-    const rot = this.body.rotation() as Quat;
-    const t = this.body.translation();
+    const sg = this.main, rot = sg.body.rotation() as Quat;
+    const t = sg.body.translation();
     const xAxis = rotate(rot, v3(1, 0, 0));
     const zAxis = rotate(rot, v3(0, 0, 1));
     const keelAt = (x: number) => -(rotate(rot, v3(x, 0, 0)).y + t.y);
-    const v = this.body.linvel();
-    const draftFwd = keelAt(this.p.lengthBP), draftAft = keelAt(0);
+    const v = sg.body.linvel();
+    const draftFwd = keelAt(Math.min(sg.xb, this.p.lengthBP)), draftAft = keelAt(Math.max(sg.xa, 0));
     const f = this.flooding;
     return {
       speedKn: Math.hypot(v.x, v.z) / 0.514444,
-      headingDeg: ((Math.atan2(xAxis.z, xAxis.x) * 180) / Math.PI + 360) % 360,
+      // (Standing nearly on end, her length points nowhere on the compass; which way her beam lies still tells.)
+      headingDeg: (((Math.hypot(xAxis.x, xAxis.z) > 0.35 ? Math.atan2(xAxis.z, xAxis.x) : Math.atan2(-zAxis.x, zAxis.z)) * 180) / Math.PI + 360) % 360,
       heelDeg: (-Math.asin(Math.max(-1, Math.min(1, zAxis.y))) * 180) / Math.PI,
       trimDeg: (-Math.asin(Math.max(-1, Math.min(1, xAxis.y))) * 180) / Math.PI,
       draftFwd, draftAft, draftMean: (draftFwd + draftAft) / 2,
-      massT: this.massProps.mass / 1000,
-      buoyancyT: this.last ? this.last.force.y / G / 1000 : 0,
+      massT: sg.massProps.mass / 1000,
+      buoyancyT: sg.last ? sg.last.force.y / G / 1000 : 0,
       floodT: (f.totalWater * RHO_SEA) / 1000,
       inflowTps: (f.totalInflowRate * RHO_SEA) / 1000,
-      kg: this.massProps.com.y,
+      kg: sg.massProps.com.y,
       gm: this.intactGM(),
       sinceDamage: f.damageTime === null ? null : simTime - f.damageTime,
       foundered: this.founderedAt !== null,

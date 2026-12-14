@@ -354,7 +354,7 @@ Decision (after M4): only the Titanic itself is worked on until it is right. The
 | **S4** | Ship-side collision response (part of old M5) | Minorsky collision energy into the damage model; grounding and the iceberg contact as a damage source. |
 | **Perf** | Every step | Frame time measured before and after each step. Physics stays inside its budget. |
 
-Deferred until the ship is finished: mines and torpedoes as world objects, the FFT ocean, replay/save, passengers and lifeboat launching, the walkable interior. Other ships are dropped (decision 10).
+Deferred until the ship is finished: torpedoes, the FFT ocean, replay/save, passengers and lifeboat launching, the walkable interior. Other ships are dropped (decision 10).
 
 #### S1 — Exterior model (done for now; a higher-fidelity model is on the later list)
 
@@ -781,7 +781,7 @@ Still to do for collisions:
 | S1 Exterior model | Done (procedural). A higher-fidelity model is deferred. |
 | S2 Hull girder & breakup | Done: progressive failure (bend, crack, break), seabed, physics worker, and breaking into any number of pieces. |
 | S3 Ship detail pass | Mostly done: lights and their failure, interior decks and bulkheads, floodwater, air bursts, funnels and masts coming down. Not yet: refined smoke and propeller wash. |
-| S4 Collision response | Part done: seabed strikes and thrown weights damage and crumple the hull; funnels crumple and collide with it. Not yet: the iceberg as a physical object. |
+| S4 Collision response | Done: seabed strikes and thrown weights damage and crumple the hull; funnels crumple and collide with it. Icebergs and mines are physical objects (below). |
 | Destruction sandbox | Done: hammer, drag slicer, explosion, pliers pull, thrown weights and wrecking ball; bulkhead tears; deck damage; parts knocked off; cut, wrench or fatigue her into pieces anywhere. |
 | Environment & camera | Done: presets and settings persist; free camera dives and flies fast at depth; seabed from 40 m to 3,800 m. |
 | Perf | Ongoing. Measured at each step (table in §9). Latest: ≈ 178 fps whole, ≈ 110 fps in 5 pieces at 1080p on the dev machine. |
@@ -801,13 +801,21 @@ Still to do for collisions:
    - **A GPU wave grid around the ship.** A heightfield of ≈ 512 × 512 cells over ≈ 600 m (≈ 1.2 m cells) that follows her. The hull's change of displaced volume under each cell pushes water, giving a real bow wave, Kelvin wake and wash, and waves from falling funnels and plunging pieces. Propeller wash adds momentum and foam. Its heights are added to the analytic waves for the ocean shader, and read back one frame late (a few hundred samples) for buoyancy, so pieces rock in each other's waves. Budget ≈ 0.3–0.5 ms GPU. Limits: no overturning breakers, and water over the deck stays approximate. Spray comes from short-lived particles where the grid moves violently.
    - Optional later: a small grid per compartment, only for the cutaway or walkable interior room in view.
 9. **Higher-fidelity model:** test-fit the MIT-licensed KantLex GLB parts (https://github.com/KantLex/3D-Titanic-Model): superstructure, funnels, masts, boats, perhaps interior rooms. Keep our hull shell, which the physics, waterline, dents and ocean mask are fitted to. The materials need the bend shader, and the smoke and screw positions need re-matching.
-10. **S4 collision response:** the iceberg as a physical object; Minorsky energy for ship–ice contact feeding the damage model.
+10. **Ice and ground, further:** bergs that roll over when they lose ice, ground that keeps the furrow she ploughed.
 11. **S3 remainder:** refined funnel smoke and propeller wash.
 12. **More speed:** run pieces on separate threads after a break, or move pressure integration to the GPU (compute shader). Either would lift the ≈ 100× ceiling, which many pieces lower.
-13. **Deferred world features:** mines and torpedoes, FFT ocean, replay and save, passengers and lifeboats, walkable interior (M5, M7–M10). NPC ships and other ships are dropped (decision 10).
+13. **Deferred world features:** torpedoes, FFT ocean, replay and save, passengers and lifeboats, walkable interior (M5, M7–M10). NPC ships and other ships are dropped (decision 10).
 
 ### Working rule: research before designing
 Before building anything whose real appearance or behaviour isn't certain, we search the web and check reputable sources first. That covers telegraph faces, wheelhouse layout, livery details, davit types, engine sounds, lifeboat procedures and so on. Good sources include encyclopedia-titanica, historical society archives, museum collections such as the Ulster Folk Museum and National Maritime Museum, Harland & Wolff drawings, and the British and US inquiry transcripts. Where sources disagree, the choice and its source are noted in the ship data.
+
+### Seabed, land, icebergs, mines and the 1912 collision
+- **Ground is a function of place** (`world/Terrain.ts`): no map and no edge. Islands come from a hashed 4.2 km grid. The physics and the drawing use the same 10 m grid; the drawing makes tiles as needed, within a few ms a frame.
+- **Ground contact is ours** (`ship/GroundContact.ts`), not Rapier's heightfield. A heightfield is a skin without thickness: a ship driven into it at speed went 5–9 m through, lost contact and was thrown out again. Points of her skin are tested against the ground instead, solved together with friction, and the ground gives way when overloaded. Run ashore at 22 kn she stops within about 100 m with her bow some 4–5 m up, and lies still.
+- **Ice contact** (`sim/Obstacles.ts`): crushing pressure over the plating touched. End on, she folds up by about 20 m (the designers' man in 1912 reckoned 80–100 ft), the first three to five compartments flood and she floats. The ice is cut away where she drives in, and lumps break off.
+- **A folded end is crumpled, not cut:** it keeps 45 % of its strength, or the girder took it for severed and the bow fell off.
+- **1912** (`sim/Night1912.ts`): the approach, the orders and the turn are simulated. What the ice opened in her is the documented damage, so the sinking keeps its calibrated timeline.
+- **Under water at night** there is no light but hers and the lamp. The surface from below refracts what stands above it by following the bent ray through the depth buffer.
 
 ---
 

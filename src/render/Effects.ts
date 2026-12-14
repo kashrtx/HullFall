@@ -341,9 +341,10 @@ export class Effects {
       }
       if (kind === 'hammer') for (let i = 0; i < 4; i++) this.smoke.emit(p.x, p.y, p.z, n.x * 2 + R(), 1, n.z * 2 + R(), 3, 0.6, 0.6, 0.35);
     } else if (kind === 'ice') {
-      for (let i = 0; i < 6; i++) {
-        const v = n.clone().multiplyScalar(1 + Math.random() * 3).add(new THREE.Vector3(R() * 2, Math.random() * 2, R() * 2));
-        this.spray.emit(p.x, p.y, p.z, v.x, v.y, v.z, 1.5 + Math.random(), 0.3 + Math.random() * 0.4, 0.2, 0.9);
+      const big = Math.sqrt(scale);
+      for (let i = 0; i < Math.min(90, 6 * scale); i++) {
+        const v = n.clone().multiplyScalar(1 + Math.random() * 3).add(new THREE.Vector3(R() * 2, Math.random() * 2, R() * 2)).multiplyScalar(0.6 + 0.4 * big);
+        this.spray.emit(p.x + R() * big, p.y + R() * big, p.z + R() * big, v.x, v.y, v.z, 1.5 + Math.random(), (0.3 + Math.random() * 0.4) * (0.7 + 0.3 * big), 0.2 * big, 0.9);
       }
     }
   }
@@ -458,8 +459,8 @@ export class Effects {
     // Once she has broken, the screws and the stem are on different pieces, each with its own motion.
     const aft = phys.segments[phys.segments.length - 1].body, ar = aft.rotation(), av = aft.linvel();
     const aftFwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(ar.x, ar.y, ar.z, ar.w));
-    const v = phys.body.linvel();
-    const rot = phys.body.rotation();
+    const v = phys.main.body.linvel();
+    const rot = phys.main.body.rotation();
     const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w));
     const extra = this.surfaceExtra;
     const surf = extra ? (x: number, z: number) => this.waves.height(x, z, simTime) + extra(x, z) : (x: number, z: number) => this.waves.height(x, z, simTime);

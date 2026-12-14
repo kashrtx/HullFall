@@ -9,6 +9,8 @@ import { CRUSH_FORCE } from '../sim/CrumpleField';
 export interface Struck { world: THREE.Vector3; local: THREE.Vector3; normal: THREE.Vector3; dist: number; kind: 'hull' | 'deck' | 'part'; part: { part: unknown; body: unknown; label: string; size: number; funnel: number } | null }
 
 export interface Ball {
+  /** On its way to where it was thrown: a place on a piece of her (or in the world), along a line of sight, time left (s). */
+  aim: { g: THREE.Object3D | null; at: THREE.Vector3; dir: THREE.Vector3; speed: number; T: number; left: number } | null;
   /** On the winch's rope: where it is hauled to (world), and with how much force. */
   rope: { target: THREE.Vector3; force: number; line: THREE.Line } | null;
   /** How far it has ploughed through her since it last tore something (m). */
@@ -45,7 +47,7 @@ const G = 9.81, STEEL = 7850, SEA = 1025, MAX = 12, SHIP = 5.3e7;
 export class Thrown {
   readonly group = new THREE.Group();
   readonly balls: Ball[] = [];
-  onHit: ((at: THREE.Vector3, energy: number) => void) | null = null;
+  onHit: ((at: THREE.Vector3, energy: number, what?: 'ice') => void) | null = null;
   private readonly geo = new THREE.SphereGeometry(1, 40, 28);
   private readonly mat = new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.45, metalness: 0.7 });
   private warmer: THREE.Mesh | null;
@@ -67,16 +69,24 @@ export class Thrown {
   static radius(mass: number) { return Math.cbrt((3 * mass) / (4 * Math.PI * STEEL)); }
 
   /** Throw `mass` kg at `speed` m/s (as it arrives) to a point, along a line of sight. It starts a couple of seconds off. */
-  throwAt(target: THREE.Vector3, dir: THREE.Vector3, eye: THREE.Vector3, mass: number, speed: number) {
-    const r = Thrown.radius(mass), d = target.distanceTo(eye), run = Math.min(Math.max(d - r - 2, 4 * r), Math.max(45, speed * 2));
+  throwAt(target: THREE.Vector3, dir: THREE.Vector3, eye: THREE.Vector3, mass: number, speed: number, atShip = true) {
+    const r = Thrown.radius(mass), d = target.distanceTo(eye);
+    // A second and a half off, whatever the speed: a slow one started far out would have to be lobbed over her.
+    const run = Math.min(Math.max(d - r - 2, 4 * r), THREE.MathUtils.clamp(speed * 1.5, 3 * r + 6, 130));
     const T = run / speed, mesh = new THREE.Mesh(this.geo, this.mat);
     mesh.scale.setScalar(r);
     mesh.castShadow = mesh.receiveShadow = true;
-    // Aimed to come in along the line of sight, allowing for the fall and for the ship's own way.
-    const drift = this.ship.velocityAt(target, this.ship.group.worldToLocal(target.clone()).x);
-    const v = dir.clone().multiplyScalar(speed).add(drift);
+    let g: THREE.Object3D | null = null, at = target.clone();
+    if (atShip) {
+      let off = Infinity;
+      for (const pc of this.ship.pieceRefs()) {
+        const l = pc.g.worldToLocal(target.clone()), o = Math.max(pc.xa - l.x, l.x - pc.xb, 0) + Math.abs(l.z) + Math.abs(l.y - 12);
+        if (o < off) { off = o; g = pc.g; at = l; }
+      }
+    }
+    const v = dir.clone().multiplyScalar(speed);
     v.y += (G * T) / 2;
-    const b: Ball = { mesh, r, m: mass, p: target.clone().addScaledVector(dir, -run), v, wet: false, rope: null, ploughed: 0, crush: null, held: null, tube: null, free: 0, lastPart: null };
+    const b: Ball = { aim: { g, at, dir: dir.clone(), speed, T, left: T }, mesh, r, m: mass, p: target.clone().addScaledVector(dir, -run), v, wet: false, rope: null, ploughed: 0, crush: null, held: null, tube: null, free: 0, lastPart: null };
     this.group.add(mesh);
     this.balls.push(b);
     if (this.balls.length > MAX) this.drop(this.balls[0]);
@@ -179,7 +189,7 @@ export class Thrown {
       const n = Math.min(12, Math.ceil(dt * 90));
       for (let i = 0; i < n; i++) this.step(b, dt / n);
       this.place(b);
-      if (b.p.y < Math.max(this.ship.phys.seabedY - 2 * b.r, -450)) this.drop(b);
+      if (b.p.y < -1500) this.drop(b);
     }
   }
 
@@ -200,6 +210,22 @@ export class Thrown {
       // She has leaned over too far: it rolls off.
       b.v.copy(this.ship.velocityAt(b.p, b.held.x)); b.held = null; b.free = 2;
     }
+    if (b.aim) {
+      // It meets the very place it was aimed at, wherever she has carried that by then: the arc is as seen from her.
+      const a = b.aim, to = this.t[0].copy(a.at), go = a.g ? this.ship.velocityAt(a.g.localToWorld(to), a.at.x) : new THREE.Vector3(), s = Math.max(0, a.left);
+      b.p.copy(to).addScaledVector(a.dir, -a.speed * s);
+      b.p.y += (G / 2) * s * (a.T - s);
+      b.v.copy(a.dir).multiplyScalar(a.speed).add(go);
+      b.v.y -= (G / 2) * (a.T - 2 * s);
+      a.left -= h;
+      if (a.left < 0 || b.rope) b.aim = null;
+      if (this.afloat(b, h)) return;
+      const hit = this.meet(b, h);
+      if (!hit) return;
+      b.aim = null;
+      this.touch(b, hit, h);
+      return;
+    }
     // Flight, and the sea.
     const sea = this.waves.height(b.p.x, b.p.z, this.simTime()), sub = THREE.MathUtils.clamp((sea - b.p.y + b.r) / (2 * b.r), 0, 1);
     const V = (4 / 3) * Math.PI * b.r ** 3, speed = b.v.length();
@@ -211,12 +237,18 @@ export class Thrown {
       const at = this.within(b);
       if (at) { this.plough(b, at, h); return; }
     }
+    if (this.afloat(b, h)) return;
     b.free -= h;
     if (b.free > 0) { b.p.addScaledVector(b.v, h); return; }
     const hit = this.meet(b, h);
     // Swung clear of it: the next pass strikes it again.
     if (!hit && b.rope) b.lastPart = null;
     if (!hit) { b.p.addScaledVector(b.v, h); return; }
+    this.touch(b, hit, h);
+  }
+
+  /** It has run into something. */
+  private touch(b: Ball, hit: Struck, h: number) {
     const x = hit.local.x, shipV = this.ship.velocityAt(hit.world, x), rel = this.t[1].copy(b.v).sub(shipV);
     if (hit.kind === 'part' || hit.part?.body) { this.through(b, hit, rel, h); return; }
     // Deck normals come either way up.
@@ -236,6 +268,34 @@ export class Thrown {
     this.strike(b, hit, rel, nrm, vn, end > 0.3);
   }
 
+  /** Ice, mines and the ground in its way. True: that is all for this step. */
+  private afloat(b: Ball, h: number): boolean {
+    const phys = this.ship.phys, obs = phys.obstacles;
+    for (const m of obs.mines) if (Math.hypot(m.x - b.p.x, m.y - b.p.y, m.z - b.p.z) < b.r + 0.75) { obs.detonate(m.spec.id, this.simTime()); break; }
+    for (const g of obs.bergs) {
+      if (Math.hypot(g.x - b.p.x, g.z - b.p.z) > g.shape.reach * g.size + b.r || obs.depthIn(g, b.p) < -b.r) continue;
+      const q = obs.normalAt(g, b.p, v3()), n = new THREE.Vector3(q.x, q.y, q.z), vn = -((b.v.x - g.vx) * n.x + b.v.y * n.y + (b.v.z - g.vz) * n.z);
+      if (vn <= 0) continue;
+      const E = 0.5 * b.m * vn * vn, at = b.p.clone().addScaledVector(n, -b.r);
+      b.v.addScaledVector(n, 1.1 * vn);
+      if (vn < 1) continue;
+      obs.push(g.spec.id, v3(at.x, at.y, at.z), -1.1 * vn * b.m * n.x, -1.1 * vn * b.m * n.z);
+      // A hard enough blow splits it, like a charge of the same energy.
+      if (E > 1e6) obs.blast(v3(at.x, at.y, at.z), E / 4.6e6);
+      this.effects.burst('ice', at, Math.min(14, 2 + Math.sqrt(E / 2e6)), false, n);
+      this.onHit?.(at, E, 'ice');
+      break;
+    }
+    const y = phys.groundY(b.p.x, b.p.z) + b.r;
+    if (b.p.y >= y) return false;
+    const n = phys.ground.normal(b.p.x, b.p.z, v3()), vn = b.v.x * n.x + b.v.y * n.y + b.v.z * n.z;
+    if (vn < 0) b.v.addScaledVector(this.t[0].set(n.x, n.y, n.z), -1.15 * vn);
+    b.v.multiplyScalar(1 / (1 + 1.2 * h));
+    b.p.addScaledVector(b.v, h);
+    b.p.y = Math.max(b.p.y, y - 0.02);
+    return false;
+  }
+
   /** 0 … 1: how squarely the ball is meeting the end of her. */
   private endOn(b: Ball, hit: Struck, rel: THREE.Vector3) {
     const L = this.ship.phys.p.lengthBP, x = hit.local.x, bow = x > L - 2 * b.r - 4;
@@ -249,7 +309,10 @@ export class Thrown {
 
   /** The first thing the ball touches within this step: tried along its middle and round its edge. */
   private meet(b: Ball, h: number): Struck | null {
-    const dir = this.t[2].copy(b.v).normalize(), step = b.v.length() * h;
+    // As she sees it: at full speed she may be overtaking it.
+    const dir = this.t[2].copy(b.v).sub(this.ship.velocityAt(b.p, this.ship.group.worldToLocal(this.t[5].copy(b.p)).x)), rel = dir.length(), step = rel * h;
+    if (rel < 1e-3) return null;
+    dir.divideScalar(rel);
     const e1 = this.t[3].set(-dir.z, 0, dir.x);
     if (e1.lengthSq() < 1e-4) e1.set(1, 0, 0);
     e1.normalize();

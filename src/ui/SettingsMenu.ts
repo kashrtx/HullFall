@@ -21,15 +21,17 @@ const CSS = `
 #settings footer button, #settings header button { background: #26384a; color: #fff; border: 1px solid #3d5368; border-radius: 5px; padding: 6px 12px; cursor: pointer; font: inherit; }
 `;
 
-type Tab = 'audio' | 'graphics' | 'physics' | 'controls' | 'interface' | 'accessibility' | 'camera';
-const TABS: [Tab, string][] = [['audio', 'Audio'], ['graphics', 'Graphics'], ['physics', 'Physics'], ['controls', 'Controls'], ['interface', 'Interface'], ['accessibility', 'Accessibility'], ['camera', 'Camera']];
+type Tab = 'world' | 'audio' | 'graphics' | 'physics' | 'controls' | 'interface' | 'accessibility' | 'camera';
+const TABS: [Tab, string][] = [['world', 'World'], ['audio', 'Audio'], ['graphics', 'Graphics'], ['physics', 'Physics'], ['controls', 'Controls'], ['interface', 'Interface'], ['accessibility', 'Accessibility'], ['camera', 'Camera']];
 
 /** Settings menu (Esc). Changes apply live and persist in localStorage. */
 export class SettingsMenu {
   readonly el: HTMLDivElement;
-  private tab: Tab = 'audio';
+  private tab: Tab = 'world';
   private body: HTMLDivElement;
   private waitingFor: Action | null = null;
+  /** Play the collision of 1912. */
+  onNight1912: (() => void) | null = null;
   onOpenChange: ((open: boolean) => void) | null = null;
 
   constructor() {
@@ -130,6 +132,26 @@ export class SettingsMenu {
     };
 
     switch (this.tab) {
+      case 'world': {
+        const n = document.createElement('button'); n.className = 'key'; n.textContent = 'Start';
+        n.addEventListener('click', () => { this.toggle(false); this.onNight1912?.(); });
+        row('Re-enact 14 April 1912', 'From a minute before the collision: the berg is sighted, she turns too late, and it opens the six compartments it opened. Left alone she founders in about 2 h 40 min (speed up time in the sandbox panel)', n);
+        select('world', 'kind', 'Sea floor', [['flat', 'Flat'], ['dunes', 'Dunes'], ['hills', 'Hills'], ['ridges', 'Ridges'], ['canyon', 'Canyon'], ['seamounts', 'Seamounts']], 'The depth is in the sandbox panel (Seabed & land)');
+        slider('world', 'relief', 'Relief', 0, 1, 0.01, 'How far hills and valleys rise above and fall below the plain');
+        slider('world', 'roughness', 'Roughness', 0, 1, 0.01, 'Smooth, or broken up into knolls, gullies and boulders');
+        slider('world', 'detail', 'Persistence', 0, 1, 0.01, 'How much of the height is left in ever smaller features: low is rounded, high is craggy');
+        slider('world', 'scale', 'Size of features (m)', 250, 3000, 50, 'From one hill to the next', false);
+        select('world', 'land', 'Land', [['off', 'None (open ocean)'], ['islands', 'Islands'], ['coast', 'A coast'], ['strait', 'A strait (land on both sides)']]);
+        slider('world', 'landBearing', 'Land lies toward (°)', 0, 359, 1, '0 is north, the way she points at the start', false);
+        slider('world', 'landDistance', 'Nearest land (m)', 700, 8000, 100, 'From where she starts', false);
+        slider('world', 'landHeight', 'Height of the land (m)', 15, 600, 5, '', false);
+        slider('world', 'seed', 'Map number', 1, 99999, 1, 'The same number is always the same place', false);
+        const b = document.createElement('button'); b.className = 'key'; b.textContent = 'New map';
+        b.addEventListener('click', () => { d.world.seed = 1 + Math.floor(Math.random() * 99998); settings.commit(); this.render(); });
+        row('Somewhere else', 'Another map with these settings', b);
+        check('world', 'keepMap', 'Keep this map between visits', 'Off: a new one each time you open the page');
+        break;
+      }
       case 'audio':
         slider('audio', 'master', 'Master volume', 0, 1, 0.01);
         slider('audio', 'engines', 'Engines & machinery', 0, 1.5, 0.01, 'Reciprocating engines, turbine — audible near the stern and engine casings');

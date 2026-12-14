@@ -84,7 +84,7 @@ export class Debris {
     b.obj.matrixWorldNeedsUpdate = true;
   }
 
-  update(dt: number, pieces: PieceRef[], seabedY: number) {
+  update(dt: number, pieces: PieceRef[], bed: (x: number, z: number) => number) {
     if (dt > 0) {
       for (let i = this.bodies.length - 1; i >= 0; i--) {
         const b = this.bodies[i];
@@ -92,7 +92,7 @@ export class Debris {
         if (b.rest && this.carry(b, pieces)) continue;
         if (!b.wire && !b.inside) this.surroundings(b, dt, pieces);
         const n = Math.max(1, Math.min(MAX_SUB, Math.ceil(dt / H_MAX))), h = Math.min(dt / n, 1 / 20);
-        for (let s = 0; s < n && !b.rest; s++) this.step(b, h, dt, pieces, seabedY);
+        for (let s = 0; s < n && !b.rest; s++) this.step(b, h, dt, pieces, bed(b.C.x, b.C.z));
         this.place(b);
         // Wires are gone in the water; what fell inside her is out of sight; nobody follows wreckage down.
         if ((b.wire && (b.wet || b.age > 20)) || (b.inside && b.age > 2) || b.C.y < -450) this.remove(b);

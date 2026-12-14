@@ -6,6 +6,7 @@ import type { Door, Opening } from './Flooding';
 import type { DamageVisual } from './HullDamage';
 import type { SeaState } from '../world/Waves';
 import type { EngineState } from './Propulsion';
+import type { ObstacleState } from './Obstacles';
 
 /**
  * Physics in a Web Worker: the worker owns the real simulation; the main thread keeps a mirror
@@ -73,11 +74,16 @@ export interface ShipStateMsg {
   prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; thrust: { port: number; starboard: number; centre: number } };
   ship: { boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
   pullForces: [number, number][];
+  /** Icebergs and mines (null: there are none). */
+  obstacles: ObstacleState | null;
   /** Things that happened in the worker's steps since the last message. */
   events: {
     visuals: DamageVisual[];
     impacts: { pos: Vec3; energy: number }[];
     tears: { id: number; pos: Vec3 }[];
+    blasts: { pos: Vec3; kg: number; id: string }[];
+    ice: { pos: Vec3; energy: number; slide: number; deck: boolean }[];
+    shatters: { pos: Vec3; size: number }[];
   };
 }
 
@@ -140,6 +146,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, thrust: pr.thrust },
     ship: { boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
     pullForces: phys.pulls.map((p) => [p.id, p.force]),
+    obstacles: phys.obstacles.state(),
   };
 }
 
@@ -242,6 +249,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   phys.founderedAt = s.ship.founderedAt;
   phys.dbPull = s.ship.dbPull;
   phys.seabedY = s.ship.seabedY;
+  phys.obstacles.apply(s.obstacles, settled);
   phys.crack = s.ship.crack ? { ...s.ship.crack } : null;
   const forces = new Map(s.pullForces);
   for (const p of phys.pulls) { const fv = forces.get(p.id); if (fv !== undefined) p.force = fv; }
@@ -286,12 +294,13 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
 export const COMMAND_PATHS = [
   'reset', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'shiftOrigin', 'setForwardSpeed',
   'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam', 'damage.crush',
+  'setTerrain', 'obstacles.set', 'obstacles.add', 'obstacles.remove', 'obstacles.move', 'obstacles.push', 'obstacles.detonate', 'obstacles.blast', 'obstacles.chip', 'obstacles.split',
   'flooding.setDoors', 'flooding.reset', 'flooding.addBreach',
   'propulsion.ring', 'propulsion.setImmediate', 'propulsion.wreck',
 ] as const;
 
 /** Commands that move or rebuild the ship: no state from before them may be shown after them. */
-export const BARRIERS: ReadonlySet<string> = new Set(['reset', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
+export const BARRIERS: ReadonlySet<string> = new Set(['setTerrain', 'reset', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
 
 /** Resolve "a.b" to [object, method name] on the physics. */
 export function resolvePath(phys: ShipPhysics, path: string): [Record<string, unknown>, string] {

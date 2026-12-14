@@ -52,11 +52,15 @@ export class Environment {
   private pmrem: THREE.PMREMGenerator;
   private envTarget: THREE.RenderTarget | null = null;
   private dirty = true;
+  /** Light of the sun and the sky at the surface; what reaches the depth looked at is `dim` of it. */
+  sunLight = 0; skyLight = 0;
+  dim = 1;
   /** 0 = full day, 1 = full night (after apply()). */
   night = 0;
   /** Graphics setting: sun shadows allowed at all. */
   private shadowsEnabled = true;
 
+  private mirrorLight = 0.45;
   setShadows(on: boolean) {
     if (on === this.shadowsEnabled) return;
     this.shadowsEnabled = on;
@@ -110,6 +114,9 @@ export class Environment {
   update(focus: THREE.Vector3, camera: THREE.Camera) {
     this.sky.position.copy(camera.position);
     if (this.dirty) this.apply();
+    this.sun.intensity = this.sunLight * this.dim;
+    this.hemi.intensity = this.skyLight * this.dim;
+    this.scene.environmentIntensity = this.mirrorLight * this.dim;
     this.sun.position.copy(focus).addScaledVector(this.sunDir, 600);
     this.sun.target.position.copy(focus);
   }
@@ -142,7 +149,7 @@ export class Environment {
     const warm = smoothstep(25, 0, elevDeg);
     this.sun.color.setRGB(1, 1 - 0.35 * warm, 1 - 0.6 * warm);
     const overcast = this.settings.cloudCover;
-    this.sun.intensity = 3.2 * smoothstep(-2, 8, elevDeg) * (1 - 0.75 * overcast * overcast);
+    this.sunLight = 3.2 * smoothstep(-2, 8, elevDeg) * (1 - 0.75 * overcast * overcast);
     // No sun shadows under heavy overcast or once the sun is down (the map would render for nothing).
     // The light keeps its shadow in the shaders: taking it out rebuilds every lit material (a freeze of
     // up to a second at each dusk).
@@ -151,7 +158,7 @@ export class Environment {
     this.sun.shadow.autoUpdate = shadows;
     this.sun.shadow.intensity = shadows ? 1 : 0;
     // Night: starlight only (the night of the sinking was moonless).
-    this.hemi.intensity = 0.04 + (0.6 + 0.5 * overcast) * day;
+    this.skyLight = 0.04 + (0.6 + 0.5 * overcast) * day;
     this.hemi.color.setRGB(0.55 + 0.2 * day, 0.65 + 0.2 * day, 0.85 + 0.15 * day);
     const fog = this.scene.fog as THREE.Fog;
     const night = 1 - day;
@@ -167,6 +174,6 @@ export class Environment {
     this.envTarget = target;
     if (this.scene.environment !== target.texture) this.scene.environment = target.texture;
     // Sky reflections balanced against the sun (the sky map's radiance runs high next to the direct light).
-    this.scene.environmentIntensity = 0.1 + 0.35 * day;
+    this.mirrorLight = 0.1 + 0.35 * day;
   }
 }

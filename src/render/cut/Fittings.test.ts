@@ -43,7 +43,7 @@ describe('cutting what stands on the ship', () => {
     expect(p.groups![0].box.max.y).toBeLessThan(11.6);
     expect(s.f.debris.bodies.length).toBe(1);
     expect(s.f.debris.bodies[0].h.y).toBeGreaterThan(0.4);
-    for (let i = 0; i < 600; i++) s.f.update(1 / 60, s.pieces, [], -100);
+    for (let i = 0; i < 600; i++) s.f.update(1 / 60, s.pieces, [], () => -100);
     const b = s.f.debris.bodies[0];
     expect(b.C.y).toBeGreaterThan(9.9);       // lying on the deck, or on what stands there
     expect(b.rest).not.toBeNull();
@@ -61,7 +61,7 @@ describe('cutting what stands on the ship', () => {
   it('a charge blows out what is near, and restore puts everything back', () => {
     const s = make(), before = (s.content.children[0].children[0] as THREE.Mesh).geometry.attributes.position.array.slice();
     s.f.blast(v(45, 13.5, 0), 100, s.pieces);
-    s.f.update(1 / 60, s.pieces, [], -100);
+    s.f.update(1 / 60, s.pieces, [], () => -100);
     expect(s.part('House')[0].groups).not.toBeNull();
     expect(s.f.debris.bodies.length).toBeGreaterThan(3);
     s.f.restore();

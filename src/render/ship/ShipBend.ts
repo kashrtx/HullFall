@@ -88,8 +88,11 @@ export function baked(f: CrumpleField, g: THREE.BufferGeometry): THREE.BufferGeo
   return c;
 }
 
-/** positionNode for ship materials whose geometry is in the ship frame. */
-export function bentPosition() {
+/**
+ * positionNode for ship materials whose geometry is in the ship frame.
+ * @param inside it fills her (the water in her): where she is crushed it keeps clear of the folds of her plating.
+ */
+export function bentPosition(inside = false) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const u: any = positionLocal.x.sub(range.x).div(range.y.sub(range.x));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -98,7 +101,11 @@ export function bentPosition() {
   return (Fn as any)(() => {
     const p = positionLocal.add(vec3(0, w.mul(attached), 0)).toVar();
     If(crushed.greaterThan(0.5), () => {
-      p.addAssign(pushed(positionGeometry));
+      if (inside) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const d: any = crushAt().toVar(), q: any = positionGeometry, in_ = d.a.mul(0.9);
+        p.addAssign(vec3(d.r, d.g.add(in_.mul(0.6)), d.b.sub((q.z.div(q.z.abs().max(1)) as any).mul(in_))));
+      } else p.addAssign(pushed(positionGeometry));
     });
     return p;
   })();

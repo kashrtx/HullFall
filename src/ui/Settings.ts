@@ -2,11 +2,13 @@
  * User settings, persisted in localStorage. Every module reads from `settings.data` and subscribes
  * with `settings.onChange` to react live.
  */
+import { DEFAULT_TERRAIN, type TerrainSettings } from '../world/Terrain';
+
 export type Action =
   | 'bothAhead' | 'bothAstern' | 'portAhead' | 'portAstern' | 'stbdAhead' | 'stbdAstern'
   | 'helmPort' | 'helmStbd' | 'helmCentre' | 'whistle'
   | 'camera' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
-  | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7' | 'tool8'
+  | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7' | 'tool8' | 'tool9'
   | 'camForward' | 'camBack' | 'camLeft' | 'camRight' | 'camUp' | 'camDown';
 
 export const ACTION_LABELS: Record<Action, string> = {
@@ -37,6 +39,7 @@ export const ACTION_LABELS: Record<Action, string> = {
   tool6: 'Tool: drain',
   tool7: 'Tool: pull',
   tool8: 'Tool: throw',
+  tool9: 'Tool: place icebergs and mines',
   camForward: 'Camera — forward / zoom in (also Shift+W)',
   camBack: 'Camera — back / zoom out (also Shift+S)',
   camLeft: 'Camera — left / orbit left (also Shift+A)',
@@ -54,6 +57,8 @@ export interface SettingsData {
   };
   graphics: { preset: GraphicsPreset; pixelRatio: number; shadows: boolean; particles: number; stars: boolean; shadowRes: number; oceanDetail: number; reflections: number; postFx: 'off' | 'fast' | 'full'; adaptiveRes: boolean; targetFps: number; underwaterView: 'clear' | 'realistic' };
   physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
+  /** The sea floor and the land. `keepMap`: the same place every visit; off: a new one each time. */
+  world: TerrainSettings & { keepMap: boolean };
   controls: Record<Action, string>;
   interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean };
   accessibility: { subtitles: boolean; reduceMotion: boolean; uiScale: number };
@@ -64,11 +69,12 @@ export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, muteWhenHidden: true },
   graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear' },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
+  world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
     bothAhead: 'KeyW', bothAstern: 'KeyS', portAhead: 'KeyR', portAstern: 'KeyF', stbdAhead: 'KeyT', stbdAstern: 'KeyG',
     helmPort: 'KeyA', helmStbd: 'KeyD', helmCentre: 'KeyC', whistle: 'KeyB',
     camera: 'KeyV', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
-    tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8',
+    tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8', tool9: 'Digit9',
     camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
   },
   interface: { showBridge: true, showMetrics: true, showPanel: true, units: 'nautical', showHints: true },
@@ -99,12 +105,14 @@ function merge<T>(base: T, over: unknown): T {
 const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
   graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [30, 60, 90, 120], underwaterView: ['clear', 'realistic'] },
   physics: { helmOrders: ['modern', 'tiller1912'] },
+  world: { kind: ['flat', 'dunes', 'hills', 'ridges', 'canyon', 'seamounts'], land: ['off', 'islands', 'coast', 'strait'] },
   interface: { units: ['nautical', 'metric', 'imperial'] },
 };
 const RANGES: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], [number, number]>> } = {
   audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5] },
   graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5] },
   physics: { maxTimeScale: [1, 60] },
+  world: { relief: [0, 1], roughness: [0, 1], detail: [0, 1], scale: [250, 3000], landBearing: [0, 359], landDistance: [700, 8000], landHeight: [15, 600], seed: [1, 999999] },
   accessibility: { uiScale: [0.7, 1.5] },
   camera: { fov: [25, 90], sensitivity: [0.2, 3] },
 };
@@ -151,6 +159,7 @@ class SettingsStore {
     this.data = validate(merge(structuredClone(DEFAULT_SETTINGS), stored));
     // Settings saved before post-processing existed: take it from the saved preset.
     const g = (stored as { graphics?: Record<string, unknown> } | null)?.graphics;
+    if (!this.data.world.keepMap) this.data.world.seed = 1 + Math.floor(Math.random() * 99998);
     if (g && g.postFx === undefined) this.data.graphics.postFx = GRAPHICS_PRESETS[this.data.graphics.preset].postFx ?? 'full';
   }
 
@@ -166,7 +175,10 @@ class SettingsStore {
   }
 
   reset() {
+    // (The sandbox panel is bound to this very object.)
+    const world = this.data.world;
     this.data = structuredClone(DEFAULT_SETTINGS);
+    this.data.world = Object.assign(world, this.data.world);
     this.commit();
   }
 

@@ -887,7 +887,7 @@ export class Fittings {
 
   // ---------- Each frame ----------
 
-  update(dt: number, pieces: PieceRef[], breaks: number[], seabedY: number) {
+  update(dt: number, pieces: PieceRef[], breaks: number[], bed: (x: number, z: number) => number) {
     this.refs = pieces;
     if (breaks.length !== this.breaksSeen) { if (breaks.length > this.breaksSeen) this.snapAcross(breaks); this.breaksSeen = breaks.length; }
     // A tall stump comes down as the whole funnel would.
@@ -896,7 +896,7 @@ export class Fittings {
       const g = pieceAt(pieces, (p.box.min.x + p.box.max.x) / 2), r = pieces.find((q) => q.g === g);
       if (r && g.matrixWorld.elements[5] < 0.8 && p.groups.some((o) => o.box.max.y - p.box.min.y > 4)) this.dropPart(p, r, null);
     }
-    this.debris.update(dt, pieces, seabedY);
+    this.debris.update(dt, pieces, bed);
     if (this.dirty.size) this.flush();
   }
 

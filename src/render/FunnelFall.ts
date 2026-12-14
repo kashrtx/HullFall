@@ -368,7 +368,7 @@ export class FunnelFall {
    * @param pieces the hull pieces (bow first) with their ship-frame ranges
    * @param breaks x of every fracture
    */
-  update(dt: number, pieces: PieceRef[], breaks: number[], seabedY: number) {
+  update(dt: number, pieces: PieceRef[], breaks: number[], bed: (x: number, z: number) => number) {
     if (dt <= 0) return;
     this.frameDt = dt;
     const n = pieces.length;
@@ -381,7 +381,7 @@ export class FunnelFall {
         const piece = pieceAt(pieces, k.x);
         const n = Math.min(240, Math.ceil(dt / (1 / 120)));
         const h = dt / n;
-        for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) this.step(k, h, piece, seabedY);
+        for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) this.step(k, h, piece, bed(k.C.x, k.C.z));
         this.place(k);
       }
     }

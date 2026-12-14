@@ -11,7 +11,7 @@ function make() {
   root.userData = { kind: 'funnel', x: 50, baseY: 10, height: 20, radius: 3, long: 3, rake: 0, label: 'Funnel', strength: 1 };
   ship.add(root);
   const f = new FunnelFall([root], { deckTop: () => 10, halfBreadth: () => 12, xMin: 0, xMax: 100 });
-  const run = (s: number) => { for (let i = 0; i < s * 60; i++) f.update(1 / 60, [{ g: ship, xa: -1e9, xb: 1e9 }], [], -100); };
+  const run = (s: number) => { for (let i = 0; i < s * 60; i++) f.update(1 / 60, [{ g: ship, xa: -1e9, xb: 1e9 }], [], () => -100); };
   const box = () => new THREE.Box3().setFromBufferAttribute(g.attributes.position as THREE.BufferAttribute);
   const finite = () => (g.attributes.position.array as Float32Array).every(Number.isFinite) && (g.attributes.normal.array as Float32Array).every(Number.isFinite);
   return { f, g, ship, run, box, finite };

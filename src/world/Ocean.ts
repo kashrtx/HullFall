@@ -11,6 +11,7 @@ const {
   normalize, positionGeometry, positionWorld, pow, reflector, select, sin, sqrt, smoothstep, step, texture,
   transformNormalToView, uniform, uniformArray, varying, vec2, vec3, vec4,
   viewportSharedTexture, viewportDepthTexture, logarithmicDepthToViewZ, screenUV, positionView, cameraNear, cameraFar,
+  cameraViewMatrix, cameraProjectionMatrix, floor, fract,
 } = TSL as any;
 
 const MAX_COMPONENTS = 64;
@@ -70,6 +71,7 @@ export class Ocean {
   private readonly uSunDir = uniform(new THREE.Vector3(0, 1, 0));
   private readonly uSunCol = uniform(new THREE.Vector3(1, 1, 1));
   private readonly uSkyCol = uniform(new THREE.Vector3(0.3, 0.4, 0.5));
+  private readonly uStars = uniform(0);
   private readonly uHs = uniform(1);
   private readonly uWhitecap = uniform(0);
   private readonly uShipH = uniform(0);       // ship-wave height scale U²/2g · k (m)
@@ -78,6 +80,8 @@ export class Ocean {
   private readonly uHullFoam = uniform(0.2);
   private readonly uWake = uniform(0);
   private readonly uWakeLen = uniform(200);
+  /** Broken water along a shore and round icebergs (0: none about). */
+  readonly surf = uniform(0);
   private readonly uPlanar = uniform(1);
   private readonly uDistort = uniform(0.04);
   /** Water clarity: the distance (m) at which a dark object under water fades into the blue (Secchi depth). */
@@ -324,7 +328,10 @@ export class Ocean {
     const absorb = exp(path.negate().mul(vec3(0.26, 0.06, 0.03).add(k)));
     const seen = viewportSharedTexture(uvT).rgb.mul(absorb);
     const body = seen.add(upwell.mul(float(1).sub(exp(path.negate().mul(k))))).add(sss);
-    const water = body.mul(float(1).sub(F)).add(reflCol.mul(F));
+    // Where what stands in the water comes up through it, the sea breaks white.
+    const shoal = path.mul(NdV).mul(NdV).div(this.uHs.mul(0.45).add(0.35)), breaks = exp(shoal.negate()).mul(step(dist, 5000));
+    const surf = smoothstep(0.35, 0.8, fnoise.mul(0.75).add(breaks.mul(0.55)).sub(0.1)).mul(smoothstep(0.02, 0.5, breaks)).mul(this.surf);
+    const water = mix(body.mul(float(1).sub(F)).add(reflCol.mul(F)), this.uSkyCol.mul(0.3).add(this.uSunCol.mul(sunUp.mul(0.22))), surf);
     // From below: Snell's window. Within 48.6° of straight up the line of sight is bent out into the air (the whole
     // sky, the sun and whatever stands above the water are squeezed into that circle, its edge broken up by the
     // waves); outside it the surface is a mirror of the dark water.
@@ -336,9 +343,20 @@ export class Ocean {
     const toSun = max(dot(air, L), 0);
     const skyAbove = this.uSkyCol.mul(mix(vec3(0.85, 1.2, 1.3), vec3(0.3, 0.72, 1.0), sqrt(clamp(air.y, 0, 1))))
       .add(this.uSunCol.mul(pow(toSun, 900).mul(6).add(pow(toSun, 30).mul(0.25))));
-    // (What is behind the surface has been drawn by now; the backdrop leaves no depth.)
-    const stands = step(-1500, zT);
-    const above = mix(skyAbove, viewportSharedTexture(uvT).rgb, stands);
+    // (What is behind the surface has been drawn by now; the backdrop leaves no depth.) What the bent ray meets is found
+    // by steps: as far along it as what stands behind the surface there, then again from where that is seen.
+    const airV = cameraViewMatrix.mul(vec4(air, 0)).xyz.toVar(), fwd = max(airV.z.negate(), 0.12);
+    const seenAt = (s: any) => { const c = cameraProjectionMatrix.mul(vec4(positionView.add(airV.mul(s)), 1)); return vec2(c.x.div(c.w).mul(0.5).add(0.5), float(0.5).sub(c.y.div(c.w).mul(0.5))); };
+    const behind = (z: any) => select(z.greaterThan(-1500), clamp(viewZ.sub(z).div(fwd), 0.5, 400), float(60));
+    let far: any = behind(zT).toVar();
+    for (let i = 0; i < 4; i++) far = mix(far, behind(logarithmicDepthToViewZ(viewportDepthTexture(seenAt(far)).x, cameraNear, cameraFar)), 0.55).toVar();
+    const uv2 = seenAt(far).toVar(), z2 = logarithmicDepthToViewZ(viewportDepthTexture(uv2).x, cameraNear, cameraFar).toVar();
+    const inView = step(abs(uv2.x.sub(0.5)), 0.5).mul(step(abs(uv2.y.sub(0.5)), 0.5));
+    const stands = step(-1500, z2).mul(step(z2, viewZ)).mul(inView);
+    // Stars, on a clear night: the flat sea of 1912 had them all in its window.
+    const cell = air.mul(95), id = floor(cell), h = fract(sin(dot(id, vec3(12.99, 78.23, 37.72))).mul(43758.5)), off = fract(cell).sub(0.5);
+    const star = step(0.985, h).mul(smoothstep(0.22, 0.05, length(off))).mul(fract(h.mul(977)).mul(0.5).add(0.12)).mul(this.uStars);
+    const above = mix(skyAbove.add(star), viewportSharedTexture(uv2).rgb, stands);
     // The mirror shows the water below: darker the steeper the look, so the ripples show in it.
     const mirror = this.uBelow.mul(mix(1, 0.4, smoothstep(0.02, 0.6, along)));
     const under = mix(mirror, above, through).mul(float(1).sub(foam.mul(0.45)));
@@ -384,7 +402,8 @@ export class Ocean {
   }
 
   /** Light from the environment: sun direction and colour (× intensity), sky light, night 0…1. */
-  setLight(sunDir: THREE.Vector3, sun: THREE.Color, sunIntensity: number, sky: THREE.Color, skyIntensity: number) {
+  setLight(sunDir: THREE.Vector3, sun: THREE.Color, sunIntensity: number, sky: THREE.Color, skyIntensity: number, stars = 0) {
+    this.uStars.value = stars;
     this.uSunDir.value.copy(sunDir);
     this.uSunCol.value.set(sun.r, sun.g, sun.b).multiplyScalar(sunIntensity);
     this.uSkyCol.value.set(sky.r, sky.g, sky.b).multiplyScalar(skyIntensity);

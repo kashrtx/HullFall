@@ -21,8 +21,8 @@ export interface CameraWorld {
   surface: (x: number, z: number) => number;
   /** The camera may go below the surface. */
   canDive: boolean;
-  /** Sea floor height (world y). */
-  seabedY: number;
+  /** Height of the ground, sea floor or land, at (x, z). */
+  ground: (x: number, z: number) => number;
   /** Significant wave height (m), for the clearance kept above the sea when diving is off. */
   hs: number;
 }
@@ -324,7 +324,7 @@ export class CameraRig {
         const floor = Math.max(s, this.seaSmooth) + 1.5 + 0.5 * world.hs;
         if (p.y < floor) p.y += (floor - p.y) * (1 - Math.exp(-dt / 0.12));
       }
-      const bed = world.seabedY + 3;
+      const bed = world.ground(p.x, p.z) + 3;
       if (p.y < bed) p.y += (bed - p.y) * (1 - Math.exp(-dt / 0.12));
     }
 

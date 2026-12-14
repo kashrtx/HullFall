@@ -50,7 +50,7 @@ it('physics cost per step', async () => {
     for (let i = 0; i < N; i++) msg = structuredClone(captureState(ship, false));
     const send = (performance.now() - t0) / N;
     const mirror = new ShipPhysics(titanic, new RAPIER.World({ x: 0, y: -G, z: 0 }), { renderMeshes: false });
-    const full = () => ({ type: 'state' as const, ack: 0, simTime: t, stepMs: 0, ...msg, events: { visuals: [], impacts: [], tears: [] } });
+    const full = () => ({ type: 'state' as const, ack: 0, simTime: t, stepMs: 0, ...msg, events: { visuals: [], impacts: [], tears: [], blasts: [], ice: [], shatters: [] } });
     applyState(mirror, full());
     t0 = performance.now();
     for (let i = 0; i < N; i++) applyState(mirror, full());

@@ -10,9 +10,11 @@ import { v3 } from '../core/math';
 import type { FittingHit } from '../render/cut/Fittings';
 import { Thrown, type Ball } from '../render/Thrown';
 import { inAperture } from '../render/ShipVisuals';
+import type { ObstacleView } from '../render/ObstacleView';
+import type { ObjectParams, WorldObjects } from '../world/WorldObjects';
 
-export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw';
-export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw'];
+export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw' | 'place';
+export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw', 'place'];
 const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = {
   none: { icon: '🖐', name: 'Camera', help: 'No tool — drag to orbit.' },
   hammer: { icon: '🔨', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Boats, ventilators, davits and the like are knocked off; batter a funnel or mast and it comes down.' },
@@ -22,12 +24,13 @@ const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = 
   flood: { icon: '🌊', name: 'Flood', help: 'Click the hull to pour water into that compartment; click again to stop.' },
   drain: { icon: '🪣', name: 'Drain', help: 'Click the hull to pump that compartment out; click again to stop.' },
   pull: { icon: '🪝', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it) or anything on it and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels, masts, boats and fittings are torn off. Grab a thrown steel ball, even one lodged in her, and swing it: a wrecking ball.' },
-  throw: { icon: '🎳', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper.' },
+  throw: { icon: '🎳', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper. Icebergs and mines can be hit too.' },
+  place: { icon: '🧊', name: 'Place', help: 'Icebergs and mines. Click the sea to put one there, drag one to move it, click one to take it away. Or have it put ahead of her, or a lot of them scattered about. They stay between visits. (Hammer, slicer, explosives, winch and thrown balls all work on ice.)' },
 };
 
 const CSS = `
 #tools { position: fixed; left: 12px; top: 240px; z-index: 6; display: flex; gap: 8px; align-items: flex-start; font: 12px system-ui, sans-serif; color: #e8eef2; }
-#tools .bar { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--tool-rows, 8), auto); gap: 4px; background: rgba(8,14,20,.72); border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 5px; }
+#tools .bar { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--tool-rows, 10), auto); gap: 4px; background: rgba(8,14,20,.72); border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 5px; }
 #tools .bar button { width: 46px; height: 42px; border-radius: 6px; border: 1px solid transparent; background: rgba(255,255,255,.04); color: #fff; cursor: pointer; font-size: 18px; line-height: 1; position: relative; }
 #tools .bar button small { display: block; font-size: 8.5px; color: #9fb7c8; margin-top: 2px; }
 #tools .bar button kbd { position: absolute; right: 3px; top: 2px; font: 8px monospace; color: #7f93a3; }
@@ -39,12 +42,20 @@ const CSS = `
 #tools .opts label { display: block; margin: 6px 0 2px; color: #cfdbe4; }
 #tools .opts input[type=range] { width: 150px; vertical-align: middle; }
 #tools .opts .v { display: inline-block; width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: #fff; }
+#tools .opts button { background: #26384a; color: #fff; border: 1px solid #3d5368; border-radius: 5px; padding: 4px 8px; margin: 6px 4px 0 0; cursor: pointer; font: inherit; }
+#tools .opts button:hover { background: #31485e; }
+#tools .opts .seg { display: flex; gap: 4px; }
+#tools .opts .seg button { flex: 1; margin-right: 0; }
+#tools .opts .seg button.on { background: rgba(224,184,90,.25); border-color: #e0b85a; }
+#tools .opts select { background: #1d2833; color: #fff; border: 1px solid #39495a; border-radius: 4px; padding: 3px 6px; font: inherit; width: 100%; }
+#tools .opts h5 { margin: 10px 0 0; font-size: 11px; color: #e0b85a; text-transform: uppercase; letter-spacing: .05em; }
 #tools .opts .stat { margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08); color: #cfdbe4; }
 #tooltip { position: fixed; z-index: 9; pointer-events: none; background: rgba(0,0,0,.75); color: #fff; font: 12px system-ui; padding: 3px 8px; border-radius: 4px; display: none; white-space: nowrap; }
 `;
 
 interface Param { key: string; label: string; min: number; max: number; log?: boolean; step?: number; fmt: (v: number) => string }
 const fmtE = (j: number) => (j >= 1e6 ? `${(j / 1e6).toFixed(j >= 1e7 ? 0 : 1)} MJ` : `${(j / 1e3).toFixed(0)} kJ`);
+const fmtMass = (kg: number) => (kg >= 1e9 ? `${(kg / 1e9).toFixed(1)} million t` : `${Math.round(kg / 1e3).toLocaleString('en')} t`);
 const fmtM = (m: number) => (m < 0.1 ? `${(m * 1000).toFixed(0)} mm` : `${m.toFixed(2)} m`);
 const PARAMS: Partial<Record<ToolId, Param[]>> = {
   hammer: [
@@ -120,7 +131,7 @@ export class Tools {
   constructor(
     private ship: ShipEntity, private camera: THREE.PerspectiveCamera, private controls: OrbitControls,
     private dom: HTMLElement, scene: THREE.Scene, private waves: WaveField, private effects: Effects, private sounds: WorldSounds,
-    private simTime: () => number,
+    private simTime: () => number, private objects: WorldObjects, private obstacles: ObstacleView,
   ) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.id = 'tools';
@@ -141,9 +152,9 @@ export class Tools {
     this.slitLine.renderOrder = 10;
     this.slitLine.visible = false;
     this.thrown = new Thrown(ship, waves, effects, simTime, (r) => this.hitAlong(r));
-    this.thrown.onHit = (at, E) => {
-      this.sounds.impact(at, E, 'steel', this.listener());
-      if (E > 2e7) this.sounds.audio.caption('[Steel crumples]', 2);
+    this.thrown.onHit = (at, E, what) => {
+      this.sounds.impact(at, E, what ?? 'steel', this.listener());
+      if (E > 2e7 && !what) this.sounds.audio.caption('[Steel crumples]', 2);
     };
     scene.add(this.slitLine, this.ropes, this.thrown.group);
 
@@ -165,8 +176,12 @@ export class Tools {
   /** Pressed with a tool that works by a click: it works if the button comes up again in the same place. */
   /** The thrown ball on the winch, and the plane it is hauled about in. */
   private ballPull: Ball | null = null;
+  /** A tool at work on an iceberg: which, where last, how far the blade has come, when next. */
+  private ice: { id: string; at: THREE.Vector3; cut: number; next: number; to: THREE.Vector3 | null } | null = null;
   private press: { e: PointerEvent; x: number; y: number } | null = null;
-  private static readonly CLICK: readonly ToolId[] = ['explosion', 'flood', 'drain', 'throw'];
+  private static readonly CLICK: readonly ToolId[] = ['explosion', 'flood', 'drain', 'throw', 'place'];
+  /** Place: the iceberg or mine under the button, and how far off its middle it was taken hold of. */
+  private carry: { id: string; dx: number; dz: number; moved: boolean; x: number; y: number } | null = null;
   /** Hand this press of the left button to the camera, or keep it. */
   private giveLeft(turn: boolean) {
     this.leftTurns = turn;
@@ -187,6 +202,8 @@ export class Tools {
       : { LEFT: null as unknown as THREE.MOUSE, MIDDLE: M.PAN, RIGHT: M.ROTATE };
     this.leftTurns = t === 'none';
     this.renderOpts();
+    this.obstacles.preview(null);
+    this.tooltip.style.display = 'none';
     this.cursor.visible = false;
     this.onToolChange?.(t);
   }
@@ -197,21 +214,8 @@ export class Tools {
     this.opts.classList.add('show');
     const info = TOOL_INFO[t];
     this.opts.innerHTML = `<h4>${info.icon} ${info.name}</h4><p>${info.help}</p>`;
-    for (const p of PARAMS[t] ?? []) {
-      const lab = document.createElement('label'); lab.textContent = p.label;
-      const inp = document.createElement('input'); inp.type = 'range';
-      const toSlider = (v: number) => (p.log ? (Math.log(v) - Math.log(p.min)) / (Math.log(p.max) - Math.log(p.min)) : (v - p.min) / (p.max - p.min));
-      const fromSlider = (s: number) => (p.log ? Math.exp(Math.log(p.min) + s * (Math.log(p.max) - Math.log(p.min))) : p.min + s * (p.max - p.min));
-      inp.min = '0'; inp.max = '1'; inp.step = '0.001';
-      inp.value = String(toSlider(this.params[p.key]));
-      const val = document.createElement('span'); val.className = 'v'; val.textContent = p.fmt(this.params[p.key]);
-      inp.addEventListener('input', () => {
-        let v = fromSlider(Number(inp.value));
-        if (p.step) v = Math.round(v / p.step) * p.step;
-        this.params[p.key] = v; val.textContent = p.fmt(v);
-      });
-      this.opts.append(lab, inp, val);
-    }
+    if (t === 'place') { this.placeOpts(); return; }
+    for (const p of PARAMS[t] ?? []) this.range(p, () => this.params[p.key], (v) => { this.params[p.key] = v; });
     if (t === 'pull') {
       const l = document.createElement('label');
       l.innerHTML = `<input type="checkbox" ${this.keepRope ? 'checked' : ''}> Keep rope fast after release`;
@@ -221,12 +225,113 @@ export class Tools {
       c.querySelector('input')!.addEventListener('change', (e) => { this.clampGrip = (e.target as HTMLInputElement).checked; });
       this.opts.append(c);
       const b = document.createElement('button'); b.textContent = 'Cast off all ropes';
-      b.style.marginTop = '6px';
       b.addEventListener('click', () => { this.ship.phys.pulls = []; this.thrown.castOffAll(); });
       this.opts.append(l, b);
     }
+    this.statLine();
+  }
+  private statLine() {
     this.statEl = document.createElement('div'); this.statEl.className = 'stat';
     this.opts.append(this.statEl);
+  }
+
+  /** A slider in the tool's options. */
+  private range(p: Param, get: () => number, set: (v: number) => void) {
+      const lab = document.createElement('label'); lab.textContent = p.label;
+      const inp = document.createElement('input'); inp.type = 'range';
+      const toSlider = (v: number) => (p.log ? (Math.log(v) - Math.log(p.min)) / (Math.log(p.max) - Math.log(p.min)) : (v - p.min) / (p.max - p.min));
+      const fromSlider = (s: number) => (p.log ? Math.exp(Math.log(p.min) + s * (Math.log(p.max) - Math.log(p.min))) : p.min + s * (p.max - p.min));
+      inp.min = '0'; inp.max = '1'; inp.step = '0.001';
+      inp.value = String(toSlider(get()));
+      const val = document.createElement('span'); val.className = 'v'; val.textContent = p.fmt(get());
+      inp.addEventListener('input', () => {
+        let v = fromSlider(Number(inp.value));
+        if (p.step) v = Math.round(v / p.step) * p.step;
+        set(v); val.textContent = p.fmt(v);
+      });
+      this.opts.append(lab, inp, val);
+  }
+
+  private placeOpts() {
+    const o = this.objects, P = o.params, berg = P.what === 'berg';
+    const head = (s: string) => { const h = document.createElement('h5'); h.textContent = s; this.opts.append(h); };
+    const num = (key: keyof ObjectParams, p: Omit<Param, 'key'>) => this.range({ key, ...p }, () => P[key] as number, (v) => { (P as unknown as Record<string, number>)[key] = v; o.save(); });
+    const buttons = (...b: [string, () => void, boolean?][]) => {
+      const d = document.createElement('div');
+      for (const [text, f, on] of b) { const e = document.createElement('button'); e.textContent = text; if (on) e.className = 'on'; e.addEventListener('click', () => { f(); e.blur(); }); d.append(e); }
+      this.opts.append(d);
+      return d;
+    };
+    const choose = (key: keyof ObjectParams, label: string, all: [string, string][]) => {
+      const l = document.createElement('label'); l.textContent = label;
+      const s = document.createElement('select');
+      for (const [v, t] of all) s.append(new Option(t, v, false, P[key] === v));
+      s.addEventListener('change', () => { (P as unknown as Record<string, string>)[key] = s.value; o.save(); s.blur(); });
+      this.opts.append(l, s);
+    };
+    const what = (w: ObjectParams['what']) => () => { P.what = w; o.save(); this.renderOpts(); };
+    buttons(['🧊 Iceberg', what('berg'), berg], ['💣 Mine', what('mine'), !berg]).className = 'seg';
+    const m = (v: number) => `${v.toFixed(0)} m`;
+    if (berg) {
+      choose('ice', 'Shape', [['any', 'Any'], ['pinnacle', 'Pinnacle'], ['dome', 'Dome'], ['tabular', 'Tabular (flat top)']]);
+      num('height', { label: 'Height over the water', min: 2, max: 80, log: true, fmt: (v) => `${v.toFixed(v < 10 ? 1 : 0)} m` });
+      num('shelf', { label: 'Ledges under water', min: 0, max: 1, step: 0.1, fmt: (v) => (v < 0.05 ? 'none' : v < 0.35 ? 'short' : v < 0.7 ? 'wide' : 'very wide') });
+    } else {
+      num('charge', { label: 'Charge (TNT)', min: 20, max: 1000, log: true, fmt: (v) => `${v.toFixed(0)} kg` });
+      num('depth', { label: 'Depth under the surface', min: 0, max: 30, step: 0.5, fmt: (v) => `${v.toFixed(1)} m` });
+      num('trigger', { label: 'Goes off at a distance of', min: 0, max: 20, step: 0.5, fmt: (v) => (v ? `${v.toFixed(1)} m` : 'contact') });
+    }
+    head('Ahead of her');
+    num('ahead', { label: 'Distance from her bow', min: 60, max: 3000, log: true, fmt: m });
+    num('offset', { label: 'To one side (+ starboard)', min: -200, max: 200, step: 5, fmt: (v) => (v ? m(v) : 'dead ahead') });
+    buttons(['Put it ahead', () => o.placeAhead()]);
+    head('At random');
+    num('bergs', { label: 'Icebergs', min: 0, max: 40, step: 1, fmt: (v) => v.toFixed(0) });
+    num('mines', { label: 'Mines', min: 0, max: 150, step: 1, fmt: (v) => v.toFixed(0) });
+    num('radius', { label: 'Within', min: 500, max: 6000, step: 100, fmt: (v) => `${(v / 1000).toFixed(1)} km` });
+    buttons(['Scatter', () => o.scatter(true)], ['Add to these', () => o.scatter(false)]);
+    choose('field', 'More turn up ahead as she steams', [['off', 'No'], ['ice', 'Icebergs'], ['mines', 'Mines'], ['both', 'Icebergs and mines']]);
+    head('Between visits and resets');
+    choose('start', '', [['keep', 'Keep them where I put them'], ['scatter', 'Scatter new ones'], ['clear', 'Start with open water']]);
+    buttons(['Clear ice', () => o.clear('berg')], ['Clear mines', () => o.clear('mine')]);
+    this.statLine();
+  }
+
+  /** Where the line of sight meets the sea (or land in front of it). */
+  private seaPoint(): THREE.Vector3 | null {
+    const { origin, direction } = this.ray.ray, t = -origin.y / direction.y;
+    if (!(t > 0) || t > 9000) return null;
+    const at = new THREE.Vector3(), step = Math.max(8, t / 60);
+    if (origin.y > 0) for (let s = step; s < t; s += step) { this.ray.ray.at(s, at); if (this.ship.phys.groundY(at.x, at.z) > at.y) return at; }
+    return this.ray.ray.at(t, at);
+  }
+
+  private placeMove(e: PointerEvent) {
+    const tell = (t: string) => { this.tooltip.textContent = t; this.tooltip.style.display = 'block'; this.tooltip.style.left = `${e.clientX + 14}px`; this.tooltip.style.top = `${e.clientY + 14}px`; };
+    this.aim(e);
+    const o = this.objects, org = this.ship.phys.ground.origin, sea = this.seaPoint(), c = this.carry;
+    if (c) {
+      if (Math.hypot(e.clientX - c.x, e.clientY - c.y) > 5) c.moved = true;
+      this.obstacles.preview(null);
+      if (!c.moved || !sea) return;
+      const s = o.specs.find((q) => q.id === c.id), x = sea.x + c.dx, z = sea.z + c.dz;
+      const no = s ? o.blocked({ ...s, x: x + org.x, z: z + org.z }) : null;
+      if (!no) this.ship.phys.obstacles.move(c.id, x + org.x, z + org.z);
+      tell(no ? `Not there: ${no}` : `${Math.round(Math.hypot(x - this.ship.group.position.x, z - this.ship.group.position.z))} m from her`);
+      return;
+    }
+    if (e.buttons && !this.press) { this.obstacles.preview(null); this.tooltip.style.display = 'none'; return; }
+    const hit = this.pick(e), on = this.obstacles.pick(this.ray.ray, hit?.dist ?? 12000);
+    if (on) {
+      const b = on.berg, m = this.ship.phys.obstacles.mines.find((q) => q.spec.id === on.id);
+      this.obstacles.preview(null);
+      tell(`${b ? `Iceberg · ${b.spec.height.toFixed(0)} m high, ${Math.round(b.shape.draught * b.size)} m deep, ${fmtMass(b.mass)}${b.aground ? ', aground' : ''}` : m ? `Mine · ${m.spec.charge.toFixed(0)} kg of TNT, ${m.spec.depth.toFixed(1)} m down` : ''} · drag to move, click to take away`);
+      return;
+    }
+    if (!sea || (hit && hit.dist < sea.distanceTo(this.ray.ray.origin))) { this.obstacles.preview(null); this.tooltip.style.display = 'none'; return; }
+    const s = o.draft(sea.x, sea.z), no = o.blocked(s);
+    this.obstacles.preview(s, sea.x, sea.z, !no);
+    tell(no ? `Not here: ${no}` : `${s.kind === 'berg' ? `Iceberg, ${s.height.toFixed(0)} m high` : `Mine, ${s.charge.toFixed(0)} kg`} · water ${Math.round(-this.ship.phys.groundY(sea.x, sea.z))} m deep · click to put it here`);
   }
 
   // ---- picking ----
@@ -279,6 +384,17 @@ export class Tools {
 
   private onDown(e: PointerEvent) {
     if (this.tool === 'none' || e.button !== 0) return;
+    if (this.tool === 'place') {
+      const hit = this.pick(e), on = this.obstacles.pick(this.ray.ray, hit?.dist ?? 12000), sea = this.seaPoint();
+      if (on) {
+        const b = on.berg ?? this.ship.phys.obstacles.mines.find((q) => q.spec.id === on.id)!;
+        // Taken hold of where its middle meets the line of sight, so a high peak does not jump to the pointer.
+        this.carry = { id: on.id, dx: b.x - (sea?.x ?? b.x), dz: b.z - (sea?.z ?? b.z), moved: false, x: e.clientX, y: e.clientY };
+        this.giveLeft(false);
+        e.preventDefault();
+        return;
+      }
+    }
     if (Tools.CLICK.includes(this.tool)) { this.press = { e, x: e.clientX, y: e.clientY }; this.giveLeft(true); return; }
     this.use(e);
   }
@@ -286,7 +402,15 @@ export class Tools {
   private use(e: PointerEvent) {
     const hit = this.pick(e);
     const ball = this.tool === 'pull' ? this.thrown.pick(this.ray.ray, hit?.dist ?? Infinity) : null;
-    if (!Tools.CLICK.includes(this.tool)) this.giveLeft(!hit && !ball && this.tool !== 'slicer');
+    const onIce = !ball && (this.tool === 'hammer' || this.tool === 'slicer' || this.tool === 'pull') ? this.obstacles.pick(this.ray.ray, hit?.dist ?? FAR) : null;
+    if (!Tools.CLICK.includes(this.tool)) this.giveLeft(!hit && !ball && !onIce && this.tool !== 'slicer');
+    if (onIce?.berg) {
+      e.preventDefault();
+      this.ice = { id: onIce.id, at: onIce.at.clone(), cut: 0, next: 0, to: null };
+      this.pullPlane.set(new THREE.Vector3(0, 1, 0), -onIce.at.y);
+      this.workIce();
+      return;
+    }
     if (ball) {
       e.preventDefault();
       this.ballPull = ball.ball;
@@ -299,9 +423,26 @@ export class Tools {
       this.ship.fittings.beginStroke();
       this.blade = { ray: this.ray.ray.clone(), far: this.hullFar, x: e.clientX, y: e.clientY, moved: 0, cut: false };
     }
+    if (this.tool === 'place') {
+      const sea = this.seaPoint();
+      if (sea && !(hit && hit.dist < sea.distanceTo(this.ray.ray.origin))) this.objects.placeAt(sea.x, sea.z);
+      return;
+    }
+    const berg = this.tool === 'throw' || this.tool === 'explosion' ? this.obstacles.pick(this.ray.ray, hit?.dist ?? FAR) : null;
     if (this.tool === 'throw') {
-      const { origin, direction } = this.ray.ray, at = hit?.world ?? origin.clone().addScaledVector(direction, 200);
-      this.thrown.throwAt(at, direction, origin, this.params.throwMass, this.params.throwSpeed);
+      const { origin, direction } = this.ray.ray, at = berg?.at ?? hit?.world ?? origin.clone().addScaledVector(direction, 200);
+      this.thrown.throwAt(at, direction, origin, this.params.throwMass, this.params.throwSpeed, !berg);
+      return;
+    }
+    if (berg) {
+      // A charge on an iceberg, or on a mine (which goes off with it).
+      const kg = this.params.charge, at = berg.at, under = at.y < -0.5, obs = this.ship.phys.obstacles;
+      if (!berg.berg) obs.detonate(berg.id, this.simTime());
+      obs.blast(this.toV3(at), kg);
+      this.ship.fittings.blast(at, kg, this.ship.pieceRefs());
+      this.effects.burst('explosion', at, kg, under, berg.normal);
+      if (berg.berg) this.effects.burst('ice', at, 14, false, berg.normal);
+      this.sounds.explosion(at, kg, under, this.listener());
       return;
     }
     if (!hit) return;
@@ -343,11 +484,20 @@ export class Tools {
   private onMove(e: PointerEvent) {
     if (this.tool === 'none') { this.tooltip.style.display = 'none'; return; }
     if (this.press && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 5) this.press = null;
+    if (this.tool === 'place') { if (this.carry || e.target === this.dom) this.placeMove(e); else { this.obstacles.preview(null); this.tooltip.style.display = 'none'; } return; }
     // The view is being turned: no aiming meanwhile.
-    if (e.buttons && !this.press && !this.down && !this.blade && !this.dragPull && !this.partPull && !this.ballPull) {
+    if (e.buttons && !this.press && !this.down && !this.blade && !this.dragPull && !this.partPull && !this.ballPull && !this.ice) {
       this.hover = null;
       this.cursor.visible = false;
       this.tooltip.style.display = 'none';
+      return;
+    }
+    if (this.ice) {
+      this.aim(e);
+      this.cursor.visible = false;
+      this.tooltip.style.display = 'none';
+      if (this.tool === 'pull') this.ice.to = this.ray.ray.intersectPlane(this.pullPlane, new THREE.Vector3());
+      else if (this.tool === 'slicer') this.workIce();
       return;
     }
     if (this.ballPull) {
@@ -390,8 +540,38 @@ export class Tools {
     }
   }
 
+  /** Hammer and slicer on ice: where the pointer is now. */
+  private workIce() {
+    const w = this.ice!, obs = this.ship.phys.obstacles, on = this.obstacles.pick(this.ray.ray, FAR);
+    if (!on?.berg || on.id !== w.id) return;
+    const R = on.berg.shape.waist * on.berg.size;
+    if (this.tool === 'hammer') {
+      const E = this.params.hammerEnergy, s = Math.cbrt(E / 3e5);
+      w.next = performance.now() + 330;
+      obs.chip(w.id, this.toV3(on.at), 2.8 * s + this.params.hammerRadius, 2.2 * s);
+      this.effects.burst('ice', on.at, Math.min(14, 3 * s), false, on.normal);
+      this.sounds.impact(on.at, E, 'ice', this.listener());
+    } else if (this.tool === 'slicer') {
+      const d = on.at.distanceTo(w.at);
+      if (w.cut && d < 0.06 * R) return;
+      // All along the way since last time, however fast the pointer went.
+      const n = w.cut ? Math.min(8, Math.ceil(d / (0.1 * R))) : 1, from = w.at.clone();
+      w.cut += Math.max(d, 0.01);
+      for (let i = 1; i <= n; i++) obs.chip(w.id, this.toV3(from.clone().lerp(on.at, i / n)), Math.max(2, 0.05 * R), 0.22 * R);
+      this.sounds.cutting(on.at, this.listener());
+      this.effects.burst('ice', on.at, 4, false, on.normal);
+      // Across most of it: it comes apart along the cut.
+      if (w.cut > 1.3 * R) { obs.split(w.id, this.toV3(on.at)); this.ice = null; }
+    }
+    if (this.ice) w.at.copy(on.at);
+  }
+
   private onUp(e: PointerEvent) {
     if (e.button !== 0) return;
+    if (this.carry) {
+      if (this.carry.moved) this.objects.save(); else this.objects.remove(this.carry.id);
+      this.tooltip.style.display = 'none';
+    }
     if (this.press) { this.press = null; this.use(e); }
     if (this.blade) {
       const b = this.blade;
@@ -404,6 +584,9 @@ export class Tools {
   /** Whatever the tool was doing with the button down is over. */
   private letGo() {
     this.press = null;
+    this.carry = null;
+    if (this.ice && this.tool === 'pull') this.slitLine.visible = false;
+    this.ice = null;
     if (this.ballPull && !this.keepRope) this.thrown.castOff(this.ballPull);
     this.ballPull = null;
     this.blade = null;
@@ -583,6 +766,7 @@ export class Tools {
       ff.knock(i, this.ship.groupAt(ff.xOf(i)), dir.multiplyScalar(speed), `blown off by ${kg < 10 ? kg.toFixed(1) : kg.toFixed(0)} kg of TNT`);
     }
     this.ship.fittings.blast(charge, kg, this.ship.pieceRefs());
+    if (phys.obstacles.mines.length || phys.obstacles.bergs.length) phys.obstacles.blast(this.toV3(charge), kg);
     this.effects.burst('explosion', charge, kg, underwater, hit.normal);
     this.sounds.explosion(charge, kg, underwater, this.listener());
   }
@@ -620,8 +804,22 @@ export class Tools {
     this.cursor.scale.setScalar(rad);
   }
 
+  private hauledAt = 0;
   update() {
     const now = performance.now();
+    if (this.ice && this.tool === 'hammer' && now > this.ice.next) this.workIce();
+    if (this.ice && this.tool === 'pull') {
+      // The winch on a berg: it comes slowly, but it comes.
+      const w = this.ice, b = this.ship.phys.obstacles.bergs.find((o) => o.spec.id === w.id), t = this.simTime(), dt = Math.min(0.5, Math.max(0, t - this.hauledAt));
+      this.hauledAt = t;
+      if (!b) { this.letGo(); } else if (w.to) {
+        const dx = w.to.x - b.x, dz = w.to.z - b.z, l = Math.hypot(dx, dz) || 1, F = this.params.pullForce * Math.min(1, l / 20);
+        if (dt > 0) this.ship.phys.obstacles.push(w.id, v3(b.x, 0, b.z), ((F * dx) / l) * dt, ((F * dz) / l) * dt);
+        (this.slitLine.geometry as THREE.BufferGeometry).setFromPoints([new THREE.Vector3(b.x, w.at.y, b.z), w.to]);
+        this.slitLine.geometry.computeBoundingSphere();
+        this.slitLine.visible = true;
+      }
+    }
     if (this.down && this.tool === 'hammer' && now > this.nextHammer && this.hover) {
       this.hammer(this.hover);
       this.nextHammer = now + 330;
@@ -648,6 +846,7 @@ export class Tools {
     // Live stat line
     if (this.statEl) {
       const d = this.ship.phys.damage;
+      if (this.tool === 'place') { const b = this.objects.count('berg'), m = this.objects.count('mine'); this.statEl.textContent = `${b} iceberg${b === 1 ? '' : 's'} and ${m} mine${m === 1 ? '' : 's'} in the sea`; return; }
       let txt = `Hull leaks: ${d.totalLeakArea().toFixed(2)} m² · energy absorbed ${fmtE(d.totalEnergy)}`;
       if (this.tool === 'pull' && pulls.length) txt += ` · rope load ${(Math.max(...pulls.map((p) => p.force)) / 1e6).toFixed(1)} MN`;
       this.statEl.textContent = txt;

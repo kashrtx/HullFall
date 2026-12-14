@@ -44,7 +44,8 @@ export class CutawayView {
    */
   constructor(private phys: ShipPhysics, group: THREE.Group, private pieces: () => PieceRef[], private allGroups: () => THREE.Object3D[]) {
     // The water and the bulkheads bend and crumple with the hull round them.
-    for (const m of [this.waterMat, this.waterMatCut, this.lineMatOk, this.lineMatSpill]) m.positionNode = bentPosition();
+    for (const m of [this.waterMat, this.waterMatCut]) m.positionNode = bentPosition(true);
+    for (const m of [this.lineMatOk, this.lineMatSpill]) m.positionNode = bentPosition();
     group.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
       if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !(m as THREE.MeshBasicMaterial).wireframe) this.makeTwin(m, 0.14);

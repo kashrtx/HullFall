@@ -41,10 +41,13 @@ async function start() {
   let seaKey = '';
 
   // Events raised by the simulation itself (not by a command, which the main thread already ran).
-  const ev: ShipStateMsg['events'] = { visuals: [], impacts: [], tears: [] };
+  const ev: ShipStateMsg['events'] = { visuals: [], impacts: [], tears: [], blasts: [], ice: [], shatters: [] };
   let inCommand = false;
   phys.damage.onVisual.push((v: DamageVisual) => { if (!inCommand) ev.visuals.push(v); });
   phys.onSeabedImpact.push((pos, energy) => ev.impacts.push({ pos, energy }));
+  phys.obstacles.onBlast.push((pos, kg, id) => { if (!inCommand) ev.blasts.push({ pos, kg, id }); });
+  phys.obstacles.onIce.push((pos, energy, slide, deck) => { if (ev.ice.length < 40) ev.ice.push({ pos, energy, slide, deck }); });
+  phys.obstacles.onShatter.push((pos, size) => { if (!inCommand) ev.shatters.push({ pos, size }); });
   phys.onPullTear = (p, pos) => { torn.add(p.id); ev.tears.push({ id: p.id, pos }); };
 
   // The main thread sends controls every rendered frame. If they stop (tab hidden, window
@@ -125,7 +128,7 @@ async function start() {
       const print = damagePrint(phys), open = openingsPrint(phys);
       const withCells = commanded || print !== lastPrint, withOpenings = commanded || open !== lastOpen;
       lastPrint = print; lastOpen = open;
-      const msg: ShipStateMsg = { type: 'state', ack, simTime, stepMs, diag, ...captureState(phys, withCells, withOpenings), events: { visuals: ev.visuals.splice(0), impacts: ev.impacts.splice(0), tears: ev.tears.splice(0) } };
+      const msg: ShipStateMsg = { type: 'state', ack, simTime, stepMs, diag, ...captureState(phys, withCells, withOpenings), events: { visuals: ev.visuals.splice(0), impacts: ev.impacts.splice(0), tears: ev.tears.splice(0), blasts: ev.blasts.splice(0), ice: ev.ice.splice(0), shatters: ev.shatters.splice(0) } };
       post(msg, [msg.flood.vol.buffer, msg.flood.net.buffer, msg.flood.sol.buffer]);
       capMs = capMs * 0.9 + (performance.now() - tc) * 0.1;
       msg.diag = undefined;

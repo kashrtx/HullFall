@@ -7,6 +7,7 @@ import type { ShipEntity } from '../ship/ShipEntity';
 import type { ShipTelemetry } from '../ship/ShipPhysics';
 import type { CompartmentStrip } from './CompartmentStrip';
 import { v3 } from '../core/math';
+import type { WorldObjects } from '../world/WorldObjects';
 
 export interface SimControls {
   paused: boolean;
@@ -32,6 +33,11 @@ export function createSandboxPanel(opts: {
   env: Environment; waves: WaveField; ship: ShipEntity; sim: SimControls; stats: SimStats; strip: CompartmentStrip;
   /** Open or close the watertight doors (with the bridge's alarm bell and caption). */
   onDoors: (open: boolean) => void;
+  objects: WorldObjects;
+  /** Put her back as she was, where she started. */
+  onReset: () => void;
+  /** Play the collision of 14 April 1912. */
+  onNight1912: () => void;
   /** How far you can see into the water (m); the ocean shader's uniform. */
   waterClarity?: { value: number };
   /** The environment as loaded from storage (which preset, whether the sea follows the wind). */
@@ -47,6 +53,8 @@ export function createSandboxPanel(opts: {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = Math.floor(s % 60);
     return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m ${String(ss).padStart(2, '0')}s` : `${m}m ${String(ss).padStart(2, '0')}s`;
   };
+
+  pane.addButton({ title: '▶ Re-enact 14 April 1912, 23:40' }).on('click', () => opts.onNight1912());
 
   // ---- Metrics ----
   const m: ShipTelemetry & { sea: string; damage: string; founder: string } = { ...phys.telemetry(0), sea: '', damage: '—', founder: '—' };
@@ -78,8 +86,8 @@ export function createSandboxPanel(opts: {
   fg.addBinding(girder, 'bend', { min: 1, max: 200, step: 1, label: 'Show bending ×' }).on('change', (ev) => { ship.bendScale = ev.value; });
   fg.addButton({ title: 'Break the hull now (at max stress)' }).on('click', () => phys.breakHull(sim.simTime));
 
-  // ---- Wreck & seabed ----
-  const fw = pane.addFolder({ title: 'Wreck & seabed', expanded: false });
+  // ---- Seabed & land ----
+  const fw = pane.addFolder({ title: 'Seabed & land', expanded: false });
   // Remembered between visits, like the environment.
   const WORLD_KEY = 'titanic-sim.world.v1';
   try {
@@ -92,8 +100,43 @@ export function createSandboxPanel(opts: {
     try { localStorage.setItem(WORLD_KEY, JSON.stringify({ seabedDepth: phys.seabedDepth, underwater: sim.underwater, follow: sim.follow })); } catch { /* storage unavailable */ }
   };
   fw.addBinding(phys, 'seabedDepth', { label: 'Seabed depth (m)', options: { 'Real: 3,800 m': 3800, '1,000 m': 1000, '600 m': 600, '400 m': 400, '200 m': 200, '80 m (shallow)': 80, '40 m (very shallow)': 40 } }).on('change', saveWorld);
+  // The same settings as in the menu (Settings > World).
+  {
+    const wd = settings.data.world, laid = () => settings.commit();
+    const under = { get m() { const s = phys.main, t = s.body.translation(); return Math.max(0, -phys.groundY(t.x, t.z) + Math.min(0, t.y)); } };
+    fw.addBinding(under, 'm', { readonly: true, label: 'Water under her (m)', format: (v: number) => v.toFixed(0) });
+    fw.addBinding(wd, 'kind', { label: 'Sea floor', options: { 'Flat': 'flat', 'Dunes': 'dunes', 'Hills': 'hills', 'Ridges': 'ridges', 'Canyon': 'canyon', 'Seamounts': 'seamounts' } }).on('change', laid);
+    fw.addBinding(wd, 'relief', { min: 0, max: 1, step: 0.01, label: 'Relief' }).on('change', laid);
+    fw.addBinding(wd, 'roughness', { min: 0, max: 1, step: 0.01, label: 'Rough (0 smooth)' }).on('change', laid);
+    fw.addBinding(wd, 'detail', { min: 0, max: 1, step: 0.01, label: 'Persistence' }).on('change', laid);
+    fw.addBinding(wd, 'scale', { min: 250, max: 3000, step: 50, label: 'Feature size (m)' }).on('change', laid);
+    fw.addBinding(wd, 'land', { label: 'Land', options: { 'None (open ocean)': 'off', 'Islands': 'islands', 'A coast': 'coast', 'A strait (land on both sides)': 'strait' } }).on('change', laid);
+    fw.addBinding(wd, 'landBearing', { min: 0, max: 359, step: 1, label: 'Land toward °' }).on('change', laid);
+    fw.addBinding(wd, 'landDistance', { min: 700, max: 8000, step: 100, label: 'Nearest land (m)' }).on('change', laid);
+    fw.addBinding(wd, 'landHeight', { min: 15, max: 600, step: 5, label: 'Land height (m)' }).on('change', laid);
+    fw.addButton({ title: 'New map' }).on('click', () => { wd.seed = 1 + Math.floor(Math.random() * 99998); laid(); pane.refresh(); });
+    fw.addBinding(wd, 'keepMap', { label: 'Keep map' }).on('change', laid);
+  }
   fw.addBinding(sim, 'underwater', { label: 'Camera can dive' }).on('change', saveWorld);
   fw.addBinding(sim, 'follow', { label: 'Camera follows', options: { 'Auto (the piece still afloat, then the wreck site)': 'auto', Bow: 'bow', Stern: 'stern' } }).on('change', saveWorld);
+
+  // ---- Icebergs & mines (the Place tool has the rest) ----
+  {
+    const fo = pane.addFolder({ title: 'Icebergs & mines', expanded: false }), ob = opts.objects, op = ob.params, save = () => ob.save();
+    const there = { get n() { return `${ob.count('berg')} icebergs, ${ob.count('mine')} mines`; } };
+    fo.addBinding(there, 'n', { readonly: true, label: 'In the sea' });
+    fo.addButton({ title: 'Iceberg ahead' }).on('click', () => { op.what = 'berg'; ob.placeAhead(); });
+    fo.addButton({ title: 'Mine ahead' }).on('click', () => { op.what = 'mine'; ob.placeAhead(); });
+    fo.addBinding(op, 'ahead', { min: 60, max: 3000, step: 10, label: 'Distance (m)' }).on('change', save);
+    fo.addBinding(op, 'offset', { min: -200, max: 200, step: 5, label: 'To starboard (m)' }).on('change', save);
+    fo.addBinding(op, 'bergs', { min: 0, max: 40, step: 1, label: 'Icebergs' }).on('change', save);
+    fo.addBinding(op, 'mines', { min: 0, max: 150, step: 1, label: 'Mines' }).on('change', save);
+    fo.addBinding(op, 'radius', { min: 500, max: 6000, step: 100, label: 'Within (m)' }).on('change', save);
+    fo.addButton({ title: 'Scatter at random' }).on('click', () => ob.scatter(true));
+    fo.addBinding(op, 'field', { label: 'More ahead', options: { No: 'off', Icebergs: 'ice', Mines: 'mines', 'Icebergs and mines': 'both' } }).on('change', save);
+    fo.addBinding(op, 'start', { label: 'Next visit', options: { 'Keep them': 'keep', 'Scatter new ones': 'scatter', 'Open water': 'clear' } }).on('change', save);
+    fo.addButton({ title: 'Clear them all' }).on('click', () => ob.clear());
+  }
 
   // ---- Flooding ----
   const ff = pane.addFolder({ title: 'Flooding & damage' });
@@ -160,8 +203,12 @@ export function createSandboxPanel(opts: {
   for (const [key, p] of Object.entries(ENV_PRESETS)) presetOptions[p.label] = key;
   fe.addBinding(envUi, 'preset', { label: 'Preset', options: presetOptions }).on('change', (ev) => {
     if (applying || ev.value === 'custom') { persist(); return; }
-    const p = ENV_PRESETS[ev.value];
+    usePreset(ev.value);
+  });
+  const usePreset = (key: string) => {
+    const p = ENV_PRESETS[key];
     applying = true;
+    envUi.preset = key;
     Object.assign(e, p.env);
     Object.assign(ws, p.sea);
     ws.directionDeg = seaToward(e.windFromDeg);
@@ -172,7 +219,7 @@ export function createSandboxPanel(opts: {
     pane.refresh();
     applying = false;
     persist();
-  });
+  };
   fe.addBinding(e, 'timeOfDay', { min: 0, max: 23.99, step: 0.05, label: 'Time (h)' }).on('change', () => { env.set({}); if (!applying) persist(); });
   fe.addBinding(sim, 'clockRuns', { label: 'Clock runs' });
   fe.addBinding(e, 'haze', { min: 0, max: 1, label: 'Haze' }).on('change', () => { env.set({}); edited(); });
@@ -208,7 +255,7 @@ export function createSandboxPanel(opts: {
     tsBinding.dispose();
     tsBinding = fs.addBinding(sim, 'timeScale', { min: 0.1, max: maxTs, step: 0.1, label: 'Time scale', index: idx });
   }, false);
-  fs.addButton({ title: 'Reset ship' }).on('click', () => { ship.reset(); tool.flooding = tool.draining = false; pane.refresh(); });
+  fs.addButton({ title: 'Reset ship' }).on('click', () => { opts.onReset(); tool.flooding = tool.draining = false; pane.refresh(); });
   fs.addButton({ title: 'Start under way: Full Ahead, 22 kn' }).on('click', () => {
     phys.propulsion.setImmediate('FULL_AHEAD');
     phys.setForwardSpeed(22);
@@ -241,6 +288,7 @@ export function createSandboxPanel(opts: {
 
   return {
     pane,
+    usePreset,
     update() {
       const t = phys.telemetry(sim.simTime);
       Object.assign(m, t);
