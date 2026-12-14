@@ -1,5 +1,7 @@
 # Hullfall: 3D Sinking Ship Sandbox
 
+**[▶ Play it in your browser](https://hullfall.netlify.app/)** (desktop Chrome or Edge, nothing to install)
+
 ![Titanic at sunset, her lights reflected in a flat calm sea](docs/images/sunset.webp)
 
 A physics-driven sandbox in the browser where you sail, wreck and sink RMS Titanic at 1:1 scale. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
@@ -19,7 +21,7 @@ You can replay the 1912 night, or take her apart: slice her into pieces, blow th
 
 The full design, progress log and roadmap are in [PLAN.md](PLAN.md).
 
-## Run it
+## Run it on your computer
 
 Requires Node.js 20+ and desktop Chrome or Edge (WebGPU; other browsers fall back to WebGL2).
 
