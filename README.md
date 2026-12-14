@@ -169,3 +169,9 @@ src/
   audio/                    Web Audio engine, ship sounds, world sounds
   ui/                       bridge, HUD, compartment strip, damage tools, sandbox panel, settings
 ```
+
+## License
+
+Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
+
+The libraries it uses keep their own licenses: three.js and Tweakpane (MIT), Rapier (Apache 2.0).
