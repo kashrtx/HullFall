@@ -1,8 +1,21 @@
 # Hullfall: 3D Sinking Ship Sandbox
 
+![Titanic at sunset, her lights reflected in a flat calm sea](docs/images/sunset.webp)
+
 A physics-driven sandbox in the browser where you sail, wreck and sink RMS Titanic at 1:1 scale. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
 
 You can replay the 1912 night, or take her apart: slice her into pieces, blow the funnels off, lift the bow with a winch and work it up and down until the hull snaps, then follow the pieces down to the seabed.
+
+| | |
+|---|---|
+| ![Titanic from the bow in daylight, mirrored in still water](docs/images/bow.webp) | ![The ship broken in two at dusk, steam pouring from her](docs/images/breaking.webp) |
+| **1:1 scale**, built in code from published plans | **She breaks under her own weight**, and each piece floats or sinks by itself |
+| ![The bow folded up like an accordion behind a steel ball](docs/images/crumpled-bow.webp) | ![A funnel folded over after being struck](docs/images/funnel.webp) |
+| **The hull crumples**: a 5,000-tonne ball, head-on | **Funnels buckle** and fold over where they are hit |
+
+![The hull seen from below the surface, with waves overhead](docs/images/underwater.webp)
+
+*Dive under her: the sky and the ship above show through the waves, bent by the water. Every picture here is straight from the game.*
 
 The full design, progress log and roadmap are in [PLAN.md](PLAN.md).
 
@@ -60,7 +73,7 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 | **Throw** | Throws a steel ball (10 t to 20,000 t) where you click. The bow or side crumples round it, a funnel is flattened and folds over, decks and houses are holed. Grab a ball with **Pull**, even one lodged in her, and swing it as a wrecking ball. |
 
 ### World and presentation
-- **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light.
+- **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it.
 - **Sky and weather:** sun from date, time and latitude; clouds, fog, rain and stars. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
 - **Post-processing:** bloom, sun shafts and lens glare. Dynamic resolution holds the frame rate.
 - **Cameras:** orbit, chase, bridge and free. The free camera dives underwater, flies fast at depth, and can auto-follow the piece still afloat.

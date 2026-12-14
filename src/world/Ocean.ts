@@ -8,7 +8,7 @@ import { staticWater } from './ShipWater';
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
 const {
   Fn, Loop, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, frontFacing, int, length, max, min, mix,
-  normalize, positionGeometry, positionWorld, pow, reflector, select, sin, smoothstep, step, texture,
+  normalize, positionGeometry, positionWorld, pow, reflector, select, sin, sqrt, smoothstep, step, texture,
   transformNormalToView, uniform, uniformArray, varying, vec2, vec3, vec4,
   viewportSharedTexture, viewportDepthTexture, logarithmicDepthToViewZ, screenUV, positionView, cameraNear, cameraFar,
 } = TSL as any;
@@ -73,6 +73,8 @@ export class Ocean {
   private readonly uHs = uniform(1);
   private readonly uWhitecap = uniform(0);
   private readonly uShipH = uniform(0);       // ship-wave height scale U²/2g · k (m)
+  /** Colour of the water about the camera when it is under the surface (which mirrors it). */
+  readonly uBelow = uniform(new THREE.Color(0, 0, 0));
   private readonly uHullFoam = uniform(0.2);
   private readonly uWake = uniform(0);
   private readonly uWakeLen = uniform(200);
@@ -323,15 +325,30 @@ export class Ocean {
     const seen = viewportSharedTexture(uvT).rgb.mul(absorb);
     const body = seen.add(upwell.mul(float(1).sub(exp(path.negate().mul(k))))).add(sss);
     const water = body.mul(float(1).sub(F)).add(reflCol.mul(F));
-    // From below: the bright window to the sky overhead, darkening toward total internal reflection.
-    const Nb = N.negate();
-    const under = mix(deep.mul(0.5), this.uSkyCol.mul(0.5).add(scatter.mul(this.uSunCol).mul(0.4)), smoothstep(0.55, 0.85, clamp(dot(Nb, V), 0, 1)));
+    // From below: Snell's window. Within 48.6° of straight up the line of sight is bent out into the air (the whole
+    // sky, the sun and whatever stands above the water are squeezed into that circle, its edge broken up by the
+    // waves); outside it the surface is a mirror of the dark water.
+    const I = V.negate(), along = dot(I, N);
+    const tan = I.sub(N.mul(along)).mul(1.333), sin2 = dot(tan, tan);
+    const cosT = sqrt(max(float(1).sub(sin2), 0));
+    const air = tan.add(N.mul(cosT));
+    const through = step(sin2, 1).mul(float(1).sub(pow(float(1).sub(cosT), 5)));
+    const toSun = max(dot(air, L), 0);
+    const skyAbove = this.uSkyCol.mul(mix(vec3(0.85, 1.2, 1.3), vec3(0.3, 0.72, 1.0), sqrt(clamp(air.y, 0, 1))))
+      .add(this.uSunCol.mul(pow(toSun, 900).mul(6).add(pow(toSun, 30).mul(0.25))));
+    // (What is behind the surface has been drawn by now; the backdrop leaves no depth.)
+    const stands = step(-1500, zT);
+    const above = mix(skyAbove, viewportSharedTexture(uvT).rgb, stands);
+    // The mirror shows the water below: darker the steeper the look, so the ripples show in it.
+    const mirror = this.uBelow.mul(mix(1, 0.4, smoothstep(0.02, 0.6, along)));
+    const under = mix(mirror, above, through).mul(float(1).sub(foam.mul(0.45)));
     mat.emissiveNode = select(frontFacing, water.mul(float(1).sub(foam)), under);
     // The cutaway's faded sea: no mirror or see-through pass (it is itself see-through).
     this.cutawayEmissive = select(frontFacing, upwell.add(sss).mul(float(1).sub(F)).add(this.uSkyCol.mul(F).mul(0.5)).mul(float(1).sub(foam)), under);
-    mat.colorNode = vec3(0.85, 0.88, 0.9).mul(foam);
+    // (Lit from above only: from below it is all in `under`.)
+    mat.colorNode = select(frontFacing, vec3(0.85, 0.88, 0.9).mul(foam), vec3(0));
     mat.roughnessNode = mix(float(0.05).add(float(1).sub(near).mul(0.08)), float(0.85), foam);
-    mat.specularIntensityNode = float(1).sub(foam);
+    mat.specularIntensityNode = select(frontFacing, float(1).sub(foam), float(0));
     {
       const inside = (h: any, i: number) => {
         const { p, u, v, hb } = h;

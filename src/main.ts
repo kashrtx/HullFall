@@ -113,13 +113,14 @@ async function main() {
   let wasBelow = false;
   // Underwater backdrop: a sphere around the camera in the water colour, darker looking down, lighter
   // toward the surface; replaces the sky while the camera is below the surface.
-  const waterTop = new THREE.Color(), waterDeep = new THREE.Color();
+  const waterTop = new THREE.Color(), waterDeep = new THREE.Color(), waterHaze = new THREE.Color();
   const backdropMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
   {
-    const uTop = TSL.uniform(waterTop), uDeep = TSL.uniform(waterDeep);
+    const uTop = TSL.uniform(waterTop), uDeep = TSL.uniform(waterDeep), uHaze = TSL.uniform(waterHaze);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const dirY: any = (TSL.positionLocal as any).normalize().y;
-    backdropMat.colorNode = TSL.mix(uDeep, uTop, TSL.smoothstep(-0.6, 0.9, dirY));
+    // Level, the colour everything fades to (so neither the surface nor the bottom ends in a line).
+    backdropMat.colorNode = TSL.mix(TSL.mix(uHaze, uDeep, TSL.smoothstep(0.02, 0.7, dirY.negate())), uTop, TSL.smoothstep(0.05, 0.9, dirY));
   }
   // Camera light for the underwater view (see the loop): a wide, soft spot like an ROV's lamps.
   const rovLight = new THREE.SpotLight(0xdfeeff, 0, 420, Math.PI / 4.5, 0.6, 1);
@@ -690,7 +691,11 @@ async function main() {
           waterTop.setRGB(0.05 + 0.12 * k, 0.16 + 0.32 * k, 0.2 + 0.34 * k);
           renderer.toneMappingExposure = 0.45 + 0.35 * env.night;
         }
-        waterDeep.copy(fog.color).multiplyScalar(0.35);
+        // Darker looking down, unless the bottom is in sight: that fades to the colour of the haze.
+        const bottom = THREE.MathUtils.smoothstep(camera.position.y - phys.seabedY, 0.5 * fog.far, fog.far);
+        waterDeep.copy(fog.color).multiplyScalar(1 - 0.65 * bottom);
+        waterHaze.copy(fog.color);
+        ocean.uBelow.value.copy(fog.color);
         backdrop.position.copy(camera.position);
       }
       // ROV light: always in the scene (adding a light later would recompile every shader, a hitch),
@@ -701,7 +706,7 @@ async function main() {
       rovLight.target.updateMatrixWorld();
       backdrop.visible = below;
       env.sky.visible = !below;
-      seabed.visible = below || camera.position.y < -50;
+      seabed.visible = (below || camera.position.y < -50) && !(fog && camera.position.y - phys.seabedY > fog.far);
     }
     if (inspecting) {
       env.sky.visible = false; backdrop.visible = false; seabed.visible = false; ocean.mesh.visible = false;

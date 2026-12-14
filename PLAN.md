@@ -766,6 +766,8 @@ Still open from the audit:
 - **The sea closes in where she is crushed** (`Ocean.followCrush`): the hull mask has a column for each side.
 - **Camera.** With tools that work by a click, a left drag turns the view. A button released where the page can't see it no longer leaves the view stuck to the mouse. After a break the camera follows a main piece, never a fragment (under 30 % of the longest).
 
+**The surface from below** (`under` in `world/Ocean.ts`): Snell's window. Within 48.6° of straight up the sky, the sun and what stands above the water show through, refracted by the waves; outside it the surface mirrors the dark water. It costs no extra pass.
+
 Still to do for collisions:
   1. Obstacles as bodies in Rapier (the iceberg, a quay, a wreck to ram). Balls are stepped by `Thrown`, on the main thread, and do not touch each other.
   2. The physics still has her uncrushed shape: buoyancy, compartments, the collision hull and the tools' picking on the hull should read `CrumpleField.at`.
