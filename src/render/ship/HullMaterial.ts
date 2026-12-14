@@ -1,0 +1,286 @@
+import * as THREE from 'three/webgpu';
+import { bentPosition } from './ShipBend';
+import * as TSL from 'three/tsl';
+import type { HullProfile } from '../../ship/HullProfile';
+import type { Exterior } from '../../ship/titanic/exterior';
+import { darkness, reflectionMask, shipLights } from './ShipMaterials';
+import { hullOpenings } from '../../ship/titanic/openings';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const {
+  abs, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
+  normalLocal, normalize, positionLocal, select, smoothstep, sqrt, step, texture, transformNormalToView, vec2, vec3,
+} = TSL as any;
+
+/** Damage texture layout (see render/HullDamageView.ts). */
+export interface DamageMap { texture: THREE.Texture; xMin: number; xMax: number; yMax: number }
+
+// Olympic-class shell plating [P: The Shipbuilder 1911; H&W practice]: strakes ≈ 6 ft deep, plates ≈ 30 ft
+// long, worked "in and out" (alternate strakes overlap their neighbours by about a plate thickness, 1 in),
+// hydraulic rivets ≈ 1¼ in heads at ≈ 4 in pitch, double/triple rows at the laps, more at the butts,
+// frames at 36 in (single rows).
+const STRAKE = 1.83, PLATE = 9.14, LAP_STEP = 0.025, LAP_BEVEL = 0.06;
+const RIVET_R = 0.017, RIVET_PITCH = 0.1, FRAME = 0.914;
+
+/**
+ * Hull shell material. Everything is drawn in the shader from the ship-frame position:
+ *  - red antifouling below the boot-top line, black topsides, white B-deck side, the gilt sheer line;
+ *  - steel plating: in-and-out strakes whose raised edges catch the light, staggered butts, and rows
+ *    of rivet heads at the laps, butts and frames, as surface relief (normal perturbation) close up and
+ *    as faint seam lines further off, fading out before they could shimmer;
+ *  - glossy enamel topsides (a clear coat over the paint) and matte antifouling;
+ *  - sidelights with brass rims and glass (lit at night while the dynamos run), the B-deck windows;
+ *  - hawse pipes, and the name in gilt letters on both bows and across the counter with her port of
+ *    registry, LIVERPOOL;
+ *  - damage (holes cut out, scorch, scrapes, open seams) from the damage texture.
+ */
+export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, xMax: number, dmg?: DamageMap) {
+  const N = 2048;
+  const data = new Float32Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const x = xMin + ((i + 0.5) / N) * (xMax - xMin);
+    data[i * 4] = prof.deckY(x);
+    data[i * 4 + 1] = prof.topY(x);
+    data[i * 4 + 2] = prof.sheer(x);
+    data[i * 4 + 3] = prof.blackTopY(x);
+  }
+  const profTex = new THREE.DataTexture(data, N, 1, THREE.RGBAFormat, THREE.FloatType);
+  profTex.magFilter = THREE.LinearFilter;
+  profTex.minFilter = THREE.LinearFilter;
+  profTex.needsUpdate = true;
+
+  const x = positionLocal.x, y = positionLocal.y, z = positionLocal.z;
+  const u = x.sub(xMin).div(xMax - xMin);
+  const pr = texture(profTex, vec2(u, 0.5));
+  const deckY = pr.x, sheer = pr.z, blackTop = pr.w;
+  const aaY = fwidth(y).add(1e-4);
+  const aaX = fwidth(x).add(1e-4);
+  const px = max(aaX, aaY);                       // metres per pixel here
+  const n0 = normalLocal;
+  const side = abs(n0.z).greaterThan(0.25);       // the sides (not the counter's after face)
+
+  // --- Paint ---
+  const red = color(0x6e2418), black = color(0x050506), white = color(0xe9e6dc), gold = color(0xc49a3c);
+  const boot = float(ex.livery.bootTop);
+  const isRed = smoothstep(boot.add(aaY), boot.sub(aaY), y);
+  let c: any = mix(black, red, isRed);
+  const isWhite = smoothstep(blackTop.sub(aaY), blackTop.add(aaY), y);
+  c = mix(c, white, isWhite);
+  const gw = float(ex.livery.giltWidth * 0.5);
+  const gy = blackTop.sub(gw);                    // the gilt band runs right under the white
+  const gilt = smoothstep(gw.add(aaY), gw.sub(aaY).max(0), abs(y.sub(gy)));
+  c = mix(c, gold, gilt.mul(0.9));
+
+  // --- Plating ---
+  // Strakes follow the sheer toward the deck edge and run level near the keel.
+  const yS = y.sub(sheer.mul(smoothstep(4, 20, y)));
+  const s = yS.div(STRAKE);
+  const strake = floor(s);
+  const fy = fract(s).mul(STRAKE);                // metres above this strake's lower edge
+  const outer = fract(strake.mul(0.5)).mul(2);    // 1 on the "out" strakes
+  const butt = x.div(PLATE).add(strake.mul(0.37));
+  const bx = fract(butt).sub(0.5).mul(PLATE);     // metres from the middle of this plate
+  const toButt = float(PLATE * 0.5).sub(abs(bx)); // metres to the nearest butt
+  // Close-up relief fades out by ~2 cm a pixel; seam lines take over by ~6 cm a pixel.
+  const relief = clamp(float(1).sub(px.div(0.045)), 0, 1);
+  const lines = clamp(float(1).sub(px.div(0.4)), 0, 1);
+  // Slopes ∂h/∂x, ∂h/∂y of the plating height h (m per m).
+  const lapK = LAP_STEP / LAP_BEVEL;
+  const lower = smoothstep(0, LAP_BEVEL * 0.3, fy).mul(smoothstep(LAP_BEVEL, LAP_BEVEL * 0.7, fy));
+  const upper = smoothstep(STRAKE, STRAKE - LAP_BEVEL * 0.3, fy).mul(smoothstep(STRAKE - LAP_BEVEL, STRAKE - LAP_BEVEL * 0.7, fy));
+  let dhdy: any = lower.sub(upper).mul(lapK).mul(outer);
+  let dhdx: any = float(0);
+  // Rivet heads: hemispheres on rows at the laps (outer strakes, two rows each edge), the butts
+  // (three rows either side) and the frames (single row).
+  const rivet = (along: any, across: any, pitch: number) => {
+    const a = fract(along.div(pitch)).sub(0.5).mul(pitch);
+    const r = length(vec2(a, across));
+    const inR = step(r, RIVET_R);
+    const k = float(1).div(sqrt(max(float(RIVET_R * RIVET_R).sub(r.mul(r)), 1e-6))).mul(inR).mul(0.6);
+    return vec2(a.mul(k), across.mul(k)); // slope along, slope across (outward bulge)
+  };
+  const nearRow = (d: any, rows: number[]) => {
+    let best: any = d.sub(rows[0]);
+    for (const r of rows.slice(1)) best = select(abs(d.sub(r)).lessThan(abs(best)), d.sub(r), best);
+    return best;
+  };
+  const lapRow = nearRow(fy, [0.055, 0.14, STRAKE - 0.055, STRAKE - 0.14]);
+  const rl = rivet(x, lapRow, RIVET_PITCH);
+  const onLap = outer.mul(step(abs(lapRow), RIVET_R * 1.5));
+  dhdx = dhdx.add(rl.x.mul(onLap));
+  dhdy = dhdy.add(rl.y.mul(onLap));
+  const buttRow = nearRow(toButt, [0.05, 0.13, 0.21]);
+  const rb = rivet(y, buttRow, RIVET_PITCH);
+  const onButt = step(abs(buttRow), RIVET_R * 1.5).mul(step(toButt, 0.3));
+  const sgn = select(bx.greaterThan(0), float(1), float(-1));
+  dhdx = dhdx.add(rb.y.mul(onButt).mul(sgn).negate());
+  dhdy = dhdy.add(rb.x.mul(onButt));
+  const fr = fract(x.div(FRAME)).sub(0.5).mul(FRAME);
+  const rf = rivet(y, fr, 0.2);
+  const onFrame = step(abs(fr), RIVET_R * 1.5).mul(step(toButt, 0.3).oneMinus()).mul(0.7);
+  dhdx = dhdx.add(rf.y.mul(onFrame));
+  dhdy = dhdy.add(rf.x.mul(onFrame));
+  // Only on the steel sides; fade with distance.
+  // Not on the faces turned aft or down (the run into the stern post, the counter's underside):
+  // there the x/y-based rivet rows crowd together into moiré.
+  const facing = smoothstep(0.35, 0.75, abs(n0.z));
+  const reliefOn = relief.mul(facing);
+  dhdx = dhdx.mul(reliefOn);
+  dhdy = dhdy.mul(reliefOn);
+  // Seam lines (shadow under each lap, the butts) and a faint tone per plate, for mid distances.
+  const lapShadow = smoothstep(0.04, 0, fy).mul(outer.oneMinus()).add(smoothstep(STRAKE - 0.04, STRAKE, fy).mul(outer.oneMinus()));
+  const buttLine = smoothstep(0.02, 0, toButt);
+  c = c.mul(float(1).sub(max(lapShadow.mul(0.6), buttLine.mul(0.4)).mul(lines).mul(facing).mul(float(1).sub(isWhite.mul(0.6)))));
+  const plateTone = hash(strake.mul(37).add(floor(butt))).mul(0.08).add(0.96);
+  c = c.mul(mix(float(1), plateTone, clamp(float(1).sub(px.div(0.6)), 0.3, 1)));
+  // Weathering: faint brush streaks, and a dull tide mark just above the waterline.
+  const streak = hash(floor(x.mul(2.3)).add(floor(y.mul(0.25)).mul(113))).mul(0.05).add(0.975);
+  c = c.mul(streak);
+  const tide = smoothstep(boot.add(1.4), boot, y).mul(isRed.oneMinus());
+  c = mix(c, color(0x1b1a16), tide.mul(0.5));
+
+  // --- Name: TITANIC on both bows; TITANIC / LIVERPOOL across the counter ---
+  const L = prof.hull.LBP, xS = -prof.hull.counterLength;
+  const nameTex = letteringTexture('TITANIC'), portTex = letteringTexture('LIVERPOOL');
+  const bowX = L - 14, bowW = 6.4, bowH = 0.5;
+  const bowY = blackTop.sub(0.78);
+  // Read left to right from outside: bow to the right on the starboard side, to the left on port.
+  const bu = select(z.greaterThan(0), x.sub(bowX - bowW / 2), float(bowX + bowW / 2).sub(x)).div(bowW);
+  const bv = y.sub(bowY).div(bowH).add(0.5);
+  const inBow = step(0, bu).mul(step(bu, 1)).mul(step(0, bv)).mul(step(bv, 1)).mul(select(side, float(1), float(0)));
+  let letters: any = texture(nameTex, vec2(bu, bv)).r.mul(inBow);
+  const aft = n0.x.lessThan(-0.3).and(x.lessThan(xS + 8));
+  const sTop = float(ex.deck.B + prof.sheer(xS)).sub(1.9);
+  const su = z.add(5.2).div(10.4), sv = y.sub(sTop).div(0.75).add(0.5);
+  const inStern = step(0, su).mul(step(su, 1)).mul(step(0, sv)).mul(step(sv, 1)).mul(select(aft, float(1), float(0)));
+  letters = max(letters, texture(nameTex, vec2(su, sv)).r.mul(inStern));
+  const pu = z.add(3.9).div(7.8), pv = y.sub(sTop.sub(1.25)).div(0.55).add(0.5);
+  const inPort = step(0, pu).mul(step(pu, 1)).mul(step(0, pv)).mul(step(pv, 1)).mul(select(aft, float(1), float(0)));
+  letters = max(letters, texture(portTex, vec2(pu, pv)).r.mul(inPort));
+  c = mix(c, gold, letters);
+
+  // --- Portholes and windows ---
+  // Every opening at its measured place (ship/titanic/openings.ts): one texture row per row of
+  // openings, each texel (0.07 m of length) holding the nearest opening's centre x, height above
+  // the gilt line, half-width and half-height (0 for a round sidelight). Nine fetches a fragment.
+  const NB = 4096, NS = hullOpenings.length;
+  const od = new Float32Array(NB * NS * 4);
+  hullOpenings.forEach((row, sIdx) => {
+    let j = 0;
+    for (let i = 0; i < NB; i++) {
+      const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
+      while (j + 1 < row.at.length && Math.abs(row.at[j + 1][0] - xb) <= Math.abs(row.at[j][0] - xb)) j++;
+      const o = row.at[j];
+      if (!o || Math.abs(o[0] - xb) > 1.5) continue;
+      const k = (sIdx * NB + i) * 4;
+      od[k] = o[0]; od[k + 1] = o[1]; od[k + 2] = row.hw; od[k + 3] = row.hh;
+    }
+  });
+  const openTex = new THREE.DataTexture(od, NB, NS, THREE.RGBAFormat, THREE.FloatType);
+  openTex.magFilter = openTex.minFilter = THREE.NearestFilter;
+  openTex.needsUpdate = true;
+  let glass: any = float(0), rim: any = float(0);
+  const aaO = px.mul(0.8).add(1e-4);
+  const rimOn = clamp(float(1).sub(px.div(0.03)), 0, 1);
+  for (let sIdx = 0; sIdx < NS; sIdx++) {
+    const o = texture(openTex, vec2(u, (sIdx + 0.5) / NS));
+    const has = step(0.01, o.z);
+    const dxo = x.sub(o.x), dyo = y.sub(blackTop.add(o.y));
+    // Round sidelight with a ≈5 cm brass rim.
+    const d = length(vec2(dxo, dyo));
+    const mRound = smoothstep(o.z.add(aaO), o.z.sub(aaO), d);
+    const rRound = smoothstep(o.z.add(0.05).add(aaO), o.z.add(0.05).sub(aaO), d).sub(mRound).mul(rimOn);
+    // Rectangular window.
+    const mRect = smoothstep(o.z.add(aaO), o.z.sub(aaO), abs(dxo)).mul(smoothstep(o.w.add(aaO), o.w.sub(aaO), abs(dyo)));
+    const isRect = step(0.01, o.w);
+    glass = max(glass, mix(mRound, mRect, isRect).mul(has));
+    rim = max(rim, rRound.mul(isRect.oneMinus()).mul(has));
+  }
+  c = mix(c, color(0x0b1013), glass);
+  c = mix(c, color(0x9a7a3e), rim);
+
+  // --- Hawse pipes (side anchors) ---
+  for (const hp of ex.hawse) {
+    const dHp = length(vec2(x.sub(hp.x).div(hp.rx), y.sub(hp.y).div(hp.ry)));
+    c = mix(c, color(0x050505), smoothstep(1.05, 0.95, dHp));
+    c = mix(c, color(0x2b2420), smoothstep(1.35, 1.2, dHp).mul(smoothstep(0.95, 1.05, dHp)));
+  }
+
+  const hullMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.3 });
+  hullMat.positionNode = bentPosition();
+  let livery: any = c;
+  let worn: any = float(0);
+  if (dmg) {
+    // Damage texture: R hole, G scorch, B scraped paint, A sprung seam / crack. Only below its top row.
+    const inRange = step(y, dmg.yMax);
+    const yRel = clamp(y.div(dmg.yMax), 0, 0.999).mul(0.5);
+    const v = select(positionLocal.z.greaterThan(0), yRel.add(0.5), yRel);
+    const du = x.sub(dmg.xMin).div(dmg.xMax - dmg.xMin);
+    const d = texture(dmg.texture, vec2(du, v)).mul(inRange);
+    livery = mix(livery, color(0x56524c), d.b.mul(0.85));
+    livery = mix(livery, color(0x6a4a34), smoothstep(0.05, 0.6, d.g).mul(0.75));
+    livery = mix(livery, color(0x0c0a09), smoothstep(0.8, 1, d.g));
+    livery = mix(livery, color(0x050505), d.a);
+    const rimD = smoothstep(0.04, 0.3, d.r).mul(float(1).sub(smoothstep(0.42, 0.5, d.r)));
+    livery = mix(livery, color(0x8d8379), rimD);
+    worn = max(d.b, smoothstep(0.05, 0.6, d.g));
+    // Holes are cut out (opacity 0); the rest follows material.opacity so the cutaway can fade it.
+    hullMat.opacityNode = step(0.5, float(1).sub(d.r)).mul(materialOpacity);
+    hullMat.alphaTest = 0.01;
+  }
+  // Inside of the shell: white-painted bulwarks above the deck, bare dark steel below it.
+  const inside = select(y.greaterThan(deckY.sub(0.02)), color(0xe6e2d8), color(0x2a2522));
+  hullMat.colorNode = select(frontFacing, livery, inside);
+
+  // Perturbed normal: tangents along the ship (x) and up the side (y), projected onto the surface.
+  const tx = normalize(vec3(1, 0, 0).sub(n0.mul(n0.x)).add(vec3(0, 1e-4, 0)));
+  const ty = normalize(vec3(0, 1, 0).sub(n0.mul(n0.y)).add(vec3(1e-4, 0, 0)));
+  const nP = normalize(n0.sub(tx.mul(dhdx)).sub(ty.mul(dhdy)));
+  hullMat.normalNode = transformNormalToView(nP.mul(faceDirection));
+
+  // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
+  const paintRough = mix(float(0.5), float(0.85), isRed);
+  hullMat.roughnessNode = mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn);
+  hullMat.clearcoatNode = mix(float(0.3), float(0), max(isRed, worn)).mul(float(1).sub(glass));
+  hullMat.clearcoatRoughnessNode = float(0.22);
+  hullMat.metalnessNode = rim.mul(0.85);
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shipLights).mul(darkness).mul(select(frontFacing, float(1.4), float(0))));
+  // Enamel reflects the sky, but a black hull should still read black, not grey.
+  hullMat.envMapIntensity = 0.45;
+  hullMat.side = THREE.DoubleSide;
+  // Screw aperture: the opening in the deadwood between the propeller post and the rudder post in
+  // which the centre screw turns (tall, round-cornered; H&W photos H1511/H1514). Cut in the shader:
+  // the offsets-based shell (shared with the physics) keeps its solid skeg.
+  // Screw aperture between the stern post and the propeller post, measured off [D]:
+  // x 0.5–4.3 m, y 0.85–6.55 m (the sole piece below it), corners rounded 0.9 m.
+  const ap = TSL.vec2(x.sub(2.4).abs().sub(1.0), y.sub(3.7).abs().sub(1.95)).max(0).length()
+    .add(TSL.max(x.sub(2.4).abs().sub(1.0), y.sub(3.7).abs().sub(1.95)).min(0)).sub(0.9);
+  const inAperture = ap.lessThan(0).and(z.abs().lessThan(2.2));
+  hullMat.maskNode = reflectionMask().and(inAperture.not());
+  return hullMat;
+}
+
+/** White letters on black in a wide, short texture: the ship's name as painted (Roman capitals, wide-spaced). */
+function letteringTexture(text: string): THREE.Texture {
+  const W = 1024, H = 128;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  g.fillStyle = '#fff';
+  g.textBaseline = 'middle';
+  g.font = `bold ${Math.round(H * 0.86)}px "Times New Roman", Georgia, serif`;
+  // Spread the letters over the full width.
+  const widths = [...text].map((ch) => g.measureText(ch).width);
+  const total = widths.reduce((a, b) => a + b, 0);
+  const gap = (W * 0.98 - total) / Math.max(1, text.length - 1);
+  let xx = W * 0.01;
+  [...text].forEach((ch, i) => { g.fillText(ch, xx, H * 0.54); xx += widths[i] + gap; });
+  const tex = new THREE.CanvasTexture(cv);
+  tex.flipY = true;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 8;
+  return tex;
+}

@@ -1,0 +1,410 @@
+import * as THREE from 'three/webgpu';
+
+/**
+ * The funnels (and masts) coming down: as she sinks, or knocked off with the damage tools.
+ *
+ * Each funnel stands on its casing held by its guy wires. It is torn off when:
+ *  - the ship (or the piece carrying it) leans so far that the guys and base can't hold the
+ *    overhanging weight (≈ 32° from upright);
+ *  - water comes over the boat deck at its base while she is trimmed down (≈ 14°): the flow and the
+ *    weight together break the forward guys (funnel No. 1, 1912);
+ *  - its base goes down fast through the water (drag on the 20 m high, 7.5 m wide stack), or deep
+ *    enough that the pressure crushes the casing;
+ *  - the hull breaks close to it (the casing is torn open).
+ * Each funnel's strength varies a little, so they don't all go at once.
+ *
+ * Once free it first pivots about its base (a rod about one end: θ'' = (3/2)(g/H) sin θ), then,
+ * torn off the deck, moves as a free rigid body under gravity: in water flooded and heavy, with
+ * added mass and drag, until it lies on the seabed. It collides with the ship as a capsule against
+ * her decks and sides (impulses with friction at points along its axis), so it lands on the deck or
+ * a bridge wing, slides and rolls as she lists, and goes over the side. Visual only: ≈ 60 t a funnel against 50 000 t barely moves the ship.
+ *
+ * The masts work the same way (stayed by heavier shrouds, so they hold on to steeper angles). Any
+ * part can also be knocked off by a tool (`knock`): thrown with the blast's or blow's velocity.
+ */
+
+type Phase = 'up' | 'hinge' | 'free' | 'rest';
+interface Funnel {
+  index: number;
+  orig: THREE.Object3D;          // on the ship (the bow-most piece once she has broken)
+  copies: THREE.Object3D[];      // on the other pieces' copies of the ship
+  fallen: THREE.Object3D;        // world-space clone, shown once it is off
+  x: number; baseY: number; height: number;
+  radius: number; label: string; kind: string;
+  strength: number;
+  /** Energy taken from hammer blows so far (J). */
+  battered: number;
+  phase: Phase;
+  R: THREE.Quaternion; t: THREE.Vector3;   // fallen pose: world = R·p + t, p in the ship's frame
+  C: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3;   // centre of mass, velocity, spin (world)
+  pivot: THREE.Vector3; prevBase: THREE.Vector3 | null;
+  cause: string;
+}
+
+const G = 9.81;
+
+/** A hull piece: its group and ship-frame x range (bow first). */
+export interface PieceRef { g: THREE.Object3D; xa: number; xb: number }
+/** The piece whose range holds x (the ends take anything beyond them). */
+export function pieceAt(pieces: PieceRef[], x: number): THREE.Object3D {
+  for (const p of pieces) if (x >= p.xa) return p.g;
+  return pieces[pieces.length - 1].g;
+}
+
+/** The ship's solid shape for collisions, in her own frame. */
+export interface ShipShape {
+  /** Height of the top surface (deck, boat deck over the superstructure) at x. */
+  deckTop(x: number): number;
+  /** Half breadth at x, y. */
+  halfBreadth(x: number, y: number): number;
+  xMin: number; xMax: number;
+}
+/** Points tested along a part's axis for contacts (its radius is in userData). */
+const SAMPLES = [0, 0.2, 0.4, 0.6, 0.8, 1];
+const UP = new THREE.Vector3(0, 1, 0);
+
+export class FunnelFall {
+  /** World-space home of the funnels once they are off (add to the scene). */
+  readonly debris = new THREE.Group();
+  /** Which funnels are down (smoke stops, etc.). */
+  readonly down: boolean[];
+  /** Called where a falling funnel strikes the water. */
+  onSplash: ((p: THREE.Vector3, strength: number) => void) | null = null;
+  /** Called when a part is torn off (its name, the reason). */
+  onFall: ((label: string, cause: string) => void) | null = null;
+  /** Objects shown only while every mast stands (the wireless aerial strung between them). */
+  readonly betweenMasts: THREE.Object3D[] = [];
+  private readonly f: Funnel[];
+  private readonly tmp = new THREE.Vector3();
+  private readonly tmp2 = new THREE.Vector3();
+  private readonly q = new THREE.Quaternion();
+
+  private readonly prevM = new Map<THREE.Object3D, THREE.Matrix4>();
+  private readonly inv = new THREE.Matrix4();
+
+  constructor(funnels: THREE.Object3D[], readonly shape: ShipShape) {
+    this.debris.name = 'funnel-debris';
+    this.f = funnels.map((orig, i) => {
+      const fallen = orig.clone(true);
+      fallen.visible = false;
+      // Its guy wires part as it goes: the fallen funnel carries none.
+      const guys = fallen.getObjectByName('guys');
+      if (guys) guys.visible = false;
+      fallen.matrixAutoUpdate = false;
+      this.debris.add(fallen);
+      const u = orig.userData as { x: number; baseY: number; height: number; radius: number; label: string; kind: string; strength?: number };
+      return {
+        index: i, orig, copies: [], fallen, x: u.x, baseY: u.baseY, height: u.height,
+        radius: u.radius, label: u.label, kind: u.kind, battered: 0,
+        strength: (u.strength ?? 1) * (1 + 0.12 * Math.sin(i * 12.9898 + 4.1)),   // fixed per part, ±12 %
+        phase: 'up' as Phase,
+        R: new THREE.Quaternion(), t: new THREE.Vector3(), C: new THREE.Vector3(), v: new THREE.Vector3(), w: new THREE.Vector3(),
+        pivot: new THREE.Vector3(), prevBase: null, cause: '',
+      };
+    });
+    this.down = this.f.map(() => false);
+  }
+
+  /** Another piece's copy of every part (in part order): shown only while that part stands. */
+  addCopies(copies: THREE.Object3D[]) {
+    this.f.forEach((k, i) => { const c = copies[i]; if (!c) return; k.copies.push(c); c.visible = k.phase === 'up'; });
+  }
+
+  /** Every mast still standing (the aerial between them is up). */
+  allMastsUp() { return this.f.every((k) => k.kind !== 'mast' || k.phase === 'up'); }
+
+  /** The ship's-frame centre of mass of funnel k (half way up its raked axis). */
+  private comLocal(k: Funnel, out: THREE.Vector3) {
+    const rake = (k.orig.userData.rake as number) ?? 0;
+    return out.set(k.x - Math.tan(rake) * k.height * 0.5, k.baseY + k.height * 0.5, 0);
+  }
+
+  /** Show every falling funnel at the ship (for compiling their shaders behind the loading screen). */
+  warm(on: boolean, ship: THREE.Object3D) {
+    for (const k of this.f) {
+      k.fallen.visible = on;
+      if (on) { k.fallen.matrix.copy(ship.matrixWorld); k.fallen.matrixWorld.copy(ship.matrixWorld); }
+    }
+  }
+
+  reset() {
+    for (const k of this.f) {
+      k.phase = 'up';
+      k.orig.visible = true;
+      for (const c of k.copies) c.visible = true;
+      k.fallen.visible = false;
+      k.prevBase = null;
+      k.battered = 0;
+      this.down[k.index] = false;
+    }
+    for (const o of this.betweenMasts) o.visible = true;
+  }
+
+  /** The standing parts, for picking with the tools (both copies after the break). */
+  pickables(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    for (const k of this.f) if (k.phase === 'up') out.push(k.orig, ...k.copies);
+    return out;
+  }
+
+  /** Which part an object (or one of its meshes) belongs to, or −1. */
+  partOf(o: THREE.Object3D | null): number {
+    for (; o; o = o.parent) for (const k of this.f) if (o === k.orig || k.copies.includes(o)) return k.index;
+    return -1;
+  }
+
+  label(i: number) { return this.f[i]?.label ?? ''; }
+  isUp(i: number) { return this.f[i]?.phase === 'up'; }
+  strengthOf(i: number) { return this.f[i]?.strength ?? 1; }
+  /** Parts standing within r of world point p (by their base), with distance. */
+  near(p: THREE.Vector3, r: number, pieces: PieceRef[]) {
+    const out: { i: number; d: number; at: THREE.Vector3 }[] = [];
+    for (const k of this.f) {
+      if (k.phase !== 'up') continue;
+      const piece = pieceAt(pieces, k.x);
+      // Nearest point of its axis.
+      const a = new THREE.Vector3(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
+      const b = this.comLocal(k, new THREE.Vector3()).multiplyScalar(2).sub(new THREE.Vector3(k.x, k.baseY, 0)).applyMatrix4(piece.matrixWorld);
+      const ab = b.clone().sub(a), t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1);
+      const at = a.addScaledVector(ab, t);
+      const d = at.distanceTo(p) - k.radius;
+      if (d < r) out.push({ i: k.index, d: Math.max(0, d), at });
+    }
+    return out;
+  }
+
+  /**
+   * A hammer blow on part i: it takes the energy; past what its base and stays can stand (≈ 4 MJ a
+   * funnel, more for a mast) it is knocked off, moving along `dir` (world) at what the blow gives it.
+   */
+  batter(i: number, energy: number, dir: THREE.Vector3, piece: THREE.Object3D) {
+    const k = this.f[i];
+    if (!k || k.phase !== 'up') return false;
+    k.battered += energy;
+    if (k.battered < 4e6 * k.strength) return false;
+    const mass = k.kind === 'mast' ? 2.5e4 : 6e4;
+    this.knock(i, piece, dir.clone().normalize().multiplyScalar(Math.min(12, Math.sqrt((2 * energy) / mass) + 1)), 'knocked off with the hammer');
+    return true;
+  }
+
+  /**
+   * Knock part i off now, thrown with velocity `vel` (world, m/s) applied at its upper part, so it
+   * tips and flies, or (zero) just let go to fall over under its own weight.
+   */
+  knock(i: number, piece: THREE.Object3D, vel: THREE.Vector3, cause: string) {
+    const k = this.f[i];
+    if (!k || k.phase !== 'up') return;
+    this.tearOff(k, piece, cause, 0);
+    k.phase = 'free';
+    // The push lands above the centre: part translation, part tipping.
+    const r = this.tmp.copy(k.C).sub(k.pivot);
+    k.v.copy(vel).multiplyScalar(0.7);
+    k.w.crossVectors(r, vel).multiplyScalar(0.6 / Math.max(1, r.lengthSq()));
+    this.place(k);
+  }
+
+  shiftOrigin(dx: number, dz: number) {
+    for (const k of this.f) {
+      k.t.x -= dx; k.t.z -= dz; k.C.x -= dx; k.C.z -= dz; k.pivot.x -= dx; k.pivot.z -= dz;
+      if (k.prevBase) { k.prevBase.x -= dx; k.prevBase.z -= dz; }
+      this.place(k);
+    }
+  }
+
+  /** Release part i now (sandbox / tests): it falls over under its own weight. */
+  release(i: number, bow: THREE.Object3D, cause = 'released') {
+    const k = this.f[i];
+    if (k && k.phase === 'up') this.tearOff(k, bow, cause, 0);
+  }
+
+  /**
+   * @param dt sim seconds this frame
+   * @param pieces the hull pieces (bow first) with their ship-frame ranges
+   * @param breaks x of every fracture
+   */
+  update(dt: number, pieces: PieceRef[], breaks: number[], seabedY: number) {
+    if (dt <= 0) return;
+    this.frameDt = dt;
+    const n = pieces.length;
+    this.pieces = pieces.map((pc, i) => [pc.g, i === n - 1 ? -1e9 : pc.xa, i === 0 ? 1e9 : pc.xb]);
+    for (const k of this.f) {
+      if (k.phase === 'up') this.check(k, dt, pieceAt(pieces, k.x), breaks);
+      if (k.phase === 'hinge' || k.phase === 'free') {
+        const piece = pieceAt(pieces, k.x);
+        const n = Math.min(240, Math.ceil(dt / (1 / 120)));
+        const h = dt / n;
+        for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) this.step(k, h, piece, seabedY);
+        this.place(k);
+      }
+    }
+    for (const [g] of this.pieces) (this.prevM.get(g) ?? this.prevM.set(g, new THREE.Matrix4()).get(g)!).copy(g.matrixWorld);
+  }
+  private frameDt = 1 / 60;
+  private pieces: [THREE.Object3D, number, number][] = [];
+
+  private check(k: Funnel, dt: number, piece: THREE.Object3D, breaks: number[]) {
+    const up = this.tmp.copy(UP).transformDirection(piece.matrixWorld);
+    const tilt = (Math.acos(THREE.MathUtils.clamp(up.y, -1, 1)) * 180) / Math.PI;
+    const base = this.tmp2.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
+    const depth = -base.y;
+    let sink = 0;
+    if (k.prevBase) sink = (k.prevBase.y - base.y) / dt;
+    k.prevBase = (k.prevBase ?? new THREE.Vector3()).copy(base);
+    const s = k.strength;
+    let cause = '';
+    if (breaks.some((bx) => Math.abs(k.x - bx) < 9)) cause = 'torn off as the hull broke beneath it';
+    else if (tilt > 32 * s) cause = `toppled at ${tilt.toFixed(0)}°`;
+    else if (depth > 0.5 && tilt > 14 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
+    else if (depth > 0 && sink > 3.5 * s) cause = `dragged off going down at ${sink.toFixed(1)} m/s`;
+    else if (depth > 30 * s) cause = `casing crushed ${depth.toFixed(0)} m down`;
+    if (cause) this.tearOff(k, piece, cause, sink);
+  }
+
+  private tearOff(k: Funnel, piece: THREE.Object3D, cause: string, sink: number) {
+    k.phase = 'hinge';
+    k.cause = cause;
+    this.down[k.index] = true;
+    piece.updateMatrixWorld();
+    piece.matrixWorld.decompose(k.t, k.R, this.tmp);
+    this.comLocal(k, k.C).applyMatrix4(piece.matrixWorld);
+    k.pivot.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
+    k.v.set(0, -sink, 0);
+    // A small kick toward the way it leans (or outboard, if she's upright): it has to start somewhere.
+    const axis = this.tmp.copy(k.C).sub(k.pivot);
+    const lean = this.tmp2.set(axis.x, 0, axis.z);
+    if (lean.lengthSq() < 1e-4) lean.set(0, 0, k.index % 2 ? 1 : -1).applyQuaternion(k.R).setY(0);
+    k.w.crossVectors(UP, lean.normalize()).multiplyScalar(0.15);
+    k.orig.visible = false;
+    for (const c of k.copies) c.visible = false;
+    k.fallen.visible = true;
+    if (k.kind === 'mast') for (const o of this.betweenMasts) o.visible = false;
+    this.place(k);
+    this.onFall?.(k.label, cause);
+  }
+
+  private step(k: Funnel, h: number, piece: THREE.Object3D, seabedY: number) {
+    const wet = k.C.y < 0;
+    // Flooded steel: weight less buoyancy (ρ 7.85), with added mass ≈ its own; in air, plain g.
+    const g = wet ? (G * (1 - 1 / 7.85)) / 2 : G;
+    const r = this.tmp.copy(k.C).sub(k.pivot);
+    if (k.phase === 'hinge') {
+      // The base rides on the deck: the pivot moves with the ship.
+      const newPivot = this.tmp2.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
+      const pv = newPivot.clone().sub(k.pivot).divideScalar(h);
+      // Rod about one end: α = (r × g) / (H²/3).
+      const H = k.height;
+      const alpha = new THREE.Vector3().crossVectors(r, new THREE.Vector3(0, -g, 0)).divideScalar((H * H) / 3);
+      k.w.addScaledVector(alpha, h);
+      if (wet) k.w.multiplyScalar(Math.exp(-1.2 * h));
+      this.rotate(k, h, k.pivot);
+      // Carry with the deck.
+      k.C.add(newPivot).sub(k.pivot); k.t.add(newPivot).sub(k.pivot);
+      k.pivot.copy(newPivot);
+      // Torn off the deck once it has swung 35° from the ship's upright (guys and base gone).
+      const shipUp = this.tmp2.copy(UP).transformDirection(piece.matrixWorld);
+      const axis = new THREE.Vector3().copy(k.C).sub(k.pivot).normalize();
+      if (axis.dot(shipUp) < Math.cos((35 * Math.PI) / 180)) {
+        k.phase = 'free';
+        k.v.crossVectors(k.w, new THREE.Vector3().copy(k.C).sub(k.pivot)).add(pv);
+      }
+      return;
+    }
+    // Free: gravity, drag in water, splash at the surface, rest on the seabed.
+    const wasDry = !wet;
+    k.v.y -= g * h;
+    if (wet) { k.v.multiplyScalar(Math.exp(-0.8 * h)); k.w.multiplyScalar(Math.exp(-1.0 * h)); }
+    else k.w.multiplyScalar(Math.exp(-0.05 * h));
+    const dC = this.tmp2.copy(k.v).multiplyScalar(h);
+    k.C.add(dC); k.t.add(dC);
+    this.rotate(k, h, k.C);
+    this.collide(k);
+    if (wasDry && k.C.y < 0 && this.onSplash) this.onSplash(k.C.clone().setY(0), Math.min(3, 1 + Math.abs(k.v.y) / 6));
+    // On the bottom: settle once its axis is near level or it has stopped.
+    if (k.C.y < seabedY + k.radius + 0.9) {
+      const lift = seabedY + k.radius + 0.9 - k.C.y;
+      k.C.y += lift; k.t.y += lift;
+      k.v.set(0, 0, 0);
+      k.w.multiplyScalar(Math.exp(-3 * h));
+      if (k.w.lengthSq() < 1e-3) { k.phase = 'rest'; k.w.set(0, 0, 0); }
+    }
+  }
+
+  /**
+   * Contacts with the ship: points along the funnel's axis, as a capsule of RADIUS, against each
+   * piece's decks (normal: her up) and sides (normal: outboard), whichever is the shallower way out.
+   * Impulse with restitution 0.15 and friction 0.5 for a slender rod (I = H²/12 per unit mass).
+   */
+  private collide(k: Funnel) {
+    const sh = this.shape, H = k.height, invI = 12 / (H * H), RADIUS = k.radius;
+    const axisW = new THREE.Vector3(0, 1, 0).applyQuaternion(k.R);   // its axis (ship-frame y at release)
+    const pw = new THREE.Vector3(), pl = new THREE.Vector3(), n = new THREE.Vector3(), r = new THREE.Vector3();
+    const vp = new THREE.Vector3(), vs = new THREE.Vector3(), rn = new THREE.Vector3(), vt = new THREE.Vector3();
+    const base = new THREE.Vector3(k.x, k.baseY, 0).applyQuaternion(k.R).add(k.t);
+    for (const [g, x0, x1] of this.pieces) {
+      this.inv.copy(g.matrixWorld).invert();
+      const prev = this.prevM.get(g);
+      const axisL = axisW.clone().transformDirection(this.inv);
+      const ey = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.y * axisL.y));   // capsule's reach down
+      const ez = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.z * axisL.z));   // and sideways
+      for (const s of SAMPLES) {
+        pw.copy(base).addScaledVector(axisW, H * s);
+        pl.copy(pw).applyMatrix4(this.inv);
+        if (pl.x < Math.max(x0, sh.xMin) || pl.x > Math.min(x1, sh.xMax)) continue;
+        const top = sh.deckTop(pl.x);
+        const yLow = pl.y - ey;
+        if (yLow >= top || pl.y < -2) continue;
+        const hb = sh.halfBreadth(pl.x, Math.min(pl.y, top));
+        const side = Math.abs(pl.z) - ez;
+        if (side >= hb) continue;
+        const penUp = top - yLow, penSide = hb - side;
+        if (penUp <= penSide) n.set(0, 1, 0); else n.set(0, 0, Math.sign(pl.z) || 1);
+        const pen = Math.min(penUp, penSide);
+        n.transformDirection(g.matrixWorld);
+        // The ship's own velocity there.
+        if (prev) vs.copy(pl).applyMatrix4(prev).sub(pw).multiplyScalar(-1 / this.frameDt); else vs.set(0, 0, 0);
+        r.copy(pw).sub(k.C);
+        vp.crossVectors(k.w, r).add(k.v).sub(vs);
+        const vn = vp.dot(n);
+        // Push out (most of the way), then stop it going in.
+        k.C.addScaledVector(n, pen * 0.6); k.t.addScaledVector(n, pen * 0.6);
+        if (vn >= 0) continue;
+        rn.crossVectors(r, n);
+        const j = (-(1.15) * vn) / (1 + rn.lengthSq() * invI);
+        k.v.addScaledVector(n, j);
+        k.w.addScaledVector(rn, j * invI);
+        // Friction along the deck.
+        vt.copy(vp).addScaledVector(n, -vn);
+        const vtl = vt.length();
+        if (vtl > 1e-4) {
+          vt.divideScalar(vtl);
+          rn.crossVectors(r, vt);
+          const jt = Math.min(0.5 * j, vtl / (1 + rn.lengthSq() * invI));
+          k.v.addScaledVector(vt, -jt);
+          k.w.addScaledVector(rn, -jt * invI);
+        }
+      }
+    }
+  }
+
+  /** Rotate the funnel by its spin over h, about the world point O. */
+  private rotate(k: Funnel, h: number, O: THREE.Vector3) {
+    const ang = k.w.length() * h;
+    if (ang < 1e-9) return;
+    this.q.setFromAxisAngle(this.tmp.copy(k.w).normalize(), ang);
+    k.R.premultiply(this.q);
+    k.t.sub(O).applyQuaternion(this.q).add(O);
+    if (O !== k.C) k.C.sub(O).applyQuaternion(this.q).add(O);
+  }
+
+  private place(k: Funnel) {
+    if (k.phase === 'up') return;
+    k.fallen.matrix.compose(k.t, k.R, this.tmp.set(1, 1, 1));
+    k.fallen.matrixWorld.copy(k.fallen.matrix);
+    k.fallen.updateMatrixWorld(true);
+  }
+
+  /** For the HUD: funnels down and why. */
+  status(): string[] {
+    return this.f.filter((k) => k.phase !== 'up').map((k) => `${k.label}: ${k.cause}`);
+  }
+}

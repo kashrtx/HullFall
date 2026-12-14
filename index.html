@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hullfall: 3D Sinking Ship Sandbox</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1722; font-family: system-ui, sans-serif; }
+      #app { position: fixed; inset: 0; }
+      #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #d8c9a3; font-size: 18px; letter-spacing: .08em; }
+      #sound-hint { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 40; padding: 10px 18px; border-radius: 8px; background: rgba(10,20,30,.78); color: #f0dcae; font: 15px Georgia, serif; pointer-events: none; animation: sh-fade 1s ease-out 6s forwards; }
+      @keyframes sh-fade { to { opacity: .45; } }
+      /* Key guide: a compact card that folds down to a "Keys" chip. */
+      #hint { position: fixed; left: 12px; bottom: 10px; z-index: 20; max-width: 330px; box-sizing: border-box; color: #e8edf2; font: 12px/1.35 system-ui, sans-serif; background: rgba(8,16,24,.62); border: 1px solid rgba(255,255,255,.12); border-radius: 8px; padding: 6px 8px 7px; backdrop-filter: blur(3px); user-select: none; transition: opacity .2s; opacity: .85; }
+      #hint:hover { opacity: 1; }
+      #hint .hd { display: flex; align-items: center; gap: 8px; color: #f0dcae; font: 12px Georgia, serif; margin-bottom: 4px; }
+      #hint .hd span { flex: 1; }
+      #hint button { all: unset; cursor: pointer; color: #cfd8e0; padding: 0 5px; border-radius: 4px; line-height: 18px; }
+      #hint button:hover, #hint button:focus-visible { background: rgba(255,255,255,.14); color: #fff; }
+      #hint dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; }
+      #hint dt { color: #9fb2c2; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding-top: 1px; }
+      #hint dd { margin: 0; }
+      #hint kbd { display: inline-block; min-width: 1.1em; text-align: center; padding: 0 4px; margin-right: 2px; border-radius: 3px; background: rgba(255,255,255,.14); border-bottom: 1px solid rgba(0,0,0,.4); font: 11px/16px ui-monospace, Consolas, monospace; color: #fff; }
+      #hint .it { white-space: nowrap; margin-right: 8px; display: inline-block; }
+      #hint.chip { padding: 3px 4px; }
+      #hint.chip .hd { margin: 0; }
+      /* The sandbox panel never runs off the bottom of the window: it scrolls, with a visible bar. */
+      .tp-dfwv { max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #8a96a3 rgba(0,0,0,.25); border-radius: 6px; }
+      .tp-dfwv::-webkit-scrollbar { width: 10px; }
+      .tp-dfwv::-webkit-scrollbar-track { background: rgba(0,0,0,.25); border-radius: 6px; }
+      .tp-dfwv::-webkit-scrollbar-thumb { background: #8a96a3; border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+      .tp-dfwv::-webkit-scrollbar-thumb:hover { background-color: #b5c0cb; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="loading">Loading simulation…</div>
+    <div id="hint"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,787 @@
+import * as THREE from 'three/webgpu';
+import { bentPosition } from './ShipBend';
+import type { ParametricHull } from '../../ship/HullForm';
+import type { Exterior, House } from '../../ship/titanic/exterior';
+import { HullProfile } from '../../ship/HullProfile';
+import { GeoBuilder, type Win } from './GeoBuilder';
+import type { ShipMaterials } from './ShipMaterials';
+
+/**
+ * Procedural exterior of the ship above the hull shell: decks, superstructure, funnels, masts,
+ * lifeboats and deck fittings, all generated from the data in ship/titanic/exterior.ts and merged
+ * into one mesh per material (≈ 10 draw calls for the whole model).
+ */
+
+const D2R = Math.PI / 180;
+
+export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMaterials) {
+  const prof = new HullProfile(hull, ex);
+  const B = new GeoBuilder();
+  const L = hull.LBP, xStern = -hull.counterLength;
+  const s = (x: number) => prof.sheer(x);
+
+  // ---------- Weather decks: planked strips following sheer and hull outline ----------
+  const deckStrip = (x0: number, x1: number, yAt: (x: number) => number, inset = 0.05, n = 40) => {
+    const pos: number[] = [];
+    let prev: number[] | null = null;
+    for (let i = 0; i <= n; i++) {
+      const x = x0 + ((x1 - x0) * i) / n;
+      const y = yAt(x);
+      const w = Math.max(0, prof.hb(x, y) - inset);
+      const cur = [x, y, w];
+      if (prev && (prev[2] > 0.01 || w > 0.01)) {
+        const [ax, ay, aw] = prev;
+        pos.push(ax, ay, aw, x, y, -w, ax, ay, -aw, ax, ay, aw, x, y, w, x, y, -w);
+      }
+      prev = cur;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    // Make sure every triangle faces up.
+    const p = g.attributes.position.array as Float32Array;
+    for (let i = 0; i < p.length; i += 9) {
+      const ax = p[i], az = p[i + 2], bx = p[i + 3], bz = p[i + 5], cx = p[i + 6], cz = p[i + 8];
+      const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      if (ny < 0) for (let k = 0; k < 3; k++) { const t = p[i + 3 + k]; p[i + 3 + k] = p[i + 6 + k]; p[i + 6 + k] = t; }
+    }
+    g.computeVertexNormals();
+    B.add('deck', g);
+  };
+  const e = ex;
+  deckStrip(e.forecastle.xAft, L + 2, (x) => e.deck.B + s(x), 0.05, 30);           // forecastle deck
+  deckStrip(e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.forecastle.xAft, (x) => e.deck.C + s(x), 0.05, 8); // forward well
+  deckStrip(e.bridgeDeck.xAft, e.aDeck.xFwd, (x) => prof.aDeckY(x), 0.05, 60);    // A deck (promenade floor)
+  deckStrip(e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.bridgeDeck.xFwd + e.bridgeDeck.bForward, (x) => e.deck.B + s(x), 0.05, 6); // B promenade and the deck ahead of the face
+  deckStrip(e.poop.xFwd, e.bridgeDeck.xAft, (x) => e.deck.C + s(x), 0.05, 8);       // after well
+  deckStrip(xStern - 0.5, e.poop.xFwd, (x) => e.deck.B + s(x), 0.05, 20);          // poop deck
+
+  // Transverse bulkheads closing the islands at the wells (white, with doors drawn as windows).
+  // Ends of the islands facing the well decks: a few doors at well-deck level; on the bridge-deck
+  // house front and back, the B-deck storey above has a row of square windows (photographs).
+  const endBulkhead = (x: number, yLo: number, yHi: number, key = 'white') => {
+    const w = prof.hb(x, yLo) - 0.02;
+    B.panel(key, x, -w, x, w, yLo, yHi, [5.2, 0.9, yLo + 0.05, 1.95]);
+  };
+  const houseEnd = (x: number) => {
+    const yC = e.deck.C + s(x), yB = e.deck.B + s(x), yA = prof.aDeckY(x);
+    const w = prof.hb(x, yC) - 0.02;
+    B.panel('white', x, -w, x, w, yC, yB, [5.2, 0.9, yC + 0.05, 1.95]);
+    B.panel('white', x, -w, x, w, yB, yA, [1.75, 0.82, yB + 0.95, 0.85]);
+  };
+  endBulkhead(e.forecastle.xAft, e.deck.C + s(e.forecastle.xAft), e.deck.B + s(e.forecastle.xAft));
+  houseEnd(e.bridgeDeck.xAft);
+  endBulkhead(e.poop.xFwd, e.deck.C + s(e.poop.xFwd), e.deck.B + s(e.poop.xFwd));
+
+  // ---------- Railings along every open deck edge ----------
+  const railRun = (x0: number, x1: number, yAt: (x: number) => number, h = 1.07, seg = 6, inset = 0.08) => {
+    const n = Math.max(1, Math.ceil(Math.abs(x1 - x0) / seg));
+    for (const side of [1, -1]) {
+      for (let i = 0; i < n; i++) {
+        const xa = x0 + ((x1 - x0) * i) / n, xb = x0 + ((x1 - x0) * (i + 1)) / n;
+        const ya = yAt(xa), yb = yAt(xb);
+        const za = side * (prof.hb(xa, ya) - inset), zb = side * (prof.hb(xb, yb) - inset);
+        const slope = (yb - ya) / (xb - xa || 1);
+        const win: Win = [0, slope, ya - slope * xa, h];
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(
+          [xa, ya, za, xb, yb, zb, xb, yb + h, zb, xa, ya, za, xb, yb + h, zb, xa, ya + h, za], 3));
+        g.computeVertexNormals();
+        B.add('rail', g, win);
+      }
+    }
+  };
+  railRun(e.forecastle.xAft, L - 0.5, (x) => e.deck.B + s(x));
+  railRun(xStern + 0.6, e.poop.xFwd, (x) => e.deck.B + s(x));
+  // The forward well has a plain plated bulwark (no rail on top); the after well keeps its rail.
+  railRun(e.poop.xFwd + 0.3, e.bridgeDeck.xAft - 0.3, (x) => e.deck.C + e.bulwark + s(x));
+  // Forecastle / poop front rails across the ship (break of the forecastle, break of the poop).
+  const crossRail = (x: number, y: number) => {
+    const w = prof.hb(x, y) - 0.05;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([x, y, -w, x, y, w, x, y + 1.07, w, x, y, -w, x, y + 1.07, w, x, y + 1.07, -w], 3));
+    g.computeVertexNormals();
+    B.add('rail', g, [0, 0, y, 1.07]);
+  };
+  crossRail(e.forecastle.xAft - 0.05, e.deck.B + s(e.forecastle.xAft));
+  crossRail(e.poop.xFwd + 0.05, e.deck.B + s(e.poop.xFwd));
+
+  // ---------- A-deck promenade: inner house wall, boat-deck slab overhead, open sides ----------
+  const aY = (x: number) => prof.aDeckY(x);
+  const boatY = (x: number) => e.deck.boat + s(x);
+  const boatLevel = boatY((e.boatDeck.xFwd + e.boatDeck.xAft) / 2);   // the boat deck is built level
+  const promWidth = 3.0; // promenade width each side [E]
+  const houseOutline = (x0: number, x1: number, yRef: number, inset: number, n = 24, roundFwd = 0) => {
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= n; i++) {
+      const x = x0 + ((x1 - x0) * i) / n;
+      pts.push([x, prof.hb(x, yRef) - inset]);
+    }
+    // Rounded forward end (house fronts were curved).
+    if (roundFwd > 0) {
+      const xr = x1, wr = pts[pts.length - 1][1];
+      for (let k = 1; k < 8; k++) {
+        const a = (k / 8) * Math.PI;
+        pts.push([xr + Math.sin(a) * roundFwd, Math.cos(a) * wr]);
+      }
+    }
+    for (let i = n; i >= 0; i--) pts.push([pts[i][0], -pts[i][1]]);
+    return pts;
+  };
+  {
+    const x0 = e.aDeck.xAft, x1 = e.aDeck.xFwd, yA = aY((x0 + x1) / 2);
+    // A-deck house: window rows (1st-class rooms and public rooms). Sheer is small over this span.
+    B.prism('whiteShade', houseOutline(x0 + 1, x1 - e.bridgeDeck.aInset, e.deck.A, promWidth, 30), yA, boatY((x0 + x1) / 2) - 0.02,
+      [1.9, 0.9, yA + 0.95, 1.2], false);
+    // Boat deck slab (roof over the promenade), full width.
+    const slab = houseOutline(x0, x1 - e.bridge.plateBack, e.deck.A, 0.12, 30);   // the bridge plate carries on forward
+    const yb = boatY((x0 + x1) / 2);
+    B.prism('white', slab, yb - 0.35, yb, undefined, false);
+    B.add('deck', B.cap(slab, yb + 0.002, true));
+    // Promenade: open after part with stanchions at their measured places; the forward part enclosed
+    // by Titanic's screen, a white wall with windows on an even pitch [D].
+    const xs = e.aDeck.enclosedTo;
+    for (const side of [1, -1]) {
+      for (const x of e.aDeck.posts) {
+        const z = side * (prof.hb(x, e.deck.A) - 0.25);
+        B.box('white', x - 0.11, x + 0.11, yA, yb - 0.3, z - 0.11, z + 0.11);
+      }
+      const n = 20;
+      for (let i = 0; i < n; i++) {
+        const xa = x0 + ((x1 - x0) * i) / n, xb = x0 + ((x1 - x0) * (i + 1)) / n;
+        const za = side * (prof.hb(xa, e.deck.A) - 0.18), zb = side * (prof.hb(xb, e.deck.A) - 0.18);
+        // Split the panel at the start of the screen so the open part ends exactly there.
+        const xe2 = e.aDeck.screenTo;
+        let cuts = [[xa, xb]];
+        for (const xc of [xs, xe2]) cuts = cuts.flatMap(([p, q]) => (p < xc && q > xc ? [[p, xc], [xc, q]] : [[p, q]]));
+        for (const [ca, cb] of cuts) {
+          if (ca >= xe2 - 0.01) continue;   // forward of the screen: the arched opening, built below
+          const zA = ca === xa ? za : side * (prof.hb(ca, e.deck.A) - 0.18);
+          const zB = cb === xb ? zb : side * (prof.hb(cb, e.deck.A) - 0.18);
+          const enclosed = ca >= xs - 0.01 && cb <= xe2 + 0.01;
+          B.panel('white', ca, zA, cb, zB, yA, enclosed ? yb - 0.35 : yA + (ca >= xe2 - 0.01 ? 1.1 : 0.95),
+            enclosed ? [e.aDeck.windowPitch, 0.9, yA + 0.85, 1.3] : undefined);
+        }
+      }
+    }
+  }
+
+  // ---------- Front of the bridge-deck house ----------
+  // Scale elevation [D] and photographs: the B and A promenades end at the house front on
+  // stanchions, the storey walls inset behind them; the B deck runs on 3.4 m ahead of the front
+  // behind a waist-high bulwark and ends over the C-deck front (doors, buff dado, round sidelights).
+  {
+    const bd = e.bridgeDeck, xE = bd.xFwd, xO = xE - bd.bPromOpen, ins = bd.inset, xC = xE + bd.bForward;
+    const yC = e.deck.C + s(xC), yBc = e.deck.B + s(xC), yB = e.deck.B + s(xE), yA = prof.aDeckY(xE);
+    // C-deck front at the well: doors, buff dado and round sidelights; capped at B deck.
+    const wC = prof.hb(xC, yC) - 0.02;
+    B.panel('white', xC, -wC, xC, wC, yC, yBc, [7.4, 0.95, yC + 0.05, 1.95]);
+    B.box('buff', xC - 0.02, xC + 0.03, yC, yC + 1.45, -wC, wC);                                   // buff dado (photographs)
+    for (const z of [-9.6, -6.2, -2.0, 2.0, 6.2, 9.6]) {
+      if (Math.abs(z) > wC - 0.6) continue;
+      B.add('brass', new THREE.CircleGeometry(0.36, 16).rotateY(Math.PI / 2).translate(xC + 0.035, yC + 2.15, z));
+      B.add('glass', new THREE.CircleGeometry(0.29, 16).rotateY(Math.PI / 2).translate(xC + 0.04, yC + 2.15, z));
+    }
+    B.box('varnish', xC - 0.05, xC + 0.08, yBc - 0.04, yBc + 0.04, -wC, wC);                      // B-deck line
+    // B-deck storey: its front stands out flush over the C-deck front (reference render), six
+    // windows with a round sidelight between the 2nd/3rd and 4th/5th; at the corners the open
+    // promenades come round behind waist-high bulwarks, the storey's side walls inset.
+    const wI = prof.hb(xE - ins, yB) - ins;
+    B.panel('white', xE, -wI, xE, wI, yB, yA - 0.25);
+    for (const z of [-9.6, -6.0, -1.7, 1.7, 6.0, 9.6]) {
+      if (Math.abs(z) > wI - 0.5) continue;
+      B.box('varnish', xE, xE + 0.05, yB + 0.55, yB + 1.45, z - 0.42, z + 0.42);
+      B.box('glass', xE + 0.05, xE + 0.07, yB + 0.62, yB + 1.38, z - 0.35, z + 0.35);
+    }
+    for (const z of [-3.85, 3.85]) {
+      B.add('brass', new THREE.CircleGeometry(0.34, 16).rotateY(Math.PI / 2).translate(xE + 0.035, yB + 1.0, z));
+      B.add('glass', new THREE.CircleGeometry(0.27, 16).rotateY(Math.PI / 2).translate(xE + 0.04, yB + 1.0, z));
+    }
+    for (const side of [1, -1]) {
+      // Storey side wall, inset and in shade behind the opening, so the opening reads as open.
+      B.panel('whiteShade', xO, side * wI, xE, side * wI, yB, yA - 0.25, [2.6, 0.82, yB + 0.95, 0.9]);
+      B.panel('whiteShade', xO, side * wI, xO, side * (prof.hb(xO, yB) - 0.05), yB, yA - 0.25);
+      // The ship's side plating carried up to A deck round the promenade opening: a long opening
+      // from the bulwark to just under A deck; at its after end the plating fills the lower corner in
+      // a quarter ellipse falling from the top of the opening to the sill (Brady elevation); open at the
+      // front, where the bulwark curves down to the deck.
+      const yBb = (x: number) => e.deck.B + 0.8 + s(x);
+      const top = yA - 0.29;
+      B.pierced('white', xO, xE, (x) => Math.min(prof.topY(x), yBb(x)), (x) => prof.aDeckY(x), (x, y) => side * (prof.hb(x, y) + 0.004),
+        { x0: xO, x1: xE + 1, y0: (x) => Math.min(prof.topY(x), yBb(x)), y1: top, r: [[2.3, top - yBb(xO)], 0, 0, 0] });
+      // Slim stanchions in the opening (one at the corner) carrying the A deck at the promenade's outer edge.
+      for (const x of [xE - 0.15, xE - 1.7, xE - 3.3]) {
+        const z = side * (prof.hb(x, yB) - 0.12);
+        B.box('white', x - 0.09, x + 0.09, yBb(x), top, z - 0.09, z + 0.09);
+      }
+    }
+    // A-deck storey front, inset deep under the boat deck: nine windows (reference render).
+    {
+      const xa = xE - bd.aInset + 0.03, wa = prof.hb(xa, e.deck.A) - promWidth;
+      const yBt = boatLevel;
+      B.panel('whiteShade', xa, -wa, xa, wa, yA, yBt - 0.36);
+      for (let i = 0; i < 9; i++) {
+        const z = -wa + ((i + 0.5) * 2 * wa) / 9;
+        B.box('varnish', xa, xa + 0.05, yA + 0.45, yA + 1.45, z - 0.5, z + 0.5);
+        B.box('glass', xa + 0.05, xa + 0.07, yA + 0.52, yA + 1.38, z - 0.43, z + 0.43);
+      }
+    }
+    // A deck overhead of that promenade (a slab, seen from below) out to the front.
+    const slab = houseOutline(xO, xE, e.deck.A, 0.02, 6);
+    B.prism('white', slab, yA - 0.28, yA, undefined, false);
+    // A deck: open across the front, the storey's window wall inset behind it (reference render).
+    // Stanchions under the bridge: across the front where it is straight, and at the side under the
+    // boat deck and the wing cabs (elevation).
+    const yTop = boatLevel - 0.35;
+    for (const z of [-3.3, -1.1, 1.1, 3.3]) B.box('white', xE - 0.35, xE - 0.15, yA, yTop, z - 0.1, z + 0.1);
+    // A-deck sides forward of the screen: the plating runs up to the boat deck with one long opening
+    // cut out of it: waist-high sill; at the after end the plating sweeps from the top of the opening down to
+    // the sill in a long quarter ellipse filling the lower corner (Brady elevation); open at the front.
+    {
+      const xs = e.aDeck.screenTo, yb = boatLevel - 0.35, sill = (x: number) => prof.aDeckY(x) + 0.8;
+      const xa = xE - 7.6, x1 = xE + 1, yT = yb - 0.05;
+      for (const side of [1, -1]) {
+        B.pierced('white', xs, xE, (x) => prof.aDeckY(x), () => yb, (x) => side * (prof.hb(x, e.deck.A) - 0.18),
+          { x0: xa, x1, y0: sill(xa), y1: yT, r: [[3.0, yT - sill(xa)], 0, 0, 0] });
+        for (const x of [xE - 0.15, xE - 1.9, xE - 3.5]) {
+          const z = side * (prof.hb(x, e.deck.A) - 0.18);
+          B.box('white', x - 0.08, x + 0.08, sill(x), yT, z - 0.08, z + 0.08);
+        }
+      }
+    }
+    // Forward electric cranes in the well just ahead of the C-deck front (elevation, photographs):
+    // round pedestals with a buff lower band, a tall post with a rounded head, the jibs stowed level
+    // across the ship, meeting on a trestle on the centreline.
+    const xc = xC + 1.8, yJ = yC + 3.5;
+    for (const side of [1, -1]) {
+      const z = side * 6.0;
+      B.cylinder('buff', xc, z, yC, yC + 1.5, 1.55, 1.55, 24);
+      B.cylinder('white', xc, z, yC + 1.5, yC + 2.7, 1.55, 1.55, 24);
+      B.box('white', xc - 0.5, xc + 0.5, yC + 2.7, yC + 6.0, z - 0.45, z + 0.45);
+      B.add('white', new THREE.CylinderGeometry(0.5, 0.5, 0.9, 12, 1, false, 0, Math.PI).rotateX(Math.PI / 2).rotateY(Math.PI / 2).translate(xc, yC + 6.0, z));
+      B.box('machinery', xc - 0.55, xc + 0.55, yC + 2.7, yC + 3.4, z - side * 0.45 - 0.5, z - side * 0.45);   // motor house
+      const z0 = z - side * 0.45, z1 = 0;
+      B.box('white', xc - 0.18, xc + 0.18, yJ - 0.2, yJ + 0.2, Math.min(z0, z1), Math.max(z0, z1));     // jib, stowed
+      B.box('white', xc - 0.18, xc + 0.18, yJ - 0.75, yJ - 0.5, Math.min(z0, z1), Math.max(z0, z1));  // lower chord
+    }
+    for (const dx of [-0.6, 0.6]) B.box('white', xc + dx - 0.05, xc + dx + 0.05, yC, yJ - 0.75, -0.05, 0.05);
+    B.box('white', xc - 0.7, xc + 0.7, yJ - 0.95, yJ - 0.75, -0.25, 0.25);
+  }
+
+  // ---------- Boat-deck houses ----------
+  const yBoat = boatY((e.boatDeck.xFwd + e.boatDeck.xAft) / 2);
+  for (const h of e.houses as readonly House[]) {
+    const y0 = yBoat;
+    const y1 = y0 + h.height;
+    const outline: [number, number][] = [];
+    const hw = h.halfWidth;
+    if (h.round) {
+      // Rounded forward corners (house fronts on the boat deck were radiused).
+      const r = Math.min(h.round, hw), cx = h.x1 - r;
+      outline.push([h.x0, -hw + h.zOff]);
+      for (let k = 0; k <= 6; k++) { const a = -Math.PI / 2 + (k / 6) * (Math.PI / 2); outline.push([cx + Math.cos(a) * r, -hw + r + Math.sin(a) * r + h.zOff]); }
+      for (let k = 0; k <= 6; k++) { const a = (k / 6) * (Math.PI / 2); outline.push([cx + Math.cos(a) * r, hw - r + Math.sin(a) * r + h.zOff]); }
+      outline.push([h.x0, hw + h.zOff]);
+    } else {
+      outline.push([h.x0, -hw + h.zOff], [h.x1, -hw + h.zOff], [h.x1, hw + h.zOff], [h.x0, hw + h.zOff]);
+    }
+    const win: Win = [h.win[0], h.win[1], y0 + h.win[2], h.win[3]];
+    B.prism('white', outline, y0, y1, win, true, 'roof');
+    if (h.dome) {
+      // Glass dome over the grand staircase: a shallow ellipsoid on a raised curb.
+      const g = new THREE.SphereGeometry(1, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+      g.scale(h.dome.rx, h.dome.h, h.dome.rz);
+      g.translate(h.dome.x, y1 + 0.35, 0);
+      B.box('white', h.dome.x - h.dome.rx - 0.2, h.dome.x + h.dome.rx + 0.2, y1, y1 + 0.35, -h.dome.rz - 0.2, h.dome.rz + 0.2);
+      B.add('glass', g);
+    }
+  }
+
+  // Navigating bridge (photographs of the bridge front, Brady elevation [D]): a solid front straight
+  // across the full width at boat-deck level, flush with the house front below and plated down over
+  // the deck edge; enclosed wing cabs flush at the ends, projecting past the ship's side; the
+  // wheelhouse front flush against the bridge front, its after end let into the officers' house,
+  // with short wind screens either side.
+  {
+    const br = e.bridge, W = br.wingHalfWidth, xE = e.bridgeDeck.xFwd, y0 = yBoat;
+    const tbl = br.setback;
+    const setback = (z: number) => {
+      const a = Math.abs(z);
+      if (a >= tbl[tbl.length - 1][0]) return tbl[tbl.length - 1][1];
+      let i = 1; while (tbl[i][0] < a) i++;
+      const [z0, s0] = tbl[i - 1], [z1, s1] = tbl[i], t = (a - z0) / (z1 - z0);
+      return s0 + (s1 - s0) * t * t * (3 - 2 * t);
+    };
+    const bx = (z: number) => xE - setback(z);
+    const zIn = br.cab.zIn, top = y0 + br.bulwark, N = 72;
+    const front: [number, number][] = [];
+    for (let i = 0; i <= N; i++) { const z = -zIn + (2 * zIn * i) / N; front.push([bx(z), z]); }
+    // Bulwark: one quad strip along the curve, the deck's edge plating carried down under it, and a
+    // teak capping on top.
+    const wallP: number[] = [], capP: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const [xa, za] = front[i], [xb2, zb] = front[i + 1];
+      const yf = y0 - br.fascia;
+      wallP.push(xa, yf, za, xb2, yf, zb, xb2, top, zb, xa, yf, za, xb2, top, zb, xa, top, za);
+      capP.push(xa - 0.12, top, za, xb2 - 0.12, top, zb, xb2 + 0.06, top + 0.06, zb, xa - 0.12, top, za, xb2 + 0.06, top + 0.06, zb, xa + 0.06, top + 0.06, za);
+    }
+    for (let k = 0, n = capP.length; k < n; k += 9) capP.push(capP[k], capP[k + 1], capP[k + 2], capP[k + 6], capP[k + 7], capP[k + 8], capP[k + 3], capP[k + 4], capP[k + 5]);
+    for (const [P, key] of [[wallP, 'whitePlain'], [capP, 'varnish']] as const) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+      g.computeVertexNormals();
+      B.add(key, g);
+    }
+    // Bridge deck: from just inside the boat deck's end out to the bulwark.
+    const xBack = xE - br.plateBack - 0.3;
+    const plate: [number, number][] = [[xBack, -zIn], ...front, [xBack, zIn]];
+    B.add('deck', B.cap(plate, y0 + 0.003, true));
+    B.prism('white', plate, y0 - 0.35, y0, undefined, false);
+    // Wing cabs at the ends, behind the front, out past the ship's side: windows forward and
+    // outboard, the sidelight screens on their outer faces (green starboard, red port).
+    const xc0 = xE - br.cab.back, xc1 = xE - br.cab.front;
+    for (const side of [1, -1]) {
+      const za = side * zIn, zb = side * W;
+      B.prism('white', [[xc0 - 0.3, za], [xc1, za], [xc1, zb], [xc0 - 0.3, zb]], y0 - br.fascia, y0, undefined, false);
+      B.box('white', xc0, xc1, y0, y0 + br.height, Math.min(za, zb), Math.max(za, zb), [0.95, 0.62, y0 + 1.2, 0.85]);
+      B.box('roof', xc0 - 0.05, xc1 + 0.05, y0 + br.height, y0 + br.height + 0.08, Math.min(za, zb) - 0.05, Math.max(za, zb) + 0.05);
+      B.box('black', xc0 + 0.35, xc0 + 1.5, y0 + 0.2, y0 + 1.0, zb - side * 0.02, zb + side * 0.12);
+      B.box(side > 0 ? 'lampGreen' : 'lampRed', xc0 + 0.75, xc0 + 1.1, y0 + 0.45, y0 + 0.8, zb + side * 0.1, zb + side * 0.16);
+    }
+    // Wind screens across the open bridge either side of the wheelhouse.
+    for (const side of [1, -1]) {
+      const z = side * br.screens.z, xf = bx(z) - 0.05;
+      B.box('white', xf - br.screens.length, xf, y0, top, z - 0.04, z + 0.04);
+    }
+    // Wheelhouse: nine wood-framed windows across its front, three down each side.
+    // Its front stands flush against the bridge front (just behind the bulwark at its outer corners).
+    const wh = br.wheelhouse, hw = wh.halfWidth, wx1 = bx(hw) - wh.front, wx0 = xE - wh.back;
+    B.box('white', wx0, wx1, y0, y0 + br.height, -hw, hw);
+    B.box('roof', wx0 - 0.1, wx1 + 0.1, y0 + br.height, y0 + br.height + 0.1, -hw - 0.1, hw + 0.1);
+    for (let i = 0; i < 9; i++) {
+      const z = -hw + (i + 0.5) * ((2 * hw) / 9);
+      B.box('varnish', wx1, wx1 + 0.05, y0 + 1.3, y0 + 2.2, z - 0.3, z + 0.3);
+      B.box('glass', wx1 + 0.05, wx1 + 0.07, y0 + 1.37, y0 + 2.13, z - 0.24, z + 0.24);
+    }
+    for (const side of [1, -1]) for (let i = 0; i < 3; i++) {
+      const x = wx1 - 0.6 - i * 0.85;
+      B.box('glass', x - 0.28, x + 0.28, y0 + 1.37, y0 + 2.13, side * hw - 0.01, side * hw + 0.01);
+    }
+    // Engine telegraphs on the open bridge either side of the wheelhouse and out at the wings
+    // (brass on white pedestals).
+    for (const z of [-11.2, -3.7, 3.7, 11.2]) {
+      const x = bx(z) - 0.9;
+      B.cylinder('white', x, z, y0, y0 + 0.95, 0.13);
+      B.cylinder('brass', x, z, y0 + 0.95, y0 + 1.25, 0.22, 0.22, 12);
+    }
+  }
+
+  // ---------- Poop: steering-gear house and the docking bridge spanning the ship ----------
+  {
+    const xd = e.dockingBridge.x, yP = e.deck.B + s(xd);
+    B.box('white', xd - 5.5, xd - 0.5, yP, yP + 2.5, -3.2, 3.2, [1.8, 0.7, yP + 1.0, 0.8]);    // house [E]
+    B.box('roof', xd - 5.5, xd - 0.5, yP + 2.5, yP + 2.6, -3.2, 3.2);
+    const w = prof.hb(xd, e.deck.B) + 0.3;
+    B.box('white', xd - 0.6, xd + 0.9, yP + 3.4, yP + 3.6, -w, w);                          // walkway
+    B.box('white', xd + 0.8, xd + 0.9, yP + 3.6, yP + 4.6, -w, w);                          // front screen
+    for (const z of [-w + 0.4, -3, 3, w - 0.4]) B.box('white', xd - 0.1, xd + 0.15, yP, yP + 3.4, z - 0.12, z + 0.12);
+    for (const side of [1, -1]) B.box('white', xd - 1.0, xd + 0.9, yP + 3.6, yP + 5.6, side * (w - 1.0), side * w, [1.0, 0.6, yP + 4.5, 0.7]); // wing cabs
+  }
+
+  // Standard compass platform on the lounge roof (raised, railed) [D].
+  {
+    const xc = e.compassPlatform.x, lounge = (e.houses as readonly House[]).find((h) => h.name === 'lounge');
+    const y0 = yBoat + (lounge ? lounge.height : 0);
+    B.box('white', xc - 1.2, xc + 1.2, y0, y0 + 2.2, -1.2, 1.2);
+    B.cylinder('brass', xc, 0, y0 + 2.2, y0 + 3.1, 0.35, 0.3, 10);
+  }
+
+  // Centre-anchor crane on the forecastle head: a post and a raked jib [Photos].
+  {
+    const xa = L - 6, ya = e.deck.B + s(xa);
+    B.cylinder('white', xa, 0, ya, ya + 3.2, 0.35, 0.3, 10);
+    const jib = new THREE.CylinderGeometry(0.12, 0.18, 7, 6).translate(0, 3.5, 0);
+    jib.rotateZ(-1.05);
+    jib.translate(xa, ya + 2.6, 0);
+    B.add('white', jib);
+  }
+
+  // ---------- Funnels (elliptical, raked; black tops; 4th a dummy with no smoke) ----------
+  const f = e.funnel;
+  const rake = f.rakeDeg * D2R;
+  const funnelBase = yBoat;
+  const funnelGeo = (y0: number, y1: number, open: boolean) => {
+    const g = new THREE.CylinderGeometry(1, 1, y1 - y0, 40, 1, open);
+    g.translate(0, (y0 + y1) / 2, 0);
+    return g;
+  };
+  const tops: { x: number; y: number }[] = [];
+  // Each funnel is built on its own (its own meshes, its own guy wires and whistles) so that it can
+  // come down on its own when it is torn off (render/FunnelFall.ts); only the casing stays on the deck.
+  const FB = f.xs.map(() => new GeoBuilder());
+  const funnelRig: number[][] = f.xs.map(() => []);
+  f.xs.forEach((fx, fi) => {
+    const H = f.top - funnelBase;
+    const B2 = FB[fi];
+    const m = new THREE.Matrix4().makeTranslation(fx, funnelBase, 0)
+      .multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0)) // rake aft without tilting the base
+      .multiply(new THREE.Matrix4().makeScale(f.a, 1, f.b));
+    B2.add('buff', funnelGeo(0, H - f.blackTop, false), undefined, m);
+    B2.add('black', funnelGeo(H - f.blackTop, H, true), undefined, m);
+    // Inside of the black top, visible from above.
+    const inner = funnelGeo(H - 2.5, H, true);
+    inner.scale(0.97, 1, 0.97);
+    const ip = inner.attributes.normal.array as Float32Array;
+    for (let i = 0; i < ip.length; i++) ip[i] = -ip[i];
+    const idx = inner.index!.array as Uint16Array | Uint32Array;
+    for (let i = 0; i < idx.length; i += 3) { const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+    B2.add('black', inner, undefined, m);
+    // Soot-dark cap inside so the funnel doesn't look hollow from above.
+    const cap = new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2).translate(0, H - 2.5, 0);
+    B2.add('black', cap, undefined, m);
+    // Funnel casing at the base.
+    B.box('white', fx - f.a - 1.2, fx + f.a + 1.2, funnelBase, funnelBase + 1.0, -f.b - 1.0, f.b + 1.0);
+    // Steam pipes up the after face.
+    for (const z of [-1.1, 0, 1.1]) {
+      const x0p = fx - f.a * 0.92 - 0.25;
+      const gp = new THREE.CylinderGeometry(0.18, 0.18, H - 1.0, 6);
+      gp.translate(0, (H - 1.0) / 2, 0);
+      const mp = new THREE.Matrix4().makeTranslation(x0p, funnelBase, z).multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0));
+      B2.add('buff', gp, undefined, mp);
+    }
+    tops.push({ x: fx - Math.tan(rake) * H, y: f.top });
+  });
+
+  // ---------- Masts (raked like the funnels) ----------
+  // The masts, like the funnels, are built on their own so they can be shot or cut down.
+  const MB = [new GeoBuilder(), new GeoBuilder()];
+  const mastRig: number[][] = [[], []];
+  const aerialRig: number[] = [];
+  const mastAt = (MBk: GeoBuilder, mx: number, top: number, r0: number, r1: number) => {
+    const y0 = prof.deckY(mx);
+    const g = new THREE.CylinderGeometry(r1, r0, top - y0, 10);
+    g.translate(0, (top - y0) / 2, 0);
+    const m = new THREE.Matrix4().makeTranslation(mx, y0, 0).multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(e.masts.rakeDeg * D2R), 0, 0, 0));
+    MBk.add('varnish', g, undefined, m);
+    return (y: number) => mx - Math.tan(e.masts.rakeDeg * D2R) * (y - y0);
+  };
+  const foreX = mastAt(MB[0], e.masts.fore.x, e.masts.fore.top, 0.5, 0.2);
+  const mainX = mastAt(MB[1], e.masts.main.x, e.masts.main.top, 0.45, 0.2);
+
+  // ---------- Rigging: one line batch (funnel guys, shrouds, stays, wireless aerial) ----------
+  const rig: number[] = [];
+  const line = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => rig.push(ax, ay, az, bx, by, bz);
+  {
+    // Funnel guy wires: three each side from the band below the black top to the boat-deck edge.
+    const H = f.top - funnelBase;
+    f.xs.forEach((fx, fi) => {
+      const yA = funnelBase + H * 0.72;
+      const xA = fx - Math.tan(rake) * (yA - funnelBase);
+      for (const side of [1, -1]) {
+        for (const dx of [-9, -1.5, 7]) {
+          const xb = fx + dx, zb = side * (prof.hb(xb, e.deck.A) - 0.3);
+          funnelRig[fi].push(xA + Math.sign(dx) * f.a * 0.6, yA, side * f.b * 0.8, xb, yBoat + 0.2, zb);
+        }
+      }
+    });
+    // Foremast: shrouds to the forecastle sides, forestay to the stem head.
+    const fy0 = prof.deckY(e.masts.fore.x), fyS = fy0 + (e.masts.fore.top - fy0) * 0.55;
+    for (const side of [1, -1]) for (const dx of [-4, -1, 2]) {
+      const xb = e.masts.fore.x + dx;
+      mastRig[0].push(foreX(fyS), fyS, 0, xb, prof.deckY(xb) + 1.0, side * (prof.hb(xb, e.deck.B) - 0.2));
+    }
+    mastRig[0].push(foreX(e.masts.fore.top - 6), e.masts.fore.top - 6, 0, L - 0.5, e.deck.B + s(L) + 1.2, 0);
+    // Mainmast: shrouds to the after well / poop sides, backstay to the stern.
+    const my0 = prof.deckY(e.masts.main.x), myS = my0 + (e.masts.main.top - my0) * 0.55;
+    for (const side of [1, -1]) for (const dx of [-5, -2, 1]) {
+      const xb = e.masts.main.x + dx;
+      mastRig[1].push(mainX(myS), myS, 0, xb, prof.deckY(xb) + 1.0, side * (prof.hb(xb, e.deck.B) - 0.2));
+    }
+    mastRig[1].push(mainX(e.masts.main.top - 6), e.masts.main.top - 6, 0, xStern + 1.5, e.deck.B + s(xStern) + 1.2, 0);
+    // Wireless aerial: four wires between the mast heads on 30 ft spreaders, lead-in to the Marconi room.
+    const ya = e.masts.main.top - 3, yb = e.masts.fore.top - 3;
+    for (const z of [-4.2, -1.4, 1.4, 4.2]) aerialRig.push(mainX(ya), ya, z, foreX(yb), yb, z);
+    mastRig[0].push(foreX(yb), yb, -4.6, foreX(yb), yb, 4.6);
+    mastRig[1].push(mainX(ya), ya, -4.6, mainX(ya), ya, 4.6);
+    const leadX = e.houses[0].x0 - 2;
+    aerialRig.push(leadX + 25, (ya + yb) / 2 + 2, 0, leadX, yBoat + 2.9, 0);
+  }
+
+  // Boat-deck edge railing, forward to the after end of the bridge's wing cabs.
+  railRun(e.boatDeck.xAft, e.boatDeck.xFwd - e.bridge.cab.back, () => yBoat, 1.0, 8, 0.2);
+  {
+    // Crow's nest: a small round cage on the foremast.
+    const y = e.masts.fore.crowsNest;
+    const g = new THREE.CylinderGeometry(0.85, 0.85, 1.2, 12, 1, true).translate(foreX(y), y + 0.6, 0);
+    MB[0].add('white', g);
+    MB[0].add('white', new THREE.CircleGeometry(0.85, 12).rotateX(-Math.PI / 2).translate(foreX(y), y, 0));
+  }
+
+  // ---------- Lifeboats in Welin davits ----------
+  // 14 × 30 ft lifeboats and 2 × 25 ft emergency cutters [P]: white hulls, varnished gunwales, canvas
+  // covers on a ridge pole, on chocks just inboard of their davits.
+  const boat = lifeboatParts(9.14, 2.77, 1.22);           // 30 ft × 9 ft 1 in × 4 ft [P]
+  const cutter = lifeboatParts(7.62, 2.13, 0.91);         // 25 ft cutter [P]
+  for (const lb of e.lifeboats) {
+    const parts = lb.cutter ? cutter : boat;
+    for (const side of [1, -1]) {
+      const z = side * (prof.hb(lb.x, e.deck.A) - 1.6) + (lb.cutter ? side * 1.4 : 0);
+      const y = yBoat + (lb.cutter ? 1.9 : 1.55);
+      const m = new THREE.Matrix4().makeTranslation(lb.x, y, z);
+      B.add('whitePlain', parts.hull.clone(), undefined, m);
+      B.add('varnish', parts.gunwale.clone(), undefined, m);
+      B.add('canvas', parts.cover.clone(), undefined, m);
+      // Keel chocks on the deck.
+      if (!lb.cutter) for (const dx of [-2.6, 2.6]) B.box('ironwork', lb.x + dx - 0.15, lb.x + dx + 0.15, yBoat, y - 1.15, z - 0.5, z + 0.5);
+      // Welin double-acting quadrant davits (boat-deck photographs): at the deck edge a cast frame
+      // carrying a toothed quadrant, worked by a crank through a worm; a straight tapering arm stands on
+      // the quadrant, leaning inboard in the stowed position so its head is over the boat, the falls
+      // running down to the boat's lifting hooks.
+      const half = lb.cutter ? 3.0 : 3.8;
+      const zp = side * (prof.hb(lb.x, e.deck.A) - 0.45);                 // pivot near the deck edge
+      for (const dx of [-half, half]) {
+        const xd = lb.x + dx, yp = yBoat + 0.62;
+        B.box('machinery', xd - 0.22, xd + 0.22, yBoat, yp - 0.05, zp - side * 0.75 - 0.22, zp + 0.25);   // frame
+        B.box('machinery', xd - 0.32, xd + 0.32, yBoat, yBoat + 0.12, zp - side * 0.95, zp + side * 0.35); // foot plate
+        const quad = new THREE.CylinderGeometry(0.78, 0.78, 0.07, 10, 1, false, side > 0 ? Math.PI : Math.PI * 1.5, Math.PI / 2)
+          .rotateZ(Math.PI / 2).translate(xd, yp, zp);
+        B.add('machinery', quad);
+        B.cylinder('machinery', xd + 0.3, zp - side * 0.5, yp - 0.35, yp - 0.25, 0.09);              // crank boss
+        // Arm: from the pivot to the head over the boat.
+        const head = new THREE.Vector3(xd, yBoat + (lb.cutter ? 4.6 : 4.35), z + side * 0.15);
+        const foot = new THREE.Vector3(xd, yp, zp);
+        const len = head.distanceTo(foot);
+        const arm = new THREE.CylinderGeometry(0.085, 0.15, len, 8);
+        arm.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), head.clone().sub(foot).normalize()));
+        arm.translate((foot.x + head.x) / 2, (foot.y + head.y) / 2, (foot.z + head.z) / 2);
+        B.add('whitePlain', arm);
+        // Head: a short outboard-curving tip with the sheave block; falls down to the boat.
+        const tip = new THREE.Vector3(xd, head.y + 0.25, head.z + side * 0.45);
+        B.add('whitePlain', new THREE.TubeGeometry(new THREE.CatmullRomCurve3([head, new THREE.Vector3(xd, head.y + 0.2, head.z + side * 0.2), tip]), 4, 0.085, 6, false));
+        B.box('ironwork', xd - 0.12, xd + 0.12, tip.y - 0.45, tip.y - 0.12, tip.z - 0.1, tip.z + 0.1);
+        const yHook = y + 0.15;
+        line(xd - 0.05, tip.y - 0.45, tip.z, xd - 0.05, yHook, z);
+        line(xd + 0.05, tip.y - 0.45, tip.z, xd + 0.05, yHook, z);
+      }
+    }
+  }
+  // Engelhardt collapsibles: C and D on deck inboard of the cutters, A and B on the officers' house roof [P].
+  {
+    const cl = (x: number, y: number, z: number) => {
+      B.box('whitePlain', x - 4.18, x + 4.18, y, y + 0.42, z - 1.22, z + 1.22);
+      B.box('canvas', x - 4.0, x + 4.0, y + 0.42, y + 0.47, z - 1.1, z + 1.1);
+    };
+    const cut = e.lifeboats.find((b) => b.cutter);
+    if (cut) for (const side of [1, -1]) cl(cut.x, yBoat + 0.05, side * (prof.hb(cut.x, e.deck.A) - 4.6));
+    const off = (e.houses as readonly House[]).find((h) => h.name === 'officers');
+    if (off) for (const side of [1, -1]) cl(off.x0 + 3.5, yBoat + off.height + 0.02, side * 5.2);
+  }
+
+  // ---------- Ventilator cowls: a vertical trunk, a 90° bend and a bell mouth (white outside, black throat) ----------
+  for (const v of e.vents) {
+    const y0 = v.deck === 'boat' ? yBoat : prof.deckY(v.x);
+    const dir = v.facing === 'fwd' ? 1 : -1;
+    for (const side of [1, -1]) {
+      const z = side * v.z;
+      const yTop = y0 + v.h;
+      B.cylinder('white', v.x, z, y0, yTop, v.r, v.r, 12);
+      const R = v.r * 1.3; // bend radius
+      const bend = new THREE.TorusGeometry(R, v.r, 8, 10, Math.PI / 2);
+      // Torus arc starts at (R,0) going to (0,R) in its XY plane; place it so it rises then turns toward `dir`.
+      bend.translate(-R, 0, 0);
+      if (dir > 0) bend.rotateY(Math.PI); // as built it turns toward −x (rotate, not mirror, to keep the winding)
+      bend.translate(v.x, yTop, z);
+      B.add('white', bend);
+      const mouth = new THREE.CylinderGeometry(v.r * 1.55, v.r, v.r * 0.9, 14, 1, true);
+      mouth.rotateZ(-dir * Math.PI / 2);
+      mouth.translate(v.x + dir * (R + v.r * 0.45), yTop + R, z);
+      B.add('whitePlain', mouth);
+      B.add('black', new THREE.CircleGeometry(v.r * 1.0, 12).rotateY(dir * Math.PI / 2).translate(v.x + dir * R, yTop + R, z));
+    }
+  }
+
+  // ---------- Cargo cranes (well decks), anchor gear, capstans ----------
+  for (const c of e.cranes) {
+    const y0 = prof.deckY(c.x);
+    for (const side of [1, -1]) {
+      const z = side * c.z;
+      B.cylinder('white', c.x, z, y0, y0 + 2.4, 0.9, 0.9, 12);          // crane house / pedestal
+      B.box('white', c.x - 1.1, c.x + 1.1, y0 + 2.4, y0 + 3.3, z - 0.9, z + 0.9);
+      const jib = new THREE.CylinderGeometry(0.1, 0.18, 7.5, 6).translate(0, 3.75, 0);
+      jib.rotateZ((c.facing as string) === 'fwd' ? -0.7 : 0.7);
+      jib.translate(c.x, y0 + 3.0, z);
+      B.add('white', jib);
+    }
+  }
+
+  // ---------- Deck fittings: hatches, bollards, anchor gear, whistles, navigation lights ----------
+  {
+    // Cargo hatches: black coamings with tarred tarpaulins (No. 1 forecastle, No. 2 forward well,
+    // No. 5 after well, No. 6 poop) [P layout; E sizes].
+    const hatch = (x: number, lx: number, lz: number) => {
+      const y0 = prof.deckY(x);
+      B.box('ironwork', x - lx / 2, x + lx / 2, y0, y0 + 0.75, -lz / 2, lz / 2);
+      const top = new THREE.BoxGeometry(lx - 0.1, 0.12, lz - 0.1).translate(x, y0 + 0.81, 0);
+      B.add('tarp', top);
+      // Battens along the sides.
+      for (const zz of [-lz / 2, lz / 2]) B.box('ironwork', x - lx / 2, x + lx / 2, y0 + 0.55, y0 + 0.65, zz - 0.06, zz + 0.06);
+    };
+    hatch(L - 24, 5.5, 5.2);
+    hatch((e.forecastle.xAft + e.bridgeDeck.xFwd) / 2, 6, 5.5);
+    // Cargo winches in the forward well, a pair each side of No. 2 hatch (black, reference render).
+    {
+      const xh = (e.forecastle.xAft + e.bridgeDeck.xFwd) / 2;
+      for (const x of [xh - 4.6, xh + 4.6]) for (const side of [1, -1]) {
+        const z = side * 3.2, y0 = prof.deckY(x);
+        B.box('machinery', x - 0.7, x + 0.7, y0, y0 + 0.35, z - 1.1, z + 1.1);
+        B.add('machinery', new THREE.CylinderGeometry(0.42, 0.42, 1.2, 16).rotateX(Math.PI / 2).translate(x, y0 + 0.85, z));
+        for (const dz of [-0.75, 0.75]) B.add('machinery', new THREE.CylinderGeometry(0.62, 0.62, 0.08, 18).rotateX(Math.PI / 2).translate(x, y0 + 0.85, z + dz));
+        for (const dz of [-1.3, 1.3]) B.add('ironwork', new THREE.CylinderGeometry(0.22, 0.3, 0.45, 12).rotateX(Math.PI / 2).translate(x, y0 + 0.85, z + dz));
+        B.box('machinery', x - 0.45, x + 0.45, y0 + 0.35, y0 + 1.15, z - 1.05, z - 0.95);
+        B.box('machinery', x - 0.45, x + 0.45, y0 + 0.35, y0 + 1.15, z + 0.95, z + 1.05);
+      }
+    }
+    hatch((e.poop.xFwd + e.bridgeDeck.xAft) / 2 + 1, 5.5, 5);
+    hatch(e.poop.xFwd - 9, 4.5, 4.5);
+    // Mooring bollards in pairs along both sides of the forecastle, wells and poop.
+    const bollards = (x: number) => {
+      const y0 = prof.deckY(x);
+      for (const side of [1, -1]) {
+        const z = side * (prof.hb(x, y0) - 1.0);
+        B.box('ironwork', x - 0.6, x + 0.6, y0, y0 + 0.06, z - 0.3, z + 0.3);
+        for (const dx of [-0.35, 0.35]) B.cylinder('ironwork', x + dx, z, y0, y0 + 0.6, 0.19, 0.17, 10);
+      }
+    };
+    for (const x of [L - 8, L - 17, L - 33, (e.forecastle.xAft + e.bridgeDeck.xFwd) / 2 + 4, e.poop.xFwd + 6, e.poop.xFwd - 4, e.poop.xFwd - 16, xStern + 4]) bollards(x);
+    // Anchor gear on the forecastle head: windlass and its gypsies, capstans, three cables to the
+    // deck pipes (two bower anchors and the centre anchor) [Photos].
+    const yf = e.deck.B + s(L - 12);
+    B.box('machinery', L - 14.5, L - 12.5, yf, yf + 0.9, -2.6, 2.6);
+    for (const z of [-2.2, 0, 2.2]) {
+      B.cylinder('machinery', L - 13.5, z, yf + 0.2, yf + 1.1, 0.55, 0.55, 12);
+      B.box('ironwork', L - 12.5, L - 3, yf + 0.01, yf + 0.1, z - 0.17, z + 0.17);
+      B.cylinder('ironwork', L - 3, z * 1.25, yf, yf + 0.25, 0.4, 0.45, 12);   // deck pipe
+    }
+    for (const z of [-4.2, 4.2]) {
+      B.cylinder('machinery', L - 19, z, yf, yf + 0.55, 0.6, 0.6, 12);
+      B.cylinder('machinery', L - 19, z, yf + 0.55, yf + 0.95, 0.45, 0.5, 12);
+    }
+    // Steam whistles on the forward face of funnels 1–3 (the fourth was a dummy) [P].
+    const Hf = f.top - funnelBase;
+    f.xs.slice(0, 3).forEach((fx, fi) => {
+      const B = FB[fi];
+      const yw = funnelBase + Hf - f.blackTop - 1.2;
+      const xw = fx + f.a + 0.25 - Math.tan(rake) * (yw - funnelBase);
+      B.cylinder('brass', xw, -0.45, yw, yw + 1.25, 0.21, 0.21, 10);
+      B.cylinder('brass', xw, 0.0, yw, yw + 1.0, 0.16, 0.16, 10);
+      B.cylinder('brass', xw, 0.45, yw, yw + 0.8, 0.12, 0.12, 10);
+      B.cylinder('brass', xw - 0.2, 0, yw - 3.0, yw, 0.1, 0.1, 6);
+    });
+    // Navigation lights: masthead light on the foremast, red (port) and green (starboard) sidelights
+    // in screens at the bridge-wing ends, stern light on the docking bridge [Regs 1910].
+    const ym = e.masts.fore.top - 24;
+    MB[0].box('lampWhite', foreX(ym) + 0.45, foreX(ym) + 0.85, ym, ym + 0.55, -0.22, 0.22);
+    // (The sidelights themselves are built with the wing cabs, above.)
+    const ys = e.deck.B + s(e.dockingBridge.x) + 4.7;
+    B.box('lampWhite', e.dockingBridge.x - 1.2, e.dockingBridge.x - 0.9, ys, ys + 0.45, -0.2, 0.2);
+  }
+
+  const materials: Record<string, THREE.Material> = {
+    deck: mats.deck, white: mats.white, whiteShade: mats.whiteShade, whitePlain: mats.whitePlain, rail: mats.rail, buff: mats.buff, black: mats.black,
+    varnish: mats.varnish, ironwork: mats.ironwork, glass: mats.glass, roof: mats.roof, canvas: mats.canvas, brass: mats.brass,
+    machinery: mats.machinery, tarp: mats.tarp, lampWhite: mats.lampWhite, lampRed: mats.lampRed, lampGreen: mats.lampGreen,
+  };
+  const castShadow = new Set(['white', 'buff', 'black', 'whitePlain', 'roof', 'canvas', 'machinery', 'ironwork', 'tarp', 'varnish']);
+  const group = B.build(materials, { castShadow });
+  group.name = 'exterior';
+  const rigGeo = new THREE.BufferGeometry();
+  rigGeo.setAttribute('position', new THREE.Float32BufferAttribute(rig, 3));
+  const rigMat = new THREE.LineBasicNodeMaterial({ color: 0x2a2826, transparent: true, opacity: 0.85 });
+  rigMat.positionNode = bentPosition();
+  const rigging = new THREE.LineSegments(rigGeo, rigMat);
+  rigging.name = 'rigging';
+  group.add(rigging);
+  // The funnels, one group each in the ship's frame, with the base centre (the pivot it falls about)
+  // and its height kept in userData.
+  const funnels = FB.map((fb, fi) => {
+    const g = fb.build(materials, { castShadow });
+    g.name = `funnel${fi}`;
+    const guys = new THREE.BufferGeometry();
+    guys.setAttribute('position', new THREE.Float32BufferAttribute(funnelRig[fi], 3));
+    const gl = new THREE.LineSegments(guys, rigMat);
+    gl.name = 'guys';
+    g.add(gl);
+    g.userData = { kind: 'funnel', index: fi, label: `Funnel No. ${fi + 1}`, x: f.xs[fi], baseY: funnelBase, height: f.top - funnelBase, rake, radius: f.b, strength: 1 };
+    group.add(g);
+    return g;
+  });
+  const mastRake = e.masts.rakeDeg * D2R;
+  const masts = MB.map((mb, mi) => {
+    const g = mb.build(materials, { castShadow });
+    const m = mi === 0 ? e.masts.fore : e.masts.main;
+    g.name = mi === 0 ? 'foremast' : 'mainmast';
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(mastRig[mi], 3));
+    const gl = new THREE.LineSegments(geo, rigMat);
+    gl.name = 'guys';
+    g.add(gl);
+    const y0 = prof.deckY(m.x);
+    // Masts are stayed by heavier shrouds than the funnels' guys: they hold on to a steeper angle.
+    g.userData = { kind: 'mast', index: mi, label: mi === 0 ? 'Foremast' : 'Mainmast', x: m.x, baseY: y0, height: m.top - y0, rake: mastRake, radius: 0.5, strength: 1.35 };
+    group.add(g);
+    return g;
+  });
+  const aerialGeo = new THREE.BufferGeometry();
+  aerialGeo.setAttribute('position', new THREE.Float32BufferAttribute(aerialRig, 3));
+  const aerial = new THREE.LineSegments(aerialGeo, rigMat);
+  aerial.name = 'aerial';
+  group.add(aerial);
+  return { group, profile: prof, funnelTops: tops, funnels, masts };
+}
+
+/**
+ * A double-ended ship's lifeboat in its own frame (origin at the gunwale amidships, x along the boat):
+ * a round-bilged hull whose sheer rises toward both ends, a varnished gunwale rail, and the canvas
+ * cover laced over a ridge pole.
+ */
+function lifeboatParts(len: number, beam: number, depth: number) {
+  const nx = 20, nr = 10;
+  const sheer = (u: number) => 0.22 * depth * (2 * u - 1) ** 2;          // ends ≈ 1 ft higher
+  const half = (u: number) => (beam / 2) * Math.pow(Math.max(0, 1 - (2 * u - 1) ** 2), 0.55);
+  const draft = (u: number) => depth * (0.55 + 0.45 * Math.pow(Math.max(0, 1 - (2 * u - 1) ** 2), 0.35));
+  const pt = (i: number, j: number): [number, number, number] => {
+    const u = i / nx, a = (j / nr) * Math.PI;                             // 0 = starboard gunwale … π = port
+    const w = half(u), d = draft(u);
+    // Round bilge, fairly flat floor.
+    const c = Math.cos(a), sn = Math.sin(a);
+    return [(u - 0.5) * len, sheer(u) - d * Math.pow(sn, 0.6), w * Math.sign(c) * Math.pow(Math.abs(c), 0.8)];
+  };
+  const pos: number[] = [];
+  for (let i = 0; i < nx; i++) for (let j = 0; j < nr; j++) {
+    const a = pt(i, j), b = pt(i + 1, j), c = pt(i + 1, j + 1), d = pt(i, j + 1);
+    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  }
+  const hull = new THREE.BufferGeometry();
+  hull.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  hull.computeVertexNormals();
+  const ring: THREE.Vector3[] = [];
+  for (let i = 0; i <= nx; i++) ring.push(new THREE.Vector3((i / nx - 0.5) * len, sheer(i / nx) + 0.03, half(i / nx) + 0.02));
+  for (let i = nx - 1; i > 0; i--) ring.push(new THREE.Vector3((i / nx - 0.5) * len, sheer(i / nx) + 0.03, -half(i / nx) - 0.02));
+  const gunwale = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring, true), 64, 0.06, 5, true);
+  // Cover: a shallow tent from gunwale to a ridge pole along the centreline.
+  const cp: number[] = [];
+  for (let i = 0; i < nx; i++) {
+    const q = (k: number, side: number): [number, number, number] => {
+      const u = k / nx, w = half(u), r = 0.3 * Math.pow(Math.max(0, 1 - (2 * u - 1) ** 2), 0.5);
+      return side === 0 ? [(u - 0.5) * len, sheer(u) + r + 0.04, 0] : [(u - 0.5) * len, sheer(u) + 0.05, side * w];
+    };
+    for (const side of [1, -1]) {
+      const a = q(i, side), b = q(i + 1, side), c = q(i + 1, 0), d = q(i, 0);
+      cp.push(...a, ...b, ...c, ...a, ...c, ...d);
+    }
+  }
+  const cover = new THREE.BufferGeometry();
+  cover.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
+  cover.computeVertexNormals();
+  return { hull, gunwale, cover };
+}

@@ -1,0 +1,194 @@
+import { settings, ACTION_LABELS, GRAPHICS_PRESETS, keyLabel, type Action, type GraphicsPreset, type SettingsData } from './Settings';
+
+const CSS = `
+#settings { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.55); font: 13px system-ui, sans-serif; color: #e8eef2; }
+#settings.open { display: flex; }
+#settings .box { width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: #121a22; border: 1px solid #2c3a48; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+#settings header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #2c3a48; }
+#settings header h3 { margin: 0; font-size: 16px; }
+#settings nav { display: flex; gap: 2px; padding: 8px 12px 0; flex-wrap: wrap; }
+#settings nav button { background: none; border: none; color: #9fb7c8; padding: 6px 10px; cursor: pointer; border-bottom: 2px solid transparent; font: inherit; }
+#settings nav button.on { color: #fff; border-color: #e0b85a; }
+#settings .body { padding: 12px 18px; overflow: auto; }
+#settings .row { display: grid; grid-template-columns: 1fr 220px; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid #1b2630; }
+#settings .row small { color: #8aa0b0; display: block; }
+#settings input[type=range] { width: 160px; vertical-align: middle; }
+#settings .val { display: inline-block; width: 42px; text-align: right; color: #cfe; font-variant-numeric: tabular-nums; }
+#settings select, #settings .key { background: #1d2833; color: #fff; border: 1px solid #39495a; border-radius: 4px; padding: 4px 8px; font: inherit; }
+#settings .key { cursor: pointer; min-width: 110px; }
+#settings .key.wait { border-color: #e0b85a; color: #e0b85a; }
+#settings footer { display: flex; justify-content: space-between; padding: 10px 16px; border-top: 1px solid #2c3a48; }
+#settings footer button, #settings header button { background: #26384a; color: #fff; border: 1px solid #3d5368; border-radius: 5px; padding: 6px 12px; cursor: pointer; font: inherit; }
+`;
+
+type Tab = 'audio' | 'graphics' | 'physics' | 'controls' | 'interface' | 'accessibility' | 'camera';
+const TABS: [Tab, string][] = [['audio', 'Audio'], ['graphics', 'Graphics'], ['physics', 'Physics'], ['controls', 'Controls'], ['interface', 'Interface'], ['accessibility', 'Accessibility'], ['camera', 'Camera']];
+
+/** Settings menu (Esc). Changes apply live and persist in localStorage. */
+export class SettingsMenu {
+  readonly el: HTMLDivElement;
+  private tab: Tab = 'audio';
+  private body: HTMLDivElement;
+  private waitingFor: Action | null = null;
+  onOpenChange: ((open: boolean) => void) | null = null;
+
+  constructor() {
+    const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+    const el = (this.el = document.createElement('div'));
+    el.id = 'settings';
+    el.innerHTML = `<div class="box"><header><h3>Settings</h3><button data-a="close">Close (Esc)</button></header>
+      <nav>${TABS.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}</nav>
+      <div class="body"></div>
+      <footer><button data-a="reset">Reset all to defaults</button><span style="color:#8aa0b0;align-self:center">Saved automatically</span></footer></div>`;
+    document.body.appendChild(el);
+    this.body = el.querySelector('.body')!;
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', 'Settings');
+    el.querySelector('nav')!.addEventListener('click', (e) => {
+      const t = (e.target as HTMLElement).dataset.t as Tab | undefined;
+      if (t) { this.tab = t; this.waitingFor = null; this.render(); }
+    });
+    el.querySelector('[data-a="close"]')!.addEventListener('click', () => this.toggle(false));
+    el.querySelector('[data-a="reset"]')!.addEventListener('click', () => { if (confirm('Reset every setting to its default?')) { settings.reset(); this.render(); } });
+    el.addEventListener('click', (e) => { if (e.target === el) this.toggle(false); });
+    window.addEventListener('keydown', (e) => {
+      if (!this.waitingFor) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.code !== 'Escape') {
+        // Swap with any action already on that key.
+        const other = settings.actionFor(e.code);
+        if (other) settings.data.controls[other] = settings.data.controls[this.waitingFor];
+        settings.data.controls[this.waitingFor] = e.code;
+        settings.commit();
+      }
+      this.waitingFor = null;
+      this.render();
+    }, { capture: true });
+  }
+
+  get isOpen() { return this.el.classList.contains('open'); }
+
+  toggle(open = !this.isOpen) {
+    // Closing cancels a key capture in progress (otherwise the next key would bind out of sight).
+    this.waitingFor = null;
+    if (open === this.isOpen) return;
+    this.el.classList.toggle('open', open);
+    if (open) {
+      this.render();
+      (this.el.querySelector('header button') as HTMLElement | null)?.focus();
+    } else if (this.el.contains(document.activeElement)) {
+      (document.activeElement as HTMLElement).blur();
+    }
+    this.onOpenChange?.(open);
+  }
+
+  private render() {
+    this.el.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.t === this.tab));
+    const d = settings.data;
+    const b = this.body;
+    b.innerHTML = '';
+    const row = (label: string, hint: string, control: HTMLElement) => {
+      const r = document.createElement('div'); r.className = 'row';
+      r.innerHTML = `<div>${label}${hint ? `<small>${hint}</small>` : ''}</div>`;
+      const c = document.createElement('div'); c.appendChild(control); r.appendChild(c);
+      b.appendChild(r);
+    };
+    const slider = <G extends keyof SettingsData>(g: G, k: keyof SettingsData[G], label: string, min: number, max: number, step: number, hint = '', pct = true) => {
+      const wrap = document.createElement('span');
+      const inp = document.createElement('input'); inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
+      const obj = d[g] as unknown as Record<string, number>;
+      inp.value = String(obj[k as string]);
+      const val = document.createElement('span'); val.className = 'val';
+      const show = () => { val.textContent = pct ? `${Math.round(Number(inp.value) * 100)}%` : inp.value; };
+      show();
+      inp.addEventListener('input', () => { obj[k as string] = Number(inp.value); show(); settings.commit(); });
+      wrap.append(inp, val);
+      row(label, hint, wrap);
+    };
+    const check = <G extends keyof SettingsData>(g: G, k: keyof SettingsData[G], label: string, hint = '') => {
+      const inp = document.createElement('input'); inp.type = 'checkbox';
+      const obj = d[g] as unknown as Record<string, boolean>;
+      inp.checked = obj[k as string];
+      inp.addEventListener('change', () => { obj[k as string] = inp.checked; settings.commit(); });
+      row(label, hint, inp);
+    };
+    const select = <G extends keyof SettingsData>(g: G, k: keyof SettingsData[G], label: string, opts: [string, string][], hint = '', after?: () => void) => {
+      const s = document.createElement('select');
+      const obj = d[g] as unknown as Record<string, string>;
+      for (const [v, l] of opts) { const o = document.createElement('option'); o.value = v; o.textContent = l; s.appendChild(o); }
+      s.value = String(obj[k as string]);
+      // Keep numeric settings numeric (a string would be rejected, and reset, on the next load).
+      const numeric = typeof obj[k as string] === 'number';
+      s.addEventListener('change', () => {
+        (obj as Record<string, unknown>)[k as string] = numeric ? Number(s.value) : s.value;
+        after?.();
+        settings.commit();
+        if (after) this.render(); // a preset changes other controls on this tab
+      });
+      row(label, hint, s);
+    };
+
+    switch (this.tab) {
+      case 'audio':
+        slider('audio', 'master', 'Master volume', 0, 1, 0.01);
+        slider('audio', 'engines', 'Engines & machinery', 0, 1.5, 0.01, 'Reciprocating engines, turbine — audible near the stern and engine casings');
+        slider('audio', 'water', 'Water', 0, 1.5, 0.01, 'Bow wave, wash, screws, flooding');
+        slider('audio', 'collisions', 'Collisions & damage', 0, 1.5, 0.01);
+        slider('audio', 'horns', 'Whistles & horns', 0, 1.5, 0.01, 'Your whistle and other ships\' signals');
+        slider('audio', 'ambience', 'Ambience', 0, 1.5, 0.01, 'Sea, wind, rain');
+        slider('audio', 'people', 'People', 0, 1.5, 0.01, 'Passengers and crew (from M9)');
+        slider('audio', 'ui', 'Interface & telegraph bells', 0, 1.5, 0.01);
+        check('audio', 'muteWhenHidden', 'Mute when the tab is hidden');
+        break;
+      case 'graphics':
+        select('graphics', 'preset', 'Preset', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra (dedicated GPU)']], 'Sets resolution, shadows, ocean detail and particle density',
+          () => Object.assign(d.graphics, GRAPHICS_PRESETS[d.graphics.preset as GraphicsPreset]));
+        slider('graphics', 'pixelRatio', 'Resolution scale', 0.5, 2, 0.25, 'Capped by your display', false);
+        check('graphics', 'adaptiveRes', 'Dynamic resolution', 'Lowers the resolution (to 60 % at most) when the frame rate drops below the target, and raises it again when there is headroom');
+        select('graphics', 'targetFps', 'Target frame rate', [['30', '30 fps'], ['60', '60 fps'], ['90', '90 fps'], ['120', '120 fps']], 'What dynamic resolution aims for (capped by your display)');
+        check('graphics', 'shadows', 'Shadows');
+        select('graphics', 'shadowRes', 'Shadow detail', [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], 'Sun shadow map size (GPU memory and fill rate)');
+        select('graphics', 'oceanDetail', 'Ocean detail', [['192', 'Low'], ['256', 'Medium'], ['384', 'High'], ['512', 'Ultra']], 'Wave mesh vertices, computed on the GPU');
+        select('graphics', 'reflections', 'Water reflections', [['0', 'Off (sky only)'], ['0.35', 'Low'], ['0.5', 'Medium'], ['0.75', 'High']], 'Mirror image of the ship, sky and lit portholes on the sea');
+        select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
+        slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');
+        check('graphics', 'stars', 'Stars at night');
+        select('graphics', 'underwaterView', 'Underwater visibility', [['clear', 'Clear (follow the wreck)'], ['realistic', 'Realistic (≈ 60–250 m, dark at depth)']], 'Clear: long visibility, an ROV light and auto-exposure so the sinking stays visible');
+        break;
+      case 'physics':
+        check('physics', 'instantEngines', 'Instant engine response', 'Skip the engine room\'s answer time, rpm ramps and the reversing pause');
+        select('physics', 'helmOrders', 'Helm orders', [['modern', 'Modern (rudder direction)'], ['tiller1912', '1912 tiller orders (reversed words)']],
+          'In 1912, "hard a-starboard" turned the bow to PORT');
+        slider('physics', 'maxTimeScale', 'Max time scale', 1, 60, 1, 'Upper limit of the time-scale slider', false);
+        break;
+      case 'controls':
+        for (const a of Object.keys(ACTION_LABELS) as Action[]) {
+          const k = document.createElement('button'); k.className = 'key';
+          const waiting = this.waitingFor === a;
+          k.textContent = waiting ? 'Press a key… (Esc cancels)' : keyLabel(d.controls[a]);
+          if (waiting) k.classList.add('wait');
+          k.addEventListener('click', () => { this.waitingFor = a; this.render(); });
+          row(ACTION_LABELS[a], '', k);
+        }
+        row('Settings menu', 'Fixed', Object.assign(document.createElement('span'), { textContent: 'Esc' }));
+        break;
+      case 'interface':
+        check('interface', 'showBridge', 'Bridge controls', 'Telegraphs, wheel and instruments (hide to drive from the keyboard)');
+        check('interface', 'showMetrics', 'Metrics panel');
+        check('interface', 'showPanel', 'Sandbox panel');
+        check('interface', 'showHints', 'Key guide', 'Bottom-left card; K folds it to a chip');
+        select('interface', 'units', 'Units', [['nautical', 'Nautical (kn, m, t)'], ['metric', 'Metric (m/s, m, t)'], ['imperial', 'Imperial (kn, ft, long tons)']]);
+        break;
+      case 'accessibility':
+        check('accessibility', 'subtitles', 'Subtitles for sounds', 'Captions for whistles, horns, impacts and alarms');
+        check('accessibility', 'reduceMotion', 'Reduce motion', 'Camera does not roll with the ship');
+        slider('accessibility', 'uiScale', 'Interface scale', 0.7, 1.5, 0.05);
+        break;
+      case 'camera':
+        slider('camera', 'fov', 'Field of view', 25, 90, 1, 'Vertical, degrees', false);
+        slider('camera', 'sensitivity', 'Look sensitivity', 0.2, 3, 0.1, 'Bridge and free cameras');
+        break;
+    }
+  }
+}

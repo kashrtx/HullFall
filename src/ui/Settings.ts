@@ -1,0 +1,204 @@
+/**
+ * User settings, persisted in localStorage. Every module reads from `settings.data` and subscribes
+ * with `settings.onChange` to react live.
+ */
+export type Action =
+  | 'bothAhead' | 'bothAstern' | 'portAhead' | 'portAstern' | 'stbdAhead' | 'stbdAstern'
+  | 'helmPort' | 'helmStbd' | 'helmCentre' | 'whistle'
+  | 'camera' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
+  | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7'
+  | 'camForward' | 'camBack' | 'camLeft' | 'camRight' | 'camUp' | 'camDown';
+
+export const ACTION_LABELS: Record<Action, string> = {
+  bothAhead: 'Both telegraphs — one notch ahead',
+  bothAstern: 'Both telegraphs — one notch astern',
+  portAhead: 'Port telegraph — ahead',
+  portAstern: 'Port telegraph — astern',
+  stbdAhead: 'Starboard telegraph — ahead',
+  stbdAstern: 'Starboard telegraph — astern',
+  helmPort: 'Wheel — bow to port (hold)',
+  helmStbd: 'Wheel — bow to starboard (hold)',
+  helmCentre: 'Wheel — midships',
+  whistle: 'Whistle (hold)',
+  camera: 'Cycle camera',
+  cutaway: 'Cutaway view',
+  pause: 'Pause',
+  hideAll: 'Hide / show all panels',
+  toggleBridge: 'Show / hide bridge controls',
+  toggleMetrics: 'Show / hide metrics',
+  toggleHints: 'Show / hide the key guide',
+  wtDoors: 'Watertight doors switch',
+  tool0: 'Tool: none (camera)',
+  tool1: 'Tool: hammer',
+  tool2: 'Tool: slicer',
+  tool3: 'Tool: explosion',
+  tool4: 'Tool: ice',
+  tool5: 'Tool: flood',
+  tool6: 'Tool: drain',
+  tool7: 'Tool: pull',
+  camForward: 'Camera — forward / zoom in (also Shift+W)',
+  camBack: 'Camera — back / zoom out (also Shift+S)',
+  camLeft: 'Camera — left / orbit left (also Shift+A)',
+  camRight: 'Camera — right / orbit right (also Shift+D)',
+  camUp: 'Camera — up / tilt (also Shift+E)',
+  camDown: 'Camera — down / tilt (also Shift+Q)',
+};
+
+export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface SettingsData {
+  audio: {
+    master: number; engines: number; water: number; collisions: number; horns: number;
+    ambience: number; people: number; ui: number; muteWhenHidden: boolean;
+  };
+  graphics: { preset: GraphicsPreset; pixelRatio: number; shadows: boolean; particles: number; stars: boolean; shadowRes: number; oceanDetail: number; reflections: number; postFx: 'off' | 'fast' | 'full'; adaptiveRes: boolean; targetFps: number; underwaterView: 'clear' | 'realistic' };
+  physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
+  controls: Record<Action, string>;
+  interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean };
+  accessibility: { subtitles: boolean; reduceMotion: boolean; uiScale: number };
+  camera: { fov: number; sensitivity: number };
+}
+
+export const DEFAULT_SETTINGS: SettingsData = {
+  audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, muteWhenHidden: true },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear' },
+  physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
+  controls: {
+    bothAhead: 'KeyW', bothAstern: 'KeyS', portAhead: 'KeyR', portAstern: 'KeyF', stbdAhead: 'KeyT', stbdAstern: 'KeyG',
+    helmPort: 'KeyA', helmStbd: 'KeyD', helmCentre: 'KeyC', whistle: 'KeyB',
+    camera: 'KeyV', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
+    tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7',
+    camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
+  },
+  interface: { showBridge: true, showMetrics: true, showPanel: true, units: 'nautical', showHints: true },
+  accessibility: { subtitles: false, reduceMotion: false, uiScale: 1 },
+  camera: { fov: 42, sensitivity: 1 },
+};
+
+export const GRAPHICS_PRESETS: Record<GraphicsPreset, Partial<SettingsData['graphics']>> = {
+  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off' },
+  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast' },
+  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full' },
+  // Dedicated GPUs (e.g. RTX 3060): full-resolution rendering, 8k shadows, densest ocean mesh.
+  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full' },
+};
+
+const KEY = 'sinking-ship-sandbox.settings.v1';
+
+function merge<T>(base: T, over: unknown): T {
+  if (typeof base !== 'object' || base === null || typeof over !== 'object' || over === null) {
+    return (over === undefined || over === null || typeof over !== typeof base ? base : over) as T;
+  }
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const k of Object.keys(out)) out[k] = merge(out[k], (over as Record<string, unknown>)[k]);
+  return out as T;
+}
+
+/** Allowed values for every enumerated setting, and [min, max] for every numeric one. */
+const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
+  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [30, 60, 90, 120], underwaterView: ['clear', 'realistic'] },
+  physics: { helmOrders: ['modern', 'tiller1912'] },
+  interface: { units: ['nautical', 'metric', 'imperial'] },
+};
+const RANGES: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], [number, number]>> } = {
+  audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5] },
+  graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5] },
+  physics: { maxTimeScale: [1, 60] },
+  accessibility: { uiScale: [0.7, 1.5] },
+  camera: { fov: [25, 90], sensitivity: [0.2, 3] },
+};
+
+/**
+ * Repairs stored settings in place: out-of-range numbers are clamped, unknown enum values and
+ * key bindings that collide with an earlier action fall back to their defaults (or to unbound).
+ */
+function validate(d: SettingsData): SettingsData {
+  for (const g of Object.keys(ENUMS) as (keyof SettingsData)[]) {
+    const obj = d[g] as unknown as Record<string, unknown>, def = DEFAULT_SETTINGS[g] as unknown as Record<string, unknown>;
+    for (const [k, allowed] of Object.entries(ENUMS[g] ?? {}) as [string, readonly unknown[]][]) {
+      // Older versions stored some numeric choices as strings.
+      if (typeof def[k] === 'number' && typeof obj[k] === 'string') obj[k] = Number(obj[k]);
+      if (!allowed.includes(obj[k])) obj[k] = def[k];
+    }
+  }
+  for (const g of Object.keys(RANGES) as (keyof SettingsData)[]) {
+    const obj = d[g] as unknown as Record<string, number>, def = DEFAULT_SETTINGS[g] as unknown as Record<string, number>;
+    for (const [k, [lo, hi]] of Object.entries(RANGES[g] ?? {}) as [string, [number, number]][]) {
+      obj[k] = Number.isFinite(obj[k]) ? Math.min(hi, Math.max(lo, obj[k])) : def[k];
+    }
+  }
+  const used = new Set<string>(['Escape']);
+  for (const a of Object.keys(d.controls) as Action[]) {
+    const c = d.controls[a];
+    if (!c) continue;
+    if (used.has(c)) {
+      const def = DEFAULT_SETTINGS.controls[a];
+      d.controls[a] = used.has(def) ? '' : def;
+    }
+    if (d.controls[a]) used.add(d.controls[a]);
+  }
+  return d;
+}
+
+class SettingsStore {
+  data: SettingsData;
+  private listeners: ((d: SettingsData) => void)[] = [];
+
+  constructor() {
+    let stored: unknown;
+    try { stored = JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { stored = null; }
+    this.data = validate(merge(structuredClone(DEFAULT_SETTINGS), stored));
+    // Settings saved before post-processing existed: take it from the saved preset.
+    const g = (stored as { graphics?: Record<string, unknown> } | null)?.graphics;
+    if (g && g.postFx === undefined) this.data.graphics.postFx = GRAPHICS_PRESETS[this.data.graphics.preset].postFx ?? 'full';
+  }
+
+  onChange(fn: (d: SettingsData) => void, fireNow = true) {
+    this.listeners.push(fn);
+    if (fireNow) fn(this.data);
+  }
+
+  /** Call after mutating `data`. */
+  commit() {
+    try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch { /* storage unavailable */ }
+    for (const fn of this.listeners) fn(this.data);
+  }
+
+  reset() {
+    this.data = structuredClone(DEFAULT_SETTINGS);
+    this.commit();
+  }
+
+  /** Which action, if any, a key code is bound to. */
+  actionFor(code: string): Action | null {
+    if (!code) return null;
+    for (const [a, c] of Object.entries(this.data.controls)) if (c === code) return a as Action;
+    return null;
+  }
+}
+
+export const settings = new SettingsStore();
+
+/** Readable key name for a KeyboardEvent.code. */
+export function keyLabel(code: string) {
+  if (!code) return '—';
+  return code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ').replace(/^Arrow/, 'Arrow ');
+}
+
+/** Key label for an action under the current bindings. */
+export function keyFor(a: Action) {
+  return keyLabel(settings.data.controls[a]);
+}
+
+/**
+ * True when a key event should go to the focused control instead of the game: text fields and
+ * editable content. Checkboxes, sliders, dropdowns and buttons don't block the game's keys.
+ */
+export function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return ['text', 'number', 'search', 'email', 'password', 'url', 'tel'].includes(type);
+}
