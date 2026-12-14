@@ -16,41 +16,44 @@ import type { ObjectParams, WorldObjects } from '../world/WorldObjects';
 export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw' | 'place';
 export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw', 'place'];
 const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = {
-  none: { icon: '🖐', name: 'Camera', help: 'No tool — drag to orbit.' },
-  hammer: { icon: '🔨', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Boats, ventilators, davits and the like are knocked off; batter a funnel or mast and it comes down.' },
-  slicer: { icon: '✂', name: 'Slicer', help: 'Cuts everything the blade crosses as you drag: hull plating (across a bulkhead it opens both compartments), decks, deckhouses, boats, cranes, rails, wires, funnels, masts, the screws and the rudder. What is left hanging falls. Cut deck and both sides through and she parts there at once. Click a small fitting to snip it off.' },
-  explosion: { icon: '💥', name: 'Explosion', help: 'Click to detonate a charge on (or off) the hull, on the deck or on a funnel or mast. Below the waterline it acts like a mine or torpedo. It dents and tears the plating, blows holes in the decks and houses, weakens the hull girder (big enough, and she breaks) and throws off whatever stands nearby.' },
-  ice: { icon: '🧊', name: 'Ice', help: 'Drag along the hull: an iceberg spur grinding past, springing seams along its track (the 1912 damage mode).' },
-  flood: { icon: '🌊', name: 'Flood', help: 'Click the hull to pour water into that compartment; click again to stop.' },
-  drain: { icon: '🪣', name: 'Drain', help: 'Click the hull to pump that compartment out; click again to stop.' },
-  pull: { icon: '🪝', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it) or anything on it and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels, masts, boats and fittings are torn off. Grab a thrown steel ball, even one lodged in her, and swing it: a wrecking ball.' },
-  throw: { icon: '🎳', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper. Icebergs and mines can be hit too.' },
-  place: { icon: '🧊', name: 'Place', help: 'Icebergs and mines. Click the sea to put one there, drag one to move it, click one to take it away. Or have it put ahead of her, or a lot of them scattered about. They stay between visits. (Hammer, slicer, explosives, winch and thrown balls all work on ice.)' },
+  none: { icon: '<path d="M4 8h3.5l2-3h5l2 3H20v11H4z"/><circle cx="12" cy="13" r="3.4"/>', name: 'Camera', help: 'No tool — drag to orbit.' },
+  hammer: { icon: '<path d="M11 5l3-2.500 7.500 7.500L19 13zM14.500 8.500L4 19l1.500 1.500L16 10"/>', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Boats, ventilators, davits and the like are knocked off; batter a funnel or mast and it comes down.' },
+  slicer: { icon: '<circle cx="6" cy="6" r="2.700"/><circle cx="6" cy="18" r="2.700"/><path d="M8.300 7.500L21 17M8.300 16.500L21 7"/>', name: 'Slicer', help: 'Cuts everything the blade crosses as you drag: hull plating (across a bulkhead it opens both compartments), decks, deckhouses, boats, cranes, rails, wires, funnels, masts, the screws and the rudder. What is left hanging falls. Cut deck and both sides through and she parts there at once. Click a small fitting to snip it off.' },
+  explosion: { icon: '<path d="M12 2l2 5.500L19.500 5l-2 5.500 4.500 2.700-5.200 1.300.7 6-4.700-3.500L8 21.500l-.5-6.200-5.500-.8 4.500-3.500L4 5.500l5.500 2z"/>', name: 'Explosion', help: 'Click to detonate a charge on (or off) the hull, on the deck or on a funnel or mast. Below the waterline it acts like a mine or torpedo. It dents and tears the plating, blows holes in the decks and houses, weakens the hull girder (big enough, and she breaks) and throws off whatever stands nearby.' },
+  ice: { icon: '<path d="M4 14L8.500 5l3.500 3 3-4.500L20 14zM2 18h20M5 21h3M11 21h3M17 21h3"/>', name: 'Ice spur', help: 'Drag along the hull: an iceberg spur grinding past, springing seams along its track (the 1912 damage mode).' },
+  flood: { icon: '<path d="M12 2.500v8M8.500 7.500l3.500 3.500 3.500-3.500M3 16c3-2.500 6 2.500 9 0s6 2.500 9 0M3 20.500c3-2.500 6 2.500 9 0s6 2.500 9 0"/>', name: 'Flood', help: 'Click the hull to pour water into that compartment; click again to stop.' },
+  drain: { icon: '<path d="M12 11V3M8.500 6L12 2.500 15.500 6M3 16c3-2.500 6 2.500 9 0s6 2.500 9 0M3 20.500c3-2.500 6 2.500 9 0s6 2.500 9 0"/>', name: 'Drain', help: 'Click the hull to pump that compartment out; click again to stop.' },
+  pull: { icon: '<circle cx="13" cy="4.500" r="2"/><path d="M13 6.500V15a5 5 0 0 1-10 0v-3l3 2.500"/>', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it) or anything on it and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels, masts, boats and fittings are torn off. Grab a thrown steel ball, even one lodged in her, and swing it: a wrecking ball.' },
+  throw: { icon: '<circle cx="15.500" cy="12" r="5.700"/><path d="M3 7.500h5M2 12h5M3 16.500h5"/>', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper. Icebergs and mines can be hit too.' },
+  place: { icon: '<circle cx="12" cy="12" r="5"/><path d="M12 7V3M12 21v-4M7 12H3M21 12h-4M8.500 8.500L5.700 5.700M18.300 18.300l-2.800-2.800M15.500 8.500l2.800-2.800M5.700 18.300l2.800-2.800"/>', name: 'Place', help: 'Icebergs and mines. Click the sea to put one there, drag one to move it, click one to take it away. Or have it put ahead of her, or a lot of them scattered about. They stay between visits. (Hammer, slicer, explosives, winch and thrown balls all work on ice.)' },
 };
 
 const CSS = `
-#tools { position: fixed; left: 12px; top: 240px; z-index: 6; display: flex; gap: 8px; align-items: flex-start; font: 12px system-ui, sans-serif; color: #e8eef2; }
-#tools .bar { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--tool-rows, 10), auto); gap: 4px; background: rgba(8,14,20,.72); border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 5px; }
-#tools .bar button { width: 46px; height: 42px; border-radius: 6px; border: 1px solid transparent; background: rgba(255,255,255,.04); color: #fff; cursor: pointer; font-size: 18px; line-height: 1; position: relative; }
-#tools .bar button small { display: block; font-size: 8.5px; color: #9fb7c8; margin-top: 2px; }
-#tools .bar button kbd { position: absolute; right: 3px; top: 2px; font: 8px monospace; color: #7f93a3; }
-#tools .bar button.on { background: rgba(224,184,90,.25); border-color: #e0b85a; }
-#tools .opts { background: rgba(8,14,20,.8); border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 8px 10px; width: 230px; display: none; max-height: var(--tool-max-h, none); overflow-y: auto; scrollbar-width: thin; }
+#tools { position: fixed; left: 12px; top: 240px; z-index: 6; display: flex; gap: 8px; align-items: flex-start; font: 12px var(--ui-font); color: var(--ui-text); }
+#tools .bar { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--tool-rows, 10), auto); gap: 3px; padding: 5px; }
+#tools .bar button { width: 62px; height: 43px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: none; color: #e9dcc0; cursor: pointer; font-family: inherit; line-height: 1; position: relative; }
+#tools .bar button:hover { background: var(--ui-btn); } #tools .bar button:focus-visible { outline: 2px solid var(--ui-brass); }
+#tools .bar svg { display: block; width: 22px; height: 22px; margin: 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+#tools .bar button small { display: block; font-size: 11px; color: var(--ui-text); margin-top: 3px; }
+#tools .bar button kbd { position: absolute; right: 4px; top: 3px; font: 10px var(--ui-font); color: var(--ui-dim); }
+#tools .bar button.on { background: rgba(224,184,90,.25); border-color: #e0b85a; color: #ffd98a; }
+#tools .opts { padding: 9px 12px; width: 240px; display: none; max-height: var(--tool-max-h, none); overflow-y: auto; scrollbar-width: thin; }
 #tools .opts.show { display: block; }
-#tools .opts h4 { margin: 0 0 4px; font-size: 13px; }
-#tools .opts p { margin: 0 0 6px; color: #9fb7c8; line-height: 1.35; }
+#tools .opts h4 { margin: 0 0 4px; font: 17px var(--ui-serif); color: var(--ui-brass); }
+#tools .opts p { margin: 0 0 6px; color: #b4c4cf; line-height: 1.4; }
 #tools .opts label { display: block; margin: 6px 0 2px; color: #cfdbe4; }
 #tools .opts input[type=range] { width: 150px; vertical-align: middle; }
 #tools .opts .v { display: inline-block; width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: #fff; }
-#tools .opts button { background: #26384a; color: #fff; border: 1px solid #3d5368; border-radius: 5px; padding: 4px 8px; margin: 6px 4px 0 0; cursor: pointer; font: inherit; }
-#tools .opts button:hover { background: #31485e; }
+#tools .opts input { accent-color: #e0b85a; }
+#tools .opts button { background: var(--ui-btn); color: #f6e6c2; border: 1px solid var(--ui-line); border-radius: 5px; padding: 4px 8px; margin: 6px 4px 0 0; cursor: pointer; font: inherit; }
+#tools .opts button:hover { background: var(--ui-btn-hover); }
 #tools .opts .seg { display: flex; gap: 4px; }
 #tools .opts .seg button { flex: 1; margin-right: 0; }
 #tools .opts .seg button.on { background: rgba(224,184,90,.25); border-color: #e0b85a; }
 #tools .opts select { background: #1d2833; color: #fff; border: 1px solid #39495a; border-radius: 4px; padding: 3px 6px; font: inherit; width: 100%; }
-#tools .opts h5 { margin: 10px 0 0; font-size: 11px; color: #e0b85a; text-transform: uppercase; letter-spacing: .05em; }
+#tools .opts h5 { margin: 10px 0 0; font-size: 12px; color: var(--ui-brass); }
 #tools .opts .stat { margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08); color: #cfdbe4; }
-#tooltip { position: fixed; z-index: 9; pointer-events: none; background: rgba(0,0,0,.75); color: #fff; font: 12px system-ui; padding: 3px 8px; border-radius: 4px; display: none; white-space: nowrap; }
+#tooltip { position: fixed; z-index: 9; pointer-events: none; background: rgba(6,12,18,.88); border: 1px solid var(--ui-line); color: #fff; font: 13px var(--ui-font); padding: 4px 9px; border-radius: 4px; display: none; white-space: nowrap; }
 `;
 
 interface Param { key: string; label: string; min: number; max: number; log?: boolean; step?: number; fmt: (v: number) => string }
@@ -135,7 +138,7 @@ export class Tools {
   ) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.id = 'tools';
-    this.el.innerHTML = `<div class="bar">${TOOL_ORDER.map((t, i) => `<button data-t="${t}" title="${TOOL_INFO[t].name} (${i})"><kbd>${i}</kbd>${TOOL_INFO[t].icon}<small>${TOOL_INFO[t].name}</small></button>`).join('')}</div><div class="opts"></div>`;
+    this.el.innerHTML = `<div class="bar ui-panel">${TOOL_ORDER.map((t, i) => `<button data-t="${t}" title="${TOOL_INFO[t].name} (${i})"><kbd>${i}</kbd><svg viewBox="0 0 24 24" aria-hidden="true">${TOOL_INFO[t].icon}</svg><small>${TOOL_INFO[t].name}</small></button>`).join('')}</div><div class="opts ui-panel"></div>`;
     document.body.appendChild(this.el);
     this.opts = this.el.querySelector('.opts')!;
     this.el.querySelector('.bar')!.addEventListener('click', (e) => {

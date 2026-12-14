@@ -575,15 +575,16 @@ export class Effects {
           this.slapMean[k] = m + (rel - m) * Math.min(1, dt * 0.25);
           if (prev === undefined || Math.abs(rel - m) > 5 || rel > 8) continue;
           const rise = Math.min(8, (rel - prev) / dt);    // m/s, water climbing the side (capped: a sea-state change is not a slap)
-          const n = this.rate(`slap${k}`, Math.max(0, rise - 0.7) * 55, dt);
+          const n = this.rate(`slap${k}`, Math.min(6, Math.max(0, rise - 0.8)) * 75, dt);
           const pv = n > 0 ? velAt(x) : v;
           for (let j = 0; j < n; j++) {
-            const up = 3 + rise * (1.6 + Math.random() * 1.8);   // sheet runs up the plating, then breaks
-            const out = 0.6 + Math.random() * 1.6;
-            const dx = (Math.random() - 0.5) * 6;
+            // A sheet runs up the plating and breaks: many fine, thin puffs along the whole stretch, most of them low.
+            const high = Math.random() ** 2, up = 1.2 + rise * (0.8 + 2.6 * high);
+            const out = 0.5 + Math.random() * 1.8;
+            const dx = (Math.random() + Math.random() - 1) * (xb - xa) / N;
             const fx = fwd.x * dx, fz = fwd.z * dx;
             this.spray.emit(px + fx + ox * 0.3, surf(px, pz) + 0.2, pz + fz + oz * 0.3, pv.x + ox * out, up, pv.z + oz * out,
-              1.2 + Math.random() * 1.4, 1.0 + Math.random() * 1.5, 2.2, 0.7);
+              0.7 + Math.random() * 0.9 + high * 0.6, 0.5 + Math.random() * 0.8, 2.4, 0.2 + 0.25 * Math.random());
           }
         }
       }

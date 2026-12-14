@@ -139,15 +139,14 @@ export class CutawayView {
 
   /**
    * Draw one frame with the cutaway on, behind the loading screen, so the first switch is instant too.
-   * A real frame: compiling ahead (compileAsync) builds the shaders for the canvas, not for the
-   * post-processing buffers they are used with, and the first switch then built them all again.
+   * `draw` compiles for the buffers it will really be drawn into (PostFX.compile), then draws.
    */
-  warmUp(draw: () => void) {
+  async warmUp(draw: () => void | Promise<void>): Promise<void> {
     if (this.enabled) return;
     const shown = this.water.map((w) => w.mesh.visible);
     for (const w of this.water) w.mesh.visible = true;
     this.setEnabled(true);
-    try { draw(); } finally {
+    try { await draw(); } finally {
       this.setEnabled(false);
       this.water.forEach((w, i) => { w.mesh.visible = shown[i]; });
     }
@@ -177,7 +176,7 @@ export class CutawayView {
       const b = w.geo.boundingBox!;
       // Filled to the top at any attitude: the water body is the compartment itself, and stays it.
       const top = Math.max(up.x * b.min.x, up.x * b.max.x) + Math.max(up.y * b.min.y, up.y * b.max.y) + Math.max(up.z * b.min.z, up.z * b.max.z);
-      const full = d > top;
+      const full = d > top || s.volume > 0.995 * phys.compartments[i].capacity;
       // Full, and under the sea: water within water. Seen from below it was a blue block in her open end.
       if (full && !this.enabled && top + phys.segments[seg].body.translation().y < -3) w.mesh.visible = false;
       if (full && w.full && w.vol >= 0) continue;
@@ -222,7 +221,8 @@ export class CutawayView {
 
 /** Closed triangle soup (x,y,z per vertex, 3 verts per tri) approximating a compartment's interior. */
 function buildPrism(c: CompartmentGeom, phys: ShipPhysics): Float32Array {
-  const hull = phys.hull;
+  // (A hand's breadth inside the frames: level with the plating it showed through in patches from afar.)
+  const hull = phys.hull, hbIn = (x: number, y: number) => { const h = hull.halfBreadth(x, y); return h - Math.min(0.45, 0.3 * h); };
   const S = 6, R = 10;
   const secs: [number, number, number][][] = [];
   for (let i = 0; i <= S; i++) {
@@ -230,8 +230,8 @@ function buildPrism(c: CompartmentGeom, phys: ShipPhysics): Float32Array {
     const xs = Math.min(Math.max(x, c.xAft + 0.05), c.xFwd - 0.05);
     const y0 = c.floorY(xs), y1 = Math.max(y0 + 0.01, hull.top(xs));
     const ring: [number, number, number][] = [];
-    for (let k = 0; k <= R; k++) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, hull.halfBreadth(xs, y)]); }
-    for (let k = R; k >= 0; k--) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, -hull.halfBreadth(xs, y)]); }
+    for (let k = 0; k <= R; k++) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, hbIn(xs, y)]); }
+    for (let k = R; k >= 0; k--) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, -hbIn(xs, y)]); }
     secs.push(ring);
   }
   const tris: number[] = [];

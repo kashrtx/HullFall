@@ -5,11 +5,13 @@ import type { HullProfile } from '../../ship/HullProfile';
 import type { Exterior } from '../../ship/titanic/exterior';
 import { darkness, reflectionMask, shipLights } from './ShipMaterials';
 import { hullOpenings } from '../../ship/titanic/openings';
+import { noiseMap, rippleNormalMap } from '../Textures';
+import { waterLight } from '../../world/WaterLight';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const {
   abs, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
-  normalLocal, normalize, positionGeometry, select, smoothstep, sqrt, step, texture, vec2, vec3,
+  modelWorldMatrix, normalLocal, normalize, positionGeometry, positionWorld, select, smoothstep, sqrt, step, texture, vec2, vec3, vec4,
 } = TSL as any;
 
 /** Damage texture layout (see render/HullDamageView.ts). */
@@ -28,6 +30,9 @@ const RIVET_R = 0.017, RIVET_PITCH = 0.1, FRAME = 0.914;
  *  - steel plating: in-and-out strakes whose raised edges catch the light, staggered butts, and rows
  *    of rivet heads at the laps, butts and frames, as surface relief (normal perturbation) close up and
  *    as faint seam lines further off, fading out before they could shimmer;
+ *  - plates that are not quite flat, so what they mirror wobbles from one to the next;
+ *  - weathering: soot and salt down the sides, rust weeping from the hawse pipes and seams, weed at the waterline,
+ *    wet paint as high as the sea has just reached, and the net of light the water throws on her;
  *  - glossy enamel topsides (a clear coat over the paint) and matte antifouling;
  *  - sidelights with brass rims and glass (lit at night while the dynamos run), the B-deck windows;
  *  - hawse pipes, and the name in gilt letters on both bows and across the counter with her port of
@@ -133,11 +138,24 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   c = c.mul(float(1).sub(max(lapShadow.mul(0.6), buttLine.mul(0.4)).mul(lines).mul(facing).mul(float(1).sub(isWhite.mul(0.6)))));
   const plateTone = hash(strake.mul(37).add(floor(butt))).mul(0.08).add(0.96);
   c = c.mul(mix(float(1), plateTone, clamp(float(1).sub(px.div(0.6)), 0.3, 1)));
-  // Weathering: faint brush streaks, and a dull tide mark just above the waterline.
-  const streak = hash(floor(x.mul(2.3)).add(floor(y.mul(0.25)).mul(113))).mul(0.05).add(0.975);
-  c = c.mul(streak);
+  // Dents and buckles of rolled plate, pulled in between the frames: too shallow to see but in what the paint mirrors.
+  const dent = texture(rippleNormalMap(), vec2(x.div(23), y.div(11).add(strake.mul(0.13)))).xy.mul(2).sub(1);
+  const lean = vec2(hash(floor(butt).add(strake.mul(57))), hash(floor(butt).mul(3).add(strake.mul(91)))).sub(0.5);
+  dhdx = dhdx.add(dent.x.mul(0.028).add(lean.x.mul(0.009)).mul(facing));
+  dhdy = dhdy.add(dent.y.mul(0.028).add(lean.y.mul(0.009)).mul(facing));
+  // Weathering: patchy paint, runs down the side, a dull tide mark and weed about the waterline.
+  const patch = texture(noiseMap(), vec2(x, y).div(17)).toVar(), runs = texture(noiseMap(), vec2(x.div(5.2), y.div(61))).toVar();
+  c = c.mul(patch.g.mul(0.1).add(0.95).mul(runs.r.mul(0.1).add(0.95)));
+  const salt = smoothstep(0.55, 1, runs.b).mul(smoothstep(boot.add(8), boot.add(1), y)).mul(isRed.oneMinus()).mul(isWhite.oneMinus());
+  c = mix(c, color(0x6f7274), salt.mul(0.09));
+  c = mix(c, color(0x8b8577), smoothstep(0.5, 1, runs.g).mul(isWhite).mul(0.1));
   const tide = smoothstep(boot.add(1.4), boot, y).mul(isRed.oneMinus());
   c = mix(c, color(0x1b1a16), tide.mul(0.5));
+  const weed = smoothstep(boot.sub(2.6), boot.sub(0.2), y).mul(isRed).mul(smoothstep(0.35, 0.8, patch.r.mul(0.6).add(runs.a.mul(0.4))));
+  c = mix(c, color(0x2c2f1c), weed.mul(0.5));
+  c = mix(c, c.mul(vec3(0.72, 0.66, 0.66)), isRed.mul(smoothstep(0.45, 0.9, patch.b)).mul(0.7));
+  const rustRun = smoothstep(0.72, 0.98, texture(noiseMap(), vec2(x.div(1.9), y.div(37))).g).mul(smoothstep(0.45, 0.9, patch.a)).mul(isWhite.oneMinus()).mul(isRed.oneMinus());
+  c = mix(c, color(0x3a2114), rustRun.mul(0.35));
 
   // --- Name: TITANIC on both bows; TITANIC / LIVERPOOL across the counter ---
   const L = prof.hull.LBP, xS = -prof.hull.counterLength;
@@ -209,6 +227,9 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     const dHp = length(vec2(x.sub(hp.x).div(hp.rx), y.sub(hp.y).div(hp.ry)));
     c = mix(c, color(0x050505), smoothstep(1.05, 0.95, dHp));
     c = mix(c, color(0x2b2420), smoothstep(1.35, 1.2, dHp).mul(smoothstep(0.95, 1.05, dHp)));
+    // Rust washed down from the cable.
+    const under = float(hp.y - hp.ry).sub(y);
+    c = mix(c, color(0x4a2a18), smoothstep(hp.rx * 1.5, 0, abs(x.sub(hp.x).add(under.mul(0.06)))).mul(smoothstep(0, 0.3, under)).mul(smoothstep(6.5, 0.5, under)).mul(runs.r.mul(0.6).add(0.2)).mul(0.5));
   }
 
   const hullMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.3 });
@@ -235,7 +256,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   }
   // Inside of the shell: white-painted bulwarks above the deck, bare dark steel below it.
   const inside = select(y.greaterThan(deckY.sub(0.02)), color(0xe6e2d8), color(0x2a2522));
-  hullMat.colorNode = select(frontFacing, livery, inside);
+  const shown = select(frontFacing, livery, inside).toVar();
+  hullMat.colorNode = shown.mul(mix(1, 0.62, smoothstep(1.9, 0.3, positionWorld.y.add(runs.r.sub(0.5).mul(1.6))).mul(smoothstep(-0.15, 0.05, positionWorld.y))));
 
   // Perturbed normal: tangents along the ship (x) and up the side (y), projected onto the surface.
   const tx = normalize(vec3(1, 0, 0).sub(n0.mul(n0.x)).add(vec3(0, 1e-4, 0)));
@@ -244,12 +266,17 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   hullMat.normalNode = bentNormal(nP.mul(faceDirection));
 
   // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
-  const paintRough = mix(float(0.5), float(0.85), isRed);
-  hullMat.roughnessNode = mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn);
-  hullMat.clearcoatNode = mix(float(0.3), float(0), max(isRed, worn)).mul(float(1).sub(glass));
-  hullMat.clearcoatRoughnessNode = float(0.22);
+  // Wet as far up as the sea has just washed (above the water; under it all is wet, and nothing glistens).
+  const wy = positionWorld.y, wet = smoothstep(1.9, 0.3, wy.add(runs.r.sub(0.5).mul(1.6))).mul(smoothstep(-0.15, 0.05, wy)).toVar();
+  const paintRough = mix(float(0.5), float(0.85), isRed).add(patch.r.sub(0.5).mul(0.16));
+  hullMat.roughnessNode = mix(mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn), float(0.16), wet);
+  hullMat.clearcoatNode = max(mix(float(0.42), float(0), max(isRed, worn)).mul(float(1).sub(glass)).mul(float(1).sub(salt.mul(0.6))), wet.mul(0.75));
+  hullMat.clearcoatRoughnessNode = mix(float(0.16).add(runs.g.mul(0.1)), float(0.07), wet);
   hullMat.metalnessNode = rim.mul(0.85);
-  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shipLights).mul(darkness).mul(select(frontFacing, float(1.4), float(0))));
+  // No two cabins are lit alike, and here and there someone has turned in.
+  const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
+  const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced);
   // Enamel reflects the sky, but a black hull should still read black, not grey.
   hullMat.envMapIntensity = 0.45;
   hullMat.side = THREE.DoubleSide;

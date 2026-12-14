@@ -1,11 +1,12 @@
 import * as THREE from 'three/webgpu';
 import { bentNormal, bentPosition } from './ShipBend';
 import * as TSL from 'three/tsl';
+import { noiseMap } from '../Textures';
 
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
 const {
   abs, attribute, clamp, color, float, floor, fract, fwidth, hash, length, materialOpacity, max, min, mix, faceDirection, normalLocal, positionGeometry,
-  select, smoothstep, uniform, vec2,
+  select, smoothstep, texture, uniform, vec2, vec3,
 } = TSL as any;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -123,13 +124,24 @@ export const PAINTS: Record<string, Paint> = {
   interiorDeck: { color: 0x4d4741, rough: 0.95, both: true },
 };
 
+/**
+ * Use and weather, for any part built in the ship's frame: `patch` (uneven, metres across), `fine` (a hand across) and
+ * `run` (0 but where dirt has washed down a wall), each 0…1. Three looks at one shared texture.
+ */
+function grime(): { patch: any; fine: any; run: any } {
+  const p = positionGeometry, along = select(abs(normalLocal.x).greaterThan(0.5), p.z, p.x), wall = float(1).sub(smoothstep(0.4, 0.7, abs(normalLocal.y)));
+  const at = mix(p.xz, vec2(along, p.y), wall);
+  const a = texture(noiseMap(), at.div(13)), b = texture(noiseMap(), at.div(1.7)), r = texture(noiseMap(), vec2(along.div(2.3), p.y.div(19)));
+  return { patch: a.r, fine: b.g, run: smoothstep(0.62, 1, r.b).mul(wall) };
+}
+
 /** Material of the merged plain-painted parts (attributes written by GeoBuilder from PAINTS). */
 function paintMaterial(side: THREE.Side) {
   const m = new THREE.MeshStandardNodeMaterial({ side });
   const tint = attribute('tint', 'vec4') as any, finish = attribute('finish', 'vec4') as any, glow = attribute('glow', 'vec3') as any;
-  const soot = hash(floor(positionGeometry.x.mul(0.35)).add(floor(positionGeometry.z.mul(0.5)).mul(31))).mul(tint.w);
-  m.colorNode = tint.xyz.mul(float(1).sub(soot));
-  m.roughnessNode = finish.x;
+  const g = grime();
+  m.colorNode = tint.xyz.mul(float(1).sub(g.patch.mul(tint.w.mul(2.2)))).mul(g.patch.mul(-0.1).add(g.fine.mul(0.06)).add(1.02)).mul(mix(vec3(1), vec3(0.8, 0.75, 0.68), g.run.mul(0.28)));
+  m.roughnessNode = clamp(finish.x.add(g.patch.sub(0.5).mul(0.16)), 0.05, 1);
   m.metalnessNode = finish.y;
   m.emissiveNode = glow.mul(shipLights).mul(finish.z.add(darkness.mul(finish.w)));
   return m;
@@ -140,12 +152,14 @@ export function makeShipMaterials() {
   const white = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
   {
     const m = windowMask();
-    // Slight dirt/streak variation down the walls so large white areas don't look flat.
-    const streak = hash(floor(positionGeometry.x.mul(1.3)).add(floor(positionGeometry.z.mul(1.3)).mul(17))).mul(0.04);
-    const g = glassMix(color(0xeeebe2).mul(float(0.97).add(streak)), m);
+    // Dirt washed down the walls, seams between the plates (seen close), paint of uneven gloss.
+    const w = grime(), p = positionGeometry, along = select(abs(normalLocal.x).greaterThan(0.5), p.z, p.x), aa = fwidth(along).add(1e-4);
+    const seam = smoothstep(float(0.018).add(aa), 0, abs(fract(along.div(5.5)).sub(0.5)).mul(5.5)).mul(clamp(float(1).sub(aa.mul(14)), 0, 1));
+    const paint = color(0xeeebe2).mul(w.patch.mul(0.05).add(0.95)).mul(mix(vec3(1), vec3(0.78, 0.72, 0.63), w.run.mul(0.3))).mul(seam.mul(-0.22).add(1));
+    const g = glassMix(paint, m);
     white.colorNode = g.colorNode;
     white.emissiveNode = g.emissiveNode;
-    white.roughnessNode = mix(float(0.55), float(0.04), m);
+    white.roughnessNode = mix(w.patch.mul(0.22).add(0.42), float(0.04), m);
     white.metalnessNode = m.mul(0.0);
   }
 
@@ -174,10 +188,12 @@ export function makeShipMaterials() {
     const fade = clamp(float(1).sub(aaz.mul(3)), 0, 1);
     // Holystoned yellow pine: warm tan, plank to plank variation, black pitch in the seams.
     const tone = hash(plank.add(floor(xq).mul(131))).mul(0.22).add(0.86);
-    const grain = hash(floor(positionGeometry.x.mul(9)).add(plank.mul(7))).mul(0.06).add(0.97);
-    const wood = color(0xa1805a).mul(tone).mul(grain);
+    // Grain along each plank (its own piece of the pattern), and the wear and damp of a whole deck.
+    const fibre = texture(noiseMap(), vec2(positionGeometry.x.div(2.6).add(hash(plank).mul(7)), positionGeometry.z.div(0.31))), worn = texture(noiseMap(), positionGeometry.xz.div(21)).toVar();
+    const grain = fibre.r.mul(0.16).add(0.92).mul(worn.r.mul(0.2).add(0.88));
+    const wood = mix(color(0xa1805a), color(0x8f8674), worn.g.mul(0.55)).mul(tone).mul(grain);
     deck.colorNode = mix(wood, color(0x2a2119), max(seamZ, seamX).mul(fade).mul(0.85));
-    deck.roughnessNode = float(0.8).add(hash(plank).mul(0.1));
+    deck.roughnessNode = float(0.6).add(hash(plank).mul(0.1)).add(worn.r.mul(0.25));
   }
 
   // Railings: one alpha-tested quad per run, the stanchions and rails drawn by the shader.

@@ -2,7 +2,7 @@
 
 **[▶ Play it in your browser](https://hullfall.netlify.app/)** (desktop Chrome or Edge, nothing to install)
 
-![Titanic at sunset, her lights reflected in a flat calm sea](docs/images/sunset.webp)
+![Titanic at full speed against the setting sun, smoke streaming from her funnels](docs/images/sunset.webp)
 
 A physics-driven sandbox in the browser where you sail, wreck and sink RMS Titanic at 1:1 scale. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
 
@@ -10,12 +10,17 @@ You can replay the 1912 night, or take her apart: slice her into pieces, blow th
 
 | | |
 |---|---|
-| ![Titanic from the bow in daylight, mirrored in still water](docs/images/bow.webp) | ![The ship broken in two at dusk, steam pouring from her](docs/images/breaking.webp) |
+| ![Titanic seen from close under her bow, in daylight](docs/images/bow.webp) | ![Going down by the bow on a moonlit night, lights still burning, her hull breaking](docs/images/breaking.webp) |
 | **1:1 scale**, built in code from published plans | **She breaks under her own weight**, and each piece floats or sinks by itself |
 | ![The bow folded up like an accordion behind a steel ball](docs/images/crumpled-bow.webp) | ![A funnel folded over after being struck](docs/images/funnel.webp) |
 | **The hull crumples**: a 5,000-tonne ball, head-on | **Funnels buckle** and fold over where they are hit |
 
-![The hull seen from below the surface, with waves overhead](docs/images/underwater.webp)
+| | |
+|---|---|
+| ![The ship on a moonlit sea](docs/images/moon.webp) | ![The ship in a storm, whitecaps all round her](docs/images/storm.webp) |
+| **Moonlight**, with the moon's real phases | **Weather** from glassy calm to hurricane |
+
+![Under water, with shafts of light coming down past the hull](docs/images/underwater.webp)
 
 *Dive under her: the sky and the ship above show through the waves, bent by the water. Every picture here is straight from the game.*
 
@@ -60,12 +65,13 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
   - **Fatigue:** working the hull up and down past yield fatigues the steel until it cracks through.
 - **Breaks anywhere, into any number of pieces** (up to 24, at least 6 m each). Every piece floats, floods, sinks and can be cut again, and the water comes in the moment she parts.
 - **Funnels and masts** come down when she lists, breaks or goes under, or when you knock them off. They pivot, snap their guy wires, hit the decks, go over the side and sink.
-- **Seabed** from 40 m to the real 3,800 m. Pieces strike it and are damaged.
+- **The wreck:** spaces still full of air are crushed by the pressure as she goes down. Her halves topple, strike the bottom and each other, crumple, and come to rest. The seabed lies anywhere from 40 m to the real 3,800 m.
+- **Lifeboats float off** when the sea reaches them, and loose woodwork drifts away with the wind.
 - **Icebergs** are solid, above the water and below it, with ledges that reach out under the surface.
   - **A glancing blow** opens seams along her side, like the real one.
   - **Head-on at full speed** her bow folds up by some 20 m, the first three to five compartments flood, and the ice is gouged and breaks. Small bergs she smashes.
 - **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
-- **The 1912 scenario:** the iceberg damage floods the bow, she breaks near the after expansion joint at about 02:09, and founders at 02:11 (historically 02:20).
+- **The 1912 scenario:** the iceberg damage floods the bow, she breaks near the after expansion joint, and founders at about 02:13 (historically 02:20).
 
 ### Destruction tools
 | Tool | What it does |
@@ -86,15 +92,16 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
 - **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.
 - **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.
+- **Main menu** over the living scene: play, the night of 1912, or pick the graphics preset. All shaders are compiled behind the loading screen, so play doesn't stutter later.
 - **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it. On a moonless night the water is black, and her lights and the stars show through the surface.
-- **Sky and weather:** sun from date, time and latitude; clouds, fog, rain and stars. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
-- **Post-processing:** bloom, sun shafts and lens glare. Dynamic resolution holds the frame rate.
+- **Sky and weather:** sun and moon from date, time and latitude, both casting shadows; the moon's phases; clouds lit by either; fog, rain and stars. *Brighten night* makes a moonless night easier to watch. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
+- **Graphics presets:** Low, Medium, High and Ultra, with one suggested for your machine. Bloom, sun shafts, glare and contact shadows on the higher ones; dynamic resolution holds the frame rate.
 - **Cameras:** orbit, chase, bridge and free. The free camera dives underwater, flies fast at depth, and can auto-follow the piece still afloat.
-- **Sound:** synthesised engines, screws, flooding, impacts, ice scraping, the whistle and telegraph gongs, all driven by the physics.
+- **Sound:** synthesised engines, screws, flooding, impacts, ice scraping, the horn and telegraph gongs, all driven by the physics.
 
 ## Controls
 
-Click once in the page (or press a key) to start the sound; browsers need a gesture first.
+Press **Play**. (Browsers start sound only after a click or a key.)
 
 | Key | Action |
 |---|---|
@@ -102,7 +109,7 @@ Click once in the page (or press a key) to start the sound; browsers need a gest
 | R / F, T / G | Port, starboard telegraph ahead / astern |
 | A / D (hold) | Turn the wheel: bow to port / starboard |
 | C | Wheel to midships |
-| B (hold) | Whistle |
+| B (hold) | Horn |
 | V | Camera: orbit → chase → bridge → free (switches glide, never jump) |
 | Arrow keys, PageUp / PageDown | Move the camera: fly where you look in free mode; orbit/zoom/tilt in orbit; swing in chase; look in bridge. Shift + arrows = faster |
 | Shift + W / A / S / D, Shift + Q / E | Same as the arrows and PageDown / PageUp (WASD alone stays on the telegraphs and wheel) |
@@ -112,30 +119,27 @@ Click once in the page (or press a key) to start the sound; browsers need a gest
 | 0–9 | Tools: camera (no tool), hammer, slicer, explosion, ice, flood, drain, pull, throw, place |
 | K | Fold / unfold the key guide |
 | Space | Pause |
-| Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. |
+| Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. "Main menu" is at the bottom. |
 
 - **Mouse:** drag to orbit, right-drag to pan, scroll to zoom. With a tool active the left button uses the tool; right-drag orbits and middle-drag pans. With explosion, flood, drain and throw a click uses the tool and a left drag still orbits.
 - **Bridge controls** (bottom): click an order on a telegraph or scroll over it; drag the wheel, and double-click it for midships.
 - **Compartment strip** (top): water in every compartment. A red outline marks a holed compartment; a red line means water is spilling over the bulkhead.
-- **Sandbox panel** (right):
-  - Environment presets and sliders.
-  - Hull strength readout, and a "Show bending ×" slider to exaggerate the bend.
-  - Wreck & seabed depth, flooding and damage, the 1912 scenario.
-  - Time scale, reset, and "Start under way".
+- **Sandbox panel** (right): pause, the speed of time, a new ship and full ahead at once on top, then four pages:
+  - **Damage:** the 1912 damage, repair, doors, cutaway, flooding one compartment, hull strength, weights.
+  - **Sky & sea:** weather presets, time of day, moon, wind and waves.
+  - **World:** seabed, land, icebergs and mines.
+  - **More:** camera and performance.
 
 ## Performance
 
-The target is 60 fps on a mid-range GPU. On the development machine she runs at about 133 fps whole and about 63 fps in five pieces, with the worst frame at a break around 47 ms. One full physics step takes about 2.4 ms in the worker. Measurements are logged in [PLAN.md](PLAN.md) §9.
+The target is 60 fps on a mid-range GPU. On the development machine a frame on High takes about 12 ms at 1840 × 1120, with the ship whole or in pieces; Low takes a fraction of the graphics work, for older laptops. One full physics step takes 1 to 2 ms in the worker. If it is slow, pick a lower preset under **Graphics** in the main menu. Measurements are logged in [PLAN.md](PLAN.md) §9.
 
 ## What's next
 
 From the roadmap in [PLAN.md](PLAN.md):
+- **Fluid water** for the higher settings: a bow wave and wake she really pushes up, waves that crash on her, cavitating screws, and floodwater that runs where gravity takes it. Planned in detail in PLAN.md, "Fluid water".
 - Pieces that bend and break again on their own under the sea's loads.
-- Cheaper drawing of many pieces.
-- Visible crumpling around blasts and tears.
-- Lifeboats, deckhouses and other parts that come off.
-- Water that reacts to the ship: cavitation at the screws, sloshing in flooded compartments, and a GPU wave grid so the hull and falling pieces push water aside.
-- Further out: a higher-detail model, replay and save, passengers and lifeboats, and a walkable interior.
+- Further out: a higher-detail model, replay and save, passengers, and a walkable interior.
 
 ## Layout
 
@@ -175,17 +179,24 @@ src/
   render/TerrainView.ts     seabed and land, drawn in tiles as you go
   render/ObstacleView.ts    icebergs and mines
   render/PostFX.ts          bloom, sun shafts, glare, anti-aliasing
+  render/ContactShade.ts    soft shadows where things meet (High, Ultra)
+  render/WaterShafts.ts     light shafts under water
+  render/Textures.ts        plating, rust, planks: made in code
+  render/MenuCamera.ts      the shots behind the main menu
   render/AdaptiveResolution.ts  dynamic resolution
   render/CameraRig.ts       orbit / chase / bridge / free cameras
   world/Waves.ts            wave spectrum (one source of truth for visuals and physics)
   world/Ocean.ts            camera-centred ocean, foam, refraction, hull mask
   world/Terrain.ts          seabed and land: one endless function of place, and the grid the hull touches
   world/WorldObjects.ts     placing icebergs and mines, and remembering them
-  world/Environment.ts      sun position, sky, clouds, fog, lighting
+  world/Environment.ts      sun and moon, fog, lighting
+  world/Sky.ts              sky and clouds
+  world/WaterLight.ts       light in and under the water
+  world/WaterSim.ts         where a fluid simulation of the water will plug in
   world/EnvPresets.ts       weather presets + persistence
   world/Weather.ts          stars, rain
   audio/                    Web Audio engine, ship sounds, world sounds
-  ui/                       bridge, HUD, compartment strip, damage tools, sandbox panel, settings
+  ui/                       loading screen, main menu, bridge, HUD, compartment strip, damage tools, sandbox panel, settings, theme
 ```
 
 ## License

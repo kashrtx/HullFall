@@ -55,7 +55,11 @@ export interface SettingsData {
     master: number; engines: number; water: number; collisions: number; horns: number;
     ambience: number; people: number; ui: number; muteWhenHidden: boolean;
   };
-  graphics: { preset: GraphicsPreset; pixelRatio: number; shadows: boolean; particles: number; stars: boolean; shadowRes: number; oceanDetail: number; reflections: number; postFx: 'off' | 'fast' | 'full'; adaptiveRes: boolean; targetFps: number; underwaterView: 'clear' | 'realistic' };
+  graphics: { preset: GraphicsPreset; pixelRatio: number; shadows: boolean; particles: number; stars: boolean; shadowRes: number; oceanDetail: number; reflections: number; postFx: 'off' | 'fast' | 'full'; adaptiveRes: boolean; targetFps: number; underwaterView: 'clear' | 'realistic';
+    /** Ambient occlusion: soft shade where surfaces meet (under boats, in corners, at the waterline). */
+    ao: boolean;
+    /** How much lighter than true the night is shown, 0…1. */
+    nightBrightness: number };
   physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
   /** The sea floor and the land. `keepMap`: the same place every visit; off: a new one each time. */
   world: TerrainSettings & { keepMap: boolean };
@@ -67,7 +71,7 @@ export interface SettingsData {
 
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear' },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear', ao: true, nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
@@ -83,12 +87,17 @@ export const DEFAULT_SETTINGS: SettingsData = {
 };
 
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, Partial<SettingsData['graphics']>> = {
-  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off' },
-  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast' },
-  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full' },
+  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off', ao: false },
+  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast', ao: false },
+  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', ao: true },
   // Dedicated GPUs (e.g. RTX 3060): full-resolution rendering, 8k shadows, densest ocean mesh.
-  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full' },
+  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full', ao: true },
 };
+
+/** Set everything a preset decides (commit() afterwards). */
+export function applyPreset(p: GraphicsPreset): void {
+  Object.assign(settings.data.graphics, GRAPHICS_PRESETS[p], { preset: p });
+}
 
 const KEY = 'sinking-ship-sandbox.settings.v1';
 
@@ -110,7 +119,7 @@ const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G],
 };
 const RANGES: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], [number, number]>> } = {
   audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5] },
-  graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5] },
+  graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5], nightBrightness: [0, 1] },
   physics: { maxTimeScale: [1, 60] },
   world: { relief: [0, 1], roughness: [0, 1], detail: [0, 1], scale: [250, 3000], landBearing: [0, 359], landDistance: [700, 8000], landHeight: [15, 600], seed: [1, 999999] },
   accessibility: { uiScale: [0.7, 1.5] },
@@ -149,6 +158,15 @@ function validate(d: SettingsData): SettingsData {
   return d;
 }
 
+/** The preset for a first visit: what a machine like this can be expected to run smoothly. Changed in Settings, or by hand. */
+export function firstPreset(): GraphicsPreset {
+  if (typeof navigator === 'undefined' || typeof matchMedia === 'undefined') return DEFAULT_SETTINGS.graphics.preset;
+  const n = navigator as Navigator & { deviceMemory?: number; gpu?: unknown };
+  if (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820) return 'low';
+  if (!n.gpu || (n.hardwareConcurrency ?? 8) <= 4 || (n.deviceMemory ?? 8) <= 4) return 'medium';
+  return 'high';
+}
+
 class SettingsStore {
   data: SettingsData;
   private listeners: ((d: SettingsData) => void)[] = [];
@@ -157,10 +175,12 @@ class SettingsStore {
     let stored: unknown;
     try { stored = JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { stored = null; }
     this.data = validate(merge(structuredClone(DEFAULT_SETTINGS), stored));
+    if (!stored) Object.assign(this.data.graphics, { preset: firstPreset() }, GRAPHICS_PRESETS[firstPreset()]);
     // Settings saved before post-processing existed: take it from the saved preset.
     const g = (stored as { graphics?: Record<string, unknown> } | null)?.graphics;
     if (!this.data.world.keepMap) this.data.world.seed = 1 + Math.floor(Math.random() * 99998);
     if (g && g.postFx === undefined) this.data.graphics.postFx = GRAPHICS_PRESETS[this.data.graphics.preset].postFx ?? 'full';
+    if (g && g.ao === undefined) this.data.graphics.ao = GRAPHICS_PRESETS[this.data.graphics.preset].ao ?? false;
   }
 
   onChange(fn: (d: SettingsData) => void, fireNow = true) {

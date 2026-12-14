@@ -3,22 +3,34 @@ import * as TSL from 'three/tsl';
 import { G, rng, type Vec3 } from '../core/math';
 import { WaveField } from './Waves';
 import { staticWater } from './ShipWater';
+import type { WaterSim } from './WaterSim';
+import { foamMap, noiseMap, rippleNormalMap } from '../render/Textures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
 const {
-  Fn, Loop, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, frontFacing, int, length, max, min, mix,
+  Fn, If, Loop, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, frontFacing, int, length, max, min, mix,
   normalize, positionGeometry, positionWorld, pow, reflector, select, sin, sqrt, smoothstep, step, texture,
   transformNormalToView, uniform, uniformArray, varying, vec2, vec3, vec4,
   viewportSharedTexture, viewportDepthTexture, logarithmicDepthToViewZ, screenUV, positionView, cameraNear, cameraFar,
-  cameraViewMatrix, cameraProjectionMatrix, floor, fract,
+  cameraViewMatrix, cameraProjectionMatrix, floor, fract, fwidth, reflect,
 } = TSL as any;
 
 const MAX_COMPONENTS = 64;
 /** Wind-sea components added for the eye only (λ ≈ 3–48 m): too short to move a 269 m hull. */
 const DETAIL_COMPONENTS = 22;
-const RIPPLE_TILE_M = 24;
 const FOAM_TILE_M = 41;
+/**
+ * Layers of short waves laid over the mesh: tile (m), angle off the wind, weight, and how far off it still shows.
+ * Each runs at the speed waves of its own size have, so they pass through one another and the surface keeps changing,
+ * where one sliding pattern looks like a moving carpet.
+ */
+const RIPPLES: { tile: number; ang: number; w: number; range?: number }[] = [
+  { tile: 67, ang: 0.16, w: 0.85 },
+  { tile: 29, ang: -0.33, w: 0.75 },
+  { tile: 11.3, ang: 0.47, w: 0.6, range: 1400 },
+  { tile: 3.7, ang: -0.21, w: 0.5, range: 260 },
+];
 
 /**
  * Camera-centred ocean surface, displaced and shaded on the GPU.
@@ -37,7 +49,9 @@ const FOAM_TILE_M = 41;
  *  - sun light through thin wave crests (subsurface scattering, the green-blue glow of a backlit crest);
  *  - whitecaps by wind speed (Monahan's coverage law), foam where the sea meets the hull (stronger with
  *    speed and sea state) and the propellers' wake astern;
- *  - three ripple normal maps at unrelated scales and angles, so no tile repeat shows.
+ *  - layers of ripples (RIPPLES), stronger and weaker in patches as gusts touch the water;
+ *  - waves too small or too far off to see one by one still roughen the sea (Cox & Munk's slopes for the wind): they
+ *    stretch the sun's or moon's glitter into a path and keep the far sea darker than the sky over it.
  * The physically based sun glint and shadows still come from the lit material.
  */
 /** Hull pieces the sea surface is kept out of (the longest ones once she is in many pieces). */
@@ -50,7 +64,12 @@ export class Ocean {
   private readonly compP: THREE.Vector4[] = [];  // reduced phase
   private readonly uCount = uniform(0, 'int');
   private readonly uCentre = uniform(new THREE.Vector2());
-  private readonly uRipple = uniform(new THREE.Vector3()); // uv offset x, z, normal strength
+  private readonly uRipple = uniform(0);                      // ripple steepness
+  /** Map position of the world's origin for the ripples, and their drift: offsets (m) of each layer, in its own frame. */
+  private readonly ripOff = RIPPLES.map(() => uniform(new THREE.Vector2()));
+  private readonly uWindDir = uniform(new THREE.Vector2(1, 0));
+  private readonly uGust = uniform(new THREE.Vector3());      // offset x, z (m), how uneven the wind is 0…1
+  private readonly uRough = uniform(0.02);                    // mean square slope of the waves not drawn one by one
   private readonly uFoamOff = uniform(new THREE.Vector2());
   /**
    * Hull mask: the sea surface is not drawn inside the hull (it would show through the open decks,
@@ -83,7 +102,6 @@ export class Ocean {
   /** Broken water along a shore and round icebergs (0: none about). */
   readonly surf = uniform(0);
   private readonly uPlanar = uniform(1);
-  private readonly uDistort = uniform(0.04);
   /** Water clarity: the distance (m) at which a dark object under water fades into the blue (Secchi depth). */
   readonly clarity = uniform(22);
 
@@ -92,6 +110,10 @@ export class Ocean {
   /** Planar reflection (rendered once per frame at reduced resolution; see setReflections). */
   readonly reflection: any;
   private reflScale = 0.5;
+  private sim: WaterSim | null = null;
+  private readonly noSim = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  private readonly simTex: any = texture(this.noSim);
+  private readonly uSim: any = uniform(new THREE.Vector3(0, 0, 0));   // middle x, z, side (0: none)
   private windSpeed = -1;
   private windToDeg = 0;
   private detail: { amp: number; k: number; omega: number; dx: number; dz: number; phase: number }[] = [];
@@ -158,9 +180,13 @@ export class Ocean {
     for (let i = 0; i < MAX_COMPONENTS; i++) { this.compA.push(new THREE.Vector4()); this.compP.push(new THREE.Vector4()); }
     const A: any = uniformArray(this.compA, 'vec4');
     const P: any = uniformArray(this.compP, 'vec4');
-    const count_ = this.uCount, centre = this.uCentre, ripple = this.uRipple;
+    const count_ = this.uCount, centre = this.uCentre;
     const rng_ = this.hullRange;
     const hullTex: any = texture(this.hullTex);
+
+    // What has been drawn before the sea: one copy of it, however often it is looked at (`viewportDepthTexture(uv)`
+    // each time would copy the whole image again for every use, and runs into the limit of 16 textures).
+    const depthBuf = viewportDepthTexture(), colourBuf = viewportSharedTexture();
 
     // ---------- Vertex stage ----------
     // Wave sum: height and slopes (h, ∂h/∂x, ∂h/∂z) at this vertex.
@@ -199,17 +225,23 @@ export class Ocean {
       const stern = exp(d.negate().div(7)).mul(exp(xa.add(7).div(10).pow(2).negate())).mul(0.3);
       return crest.add(trough).add(arm).add(stern).mul(this.uShipH);
     };
+    // What a water simulation adds (see WaterSim), over the square it covers. Not looked at while there is none.
+    const simUV = (x: any, z: any) => vec2(x.sub(this.uSim.x), z.sub(this.uSim.y)).div(this.uSim.z).add(0.5);
     const shipW: any = Fn(() => {
       const wx = positionGeometry.x.add(centre.x), wz = positionGeometry.z.add(centre.y);
       const e = 0.8;
       const h0 = shipWave(wx, wz);
       const hx = shipWave(wx.add(e), wz);
       const hz = shipWave(wx, wz.add(e));
-      return vec3(h0, hx.sub(h0).div(e), hz.sub(h0).div(e));
+      const w: any = vec3(h0, hx.sub(h0).div(e), hz.sub(h0).div(e)).toVar();
+      If(this.uSim.z.greaterThan(1), () => {
+        const tap = (x: any, z: any) => this.simTex.sample(simUV(x, z)).level(0).r, g = 1.2, s0 = tap(wx, wz);
+        w.addAssign(vec3(s0, tap(wx.add(g), wz).sub(s0).div(g), tap(wx, wz.add(g)).sub(s0).div(g)));
+      });
+      return w;
     })();
     const vWave: any = varying(wave, 'vWave');
     const vShip: any = varying(shipW, 'vShip');
-    const vUV = varying(vec2(positionGeometry.x.add(centre.x).add(ripple.x), positionGeometry.z.add(centre.y).add(ripple.y)), 'vRippleXZ');
 
     const mat = new THREE.MeshPhysicalNodeMaterial({
       color: 0x000000,
@@ -224,20 +256,19 @@ export class Ocean {
     // ---------- Fragment stage ----------
     const dist = length(cameraPosition.sub(positionWorld));
     const near = clamp(float(1).sub(dist.div(900)), 0, 1);
-    // Three ripple layers at unrelated scales and angles: no visible tile.
-    const ripTex = rippleNormalMap();
-    const rip = (scale: number, ang: number, w: any) => {
-      const c = Math.cos(ang), s = Math.sin(ang);
-      const uv = vec2(vUV.x.mul(c).sub(vUV.y.mul(s)), vUV.x.mul(s).add(vUV.y.mul(c))).div(scale);
-      const n = texture(ripTex, uv).xyz.mul(2).sub(1);
-      // Rotate the slope back into world axes.
-      const gx = n.x.div(n.z), gz = n.y.div(n.z);
-      return vec2(gx.mul(c).add(gz.mul(s)), gz.mul(c).sub(gx.mul(s))).mul(w);
+    const ripTex = rippleNormalMap(), wd = this.uWindDir;
+    const rip = ({ tile, ang, w, range }: (typeof RIPPLES)[number], i: number) => {
+      // Down the wind and across it, turned a little per layer.
+      const c = Math.cos(ang), s = Math.sin(ang), ax = wd.x.mul(c).sub(wd.y.mul(s)), az = wd.y.mul(c).add(wd.x.mul(s));
+      const p = positionWorld.xz, uv = vec2(p.x.mul(ax).add(p.y.mul(az)), p.y.mul(ax).sub(p.x.mul(az))).add(this.ripOff[i]).div(tile);
+      const n = texture(ripTex, uv).xyz.mul(2).sub(1), gx = n.x.div(n.z), gz = n.y.div(n.z);
+      const on = range ? smoothstep(range, range * 0.3, dist).mul(w) : float(w);
+      return vec2(gx.mul(ax).sub(gz.mul(az)), gx.mul(az).add(gz.mul(ax))).mul(on);
     };
-    const slope = rip(RIPPLE_TILE_M * 2.5, 0.7, float(0.8))
-      .add(rip(RIPPLE_TILE_M, 0, float(0.7)))
-      .add(rip(RIPPLE_TILE_M * 0.3125, 2.1, near.mul(0.6)))
-      .mul(ripple.z);
+    // Gusts: patches of ruffled and of smoother water, wandering down the wind.
+    const gp = positionWorld.xz.add(this.uGust.xy), g1 = texture(noiseMap(), gp.div(2900)).r, g2 = texture(noiseMap(), gp.yx.div(710)).g;
+    const gust = mix(float(1), g1.mul(0.65).add(g2.mul(0.35)).mul(1.5).add(0.22), this.uGust.z).toVar();
+    const slope = RIPPLES.map(rip).reduce((a, b) => a.add(b)).mul(this.uRipple).mul(gust);
     const sx = vWave.y.add(vShip.y).add(slope.x);
     const sz = vWave.z.add(vShip.z).add(slope.y);
     const N = normalize(vec3(sx.negate(), 1, sz.negate()));
@@ -245,12 +276,27 @@ export class Ocean {
 
     const V = normalize(cameraPosition.sub(positionWorld));
     const NdV = clamp(dot(N, V), 0, 1);
-    const F = float(0.02).add(float(0.98).mul(pow(float(1).sub(NdV), 5)));
+    // What the waves too far off to make out do: the steeper they are, the less the sea mirrors at a low angle (one sees
+    // mostly the sides turned this way). Mean Fresnel reflectance of a rough sea after Bruneton, Neyret & Holzschuch 2010.
+    const far01 = float(1).sub(exp(dist.div(-420))).toVar();
+    const rough = this.uRough.mul(gust).mul(far01).toVar(), sig = sqrt(rough).toVar();
+    const F = float(0.02).add(float(0.98).mul(pow(float(1).sub(NdV), exp(sig.mul(-2.69)).mul(5)).div(float(1).add(pow(sig, 1.5).mul(22.7)))));
 
-    // Reflection: a mirror of the scene about the mean surface, bent by the wave slopes.
-    const refl: any = reflector({ resolutionScale: this.reflScale, bounces: false });
+    // Reflection: a mirror of the scene about the mean surface. Where the surface leans, the mirror is read where the ray it
+    // really throws back would be seen (and, far off, higher up the sky: the sides seen are those leaning this way).
+    const refl: any = reflector({ resolutionScale: this.reflScale, bounces: false, depth: true });
     refl.target.rotateX(-Math.PI / 2);
-    refl.uvNode = refl.uvNode.add(vec2(N.x, N.z).mul(this.uDistort));
+    {
+      const Nr = normalize(N.add(vec3(V.x, 0, V.z).mul(sig.mul(0.45)))), R = reflect(V.negate(), Nr);
+      const v = cameraViewMatrix.mul(vec4(R.x, abs(R.y).negate(), R.z, 0)).xyz, c = cameraProjectionMatrix.mul(vec4(v.xy, min(v.z, -0.05), 1));
+      const at = vec2(c.x.div(c.w).mul(0.5).add(0.5), float(0.5).sub(c.y.div(c.w).mul(0.5))).sub(screenUV);
+      // That is right for the sky. What stands just beyond the water moves less; and what stands this side of it (the ship, as
+      // seen over her rail) is not mirrored here at all, however the wave leans: the mirror's own depth tells both.
+      const flat = refl.uvNode, depths = refl.getDepthNode(), zAt = (uv: any) => logarithmicDepthToViewZ(depths.sample(uv).r, cameraNear, cameraFar).negate();
+      const here = positionView.z.negate(), z0 = zAt(flat), k = clamp(z0.sub(here).div(max(z0, 1)), 0.03, 1);
+      const off = clamp(at.mul(k), -0.4, 0.4), uv = flat.add(vec2(off.x.negate(), off.y)).toVar();
+      refl.uvNode = select(zAt(uv).greaterThan(here.sub(1)), uv, flat);
+    }
     this.reflection = refl;
     const reflCol = refl.rgb.mul(this.uPlanar);
 
@@ -265,14 +311,18 @@ export class Ocean {
     const sss = scatter.mul(this.uSunCol).mul(back.mul(crest.mul(0.7).add(tilt.mul(3))).add(sunUp.mul(0.12)));
 
     // ---- Foam ----
-    const foamTex = foamNoiseMap();
+    const foamTex = foamMap();
     const fw = positionWorld.xz.add(this.uFoamOff);
     const fn1 = texture(foamTex, fw.div(FOAM_TILE_M)).r;
-    const fn2 = texture(foamTex, vec2(fw.y, fw.x.negate()).div(FOAM_TILE_M * 0.27)).r;
+    const fb = texture(foamTex, vec2(fw.y, fw.x.negate()).div(FOAM_TILE_M * 0.27)), fn2 = fb.r;
     const fnoise = fn1.mul(0.6).add(fn2.mul(0.4));
+    // Close to, foam is bubbles: holes open up in it as it thins.
+    const bubbles = mix(float(0.75), texture(foamTex, fw.div(5.3)).g.mul(0.6).add(fb.g.mul(0.4)), smoothstep(160, 25, dist)).toVar();
     // Whitecaps on the steepest, highest crests; coverage by wind (none below ≈ 3 m/s).
     const wcCrest = clamp(vWave.x.div(max(this.uHs.mul(0.6), 0.08)), 0, 1.4).mul(0.55).add(tilt.mul(2.5));
-    let foam: any = smoothstep(0.62, 0.9, wcCrest.add(fnoise.mul(0.55)).sub(0.25)).mul(this.uWhitecap);
+    // Full only at the very top: down the wave's back it is torn to lace, with the dark water showing between.
+    const cap = smoothstep(0.6, 1.25, wcCrest.add(fnoise.mul(0.55)).sub(0.25)).toVar();
+    let foam: any = cap.mul(smoothstep(float(0.72).sub(cap.mul(0.6)), float(1.02).sub(cap.mul(0.45)), fn1.mul(0.45).add(fn2.mul(0.55)))).mul(this.uWhitecap);
     // This pixel in each hull piece's frame, and the hull's half-breadth there. Computed once per pixel
     // and shared by the hull foam and the hull mask below (each used to do its own transform + lookup).
     const hullFrame = (inv: any) => {
@@ -311,7 +361,11 @@ export class Ocean {
     // The bow wave breaks white along its crest.
     foam = max(foam, smoothstep(0.45, 0.8, vShip.x.div(max(this.uShipH, 0.05)).add(fnoise.mul(0.35)).sub(0.1))
       .mul(smoothstep(0.15, 0.6, this.uShipH)));
-    foam = clamp(foam, 0, 1);
+    foam = max(foam, this.simTex.sample(simUV(positionWorld.x, positionWorld.z)).g.mul(step(1, this.uSim.z)).mul(smoothstep(0.1, 0.7, fnoise.add(0.25))));
+    foam = clamp(foam, 0, 1).toVar();
+    // Air beaten into the water whitens it from within, wider and longer than the foam lies on it.
+    const aerated = foam;
+    foam = smoothstep(0.02, 1, foam.mul(bubbles.mul(0.9).add(0.35))).toVar();
 
     // Looking into the water: what lies under the surface (the hull below the waterline, sinking
     // wreckage) shows through, bent by the waves and fading with the path length through the water.
@@ -319,15 +373,16 @@ export class Ocean {
     // milky in-scattering of a clear ocean hides everything by about the Secchi depth.
     const viewZ = positionView.z;                       // negative, metres
     const uvR = screenUV.add(vec2(N.x, N.z).mul(0.035).mul(near));
-    const zR = logarithmicDepthToViewZ(viewportDepthTexture(uvR).x, cameraNear, cameraFar);
+    const zR = logarithmicDepthToViewZ(depthBuf.sample(uvR).x, cameraNear, cameraFar);
     // Never refract in something that sits in front of the water (it would smear above the surface).
     const uvT = select(zR.lessThan(viewZ), uvR, screenUV);
-    const zT = logarithmicDepthToViewZ(viewportDepthTexture(uvT).x, cameraNear, cameraFar);
+    const zT = logarithmicDepthToViewZ(depthBuf.sample(uvT).x, cameraNear, cameraFar);
     const path = max(viewZ.sub(zT), 0).div(max(NdV, 0.25));
     const k = float(1.7).div(max(this.clarity, 1));    // ≈ fully faded (e^-1.7) at the Secchi depth
     const absorb = exp(path.negate().mul(vec3(0.26, 0.06, 0.03).add(k)));
-    const seen = viewportSharedTexture(uvT).rgb.mul(absorb);
-    const body = seen.add(upwell.mul(float(1).sub(exp(path.negate().mul(k))))).add(sss);
+    const seen = colourBuf.sample(uvT).rgb.mul(absorb);
+    const milk = vec3(0.10, 0.24, 0.25).mul(this.uSkyCol.mul(0.5).add(this.uSunCol.mul(sunUp.mul(0.2)))).mul(smoothstep(0.0, 0.7, aerated)).mul(0.75);
+    const body = seen.add(upwell.mul(float(1).sub(exp(path.negate().mul(k))))).add(sss).add(milk);
     // Where what stands in the water comes up through it, the sea breaks white.
     const shoal = path.mul(NdV).mul(NdV).div(this.uHs.mul(0.45).add(0.35)), breaks = exp(shoal.negate()).mul(step(dist, 5000));
     const surf = smoothstep(0.35, 0.8, fnoise.mul(0.75).add(breaks.mul(0.55)).sub(0.1)).mul(smoothstep(0.02, 0.5, breaks)).mul(this.surf);
@@ -339,7 +394,8 @@ export class Ocean {
     const tan = I.sub(N.mul(along)).mul(1.333), sin2 = dot(tan, tan);
     const cosT = sqrt(max(float(1).sub(sin2), 0));
     const air = tan.add(N.mul(cosT));
-    const through = step(sin2, 1).mul(float(1).sub(pow(float(1).sub(cosT), 5)));
+    // (Its edge is as soft as the waves in one pixel are many.)
+    const rim = max(fwidth(sin2), far01.mul(0.35)).add(0.015), through = smoothstep(float(1).add(rim), float(1).sub(rim), sin2).mul(float(1).sub(pow(float(1).sub(cosT), 5)));
     const toSun = max(dot(air, L), 0);
     const skyAbove = this.uSkyCol.mul(mix(vec3(0.85, 1.2, 1.3), vec3(0.3, 0.72, 1.0), sqrt(clamp(air.y, 0, 1))))
       .add(this.uSunCol.mul(pow(toSun, 900).mul(6).add(pow(toSun, 30).mul(0.25))));
@@ -349,14 +405,14 @@ export class Ocean {
     const seenAt = (s: any) => { const c = cameraProjectionMatrix.mul(vec4(positionView.add(airV.mul(s)), 1)); return vec2(c.x.div(c.w).mul(0.5).add(0.5), float(0.5).sub(c.y.div(c.w).mul(0.5))); };
     const behind = (z: any) => select(z.greaterThan(-1500), clamp(viewZ.sub(z).div(fwd), 0.5, 400), float(60));
     let far: any = behind(zT).toVar();
-    for (let i = 0; i < 4; i++) far = mix(far, behind(logarithmicDepthToViewZ(viewportDepthTexture(seenAt(far)).x, cameraNear, cameraFar)), 0.55).toVar();
-    const uv2 = seenAt(far).toVar(), z2 = logarithmicDepthToViewZ(viewportDepthTexture(uv2).x, cameraNear, cameraFar).toVar();
+    for (let i = 0; i < 4; i++) far = mix(far, behind(logarithmicDepthToViewZ(depthBuf.sample(seenAt(far)).x, cameraNear, cameraFar)), 0.55).toVar();
+    const uv2 = seenAt(far).toVar(), z2 = logarithmicDepthToViewZ(depthBuf.sample(uv2).x, cameraNear, cameraFar).toVar();
     const inView = step(abs(uv2.x.sub(0.5)), 0.5).mul(step(abs(uv2.y.sub(0.5)), 0.5));
     const stands = step(-1500, z2).mul(step(z2, viewZ)).mul(inView);
     // Stars, on a clear night: the flat sea of 1912 had them all in its window.
     const cell = air.mul(95), id = floor(cell), h = fract(sin(dot(id, vec3(12.99, 78.23, 37.72))).mul(43758.5)), off = fract(cell).sub(0.5);
     const star = step(0.985, h).mul(smoothstep(0.22, 0.05, length(off))).mul(fract(h.mul(977)).mul(0.5).add(0.12)).mul(this.uStars);
-    const above = mix(skyAbove.add(star), viewportSharedTexture(uv2).rgb, stands);
+    const above = mix(skyAbove.add(star), colourBuf.sample(uv2).rgb, stands);
     // The mirror shows the water below: darker the steeper the look, so the ripples show in it.
     const mirror = this.uBelow.mul(mix(1, 0.4, smoothstep(0.02, 0.6, along)));
     const under = mix(mirror, above, through).mul(float(1).sub(foam.mul(0.45)));
@@ -365,7 +421,8 @@ export class Ocean {
     this.cutawayEmissive = select(frontFacing, upwell.add(sss).mul(float(1).sub(F)).add(this.uSkyCol.mul(F).mul(0.5)).mul(float(1).sub(foam)), under);
     // (Lit from above only: from below it is all in `under`.)
     mat.colorNode = select(frontFacing, vec3(0.85, 0.88, 0.9).mul(foam), vec3(0));
-    mat.roughnessNode = mix(float(0.05).add(float(1).sub(near).mul(0.08)), float(0.85), foam);
+    // (Beckmann's m² is twice the mean square slope; three.js takes the fourth root of it.)
+    mat.roughnessNode = mix(clamp(pow(rough.mul(2).add(0.00002), 0.25), 0.05, 0.6), float(0.85), foam);
     mat.specularIntensityNode = select(frontFacing, float(1).sub(foam), float(0));
     {
       const inside = (h: any, i: number) => {
@@ -456,6 +513,17 @@ export class Ocean {
     }
   }
 
+  /** Shader: 1 where the sea's surface (world x, z) is open to the sky, 0 where a hull lies in it. */
+  openSea(xz: any): any {
+    const r = this.hullRange, tex: any = texture(this.hullTex);
+    return this.hullInv.slice(0, 2).map((m, i) => {
+      const p = (m as any).mul(vec4(xz.x, 0, xz.y, 1)), u = p.x.sub((r as any).x).div((r as any).y.sub((r as any).x)), v = p.y.div((r as any).z);
+      const half = tex.sample(vec2(clamp(u, 0.0005, 0.9995), clamp(v, 0.01, 0.99))).level(0), hb = select(p.z.greaterThan(0), half.r, half.g).mul(16);
+      const here = step(0, u).mul(step(u, 1)).mul(step(0, v)).mul(step(v, 1)).mul(step((this.hullX[i] as any).x, p.x)).mul(step(p.x, (this.hullX[i] as any).y)).mul(step(0.05, hb));
+      return float(1).sub(smoothstep(hb.add(1.5), hb.sub(1), abs(p.z)).mul(here));
+    }).reduce((a, b) => min(a, b)).mul(this.hullOn).add(float(1).sub(this.hullOn));
+  }
+
   /** Hull half-breadth table (x × y) for the mask; halfBreadth in metres (< 16). */
   setHullMask(halfBreadth: (x: number, y: number) => number, xMin: number, xMax: number, yMax: number) {
     const W = 512, H = 64;
@@ -519,8 +587,26 @@ export class Ocean {
     this.hullTex.needsUpdate = true;
   }
 
+  /** Show a simulation of the water round the ship (null: back to the drawn-on bow wave and wake). */
+  attach(sim: WaterSim | null): void {
+    this.sim?.dispose();
+    this.sim = sim;
+    this.simTex.value = sim?.texture ?? this.noSim;
+    staticWater.on = !sim;
+    this.uSim.value.z = 0;
+  }
+  /** Once a frame, after setHullPose. */
+  stepSim(dt: number, t: number): void {
+    if (!this.sim) return;
+    this.sim.step(dt, t, this.pieces);
+    this.uSim.value.set(this.sim.centre.x, this.sim.centre.y, this.sim.size);
+  }
+  shiftOrigin(dx: number, dz: number): void { this.sim?.shiftOrigin(dx, dz); }
+  private pieces: readonly { m: THREE.Matrix4; xa: number; xb: number }[] = [];
+
   /** Each frame: world matrices of the (interpolated) hull pieces, and where they part. */
   setHullPose(pieces: { m: THREE.Matrix4; xa: number; xb: number }[]) {
+    this.pieces = pieces;
     // The bow-most piece (the whole ship before she breaks) always; then the longest of the rest.
     const rest = pieces.slice(1).sort((a, b) => (b.xb - b.xa) - (a.xb - a.xa));
     const shown = [pieces[0], ...rest].slice(0, OCEAN_PIECES);
@@ -563,18 +649,20 @@ export class Ocean {
     const hs = this.waves.state.significantHeight;
     this.uHs.value = hs;
     const dir = (this.waves.state.directionDeg * Math.PI) / 180;
-    const drift = t * 0.6;
-    const ox = Math.cos(dir) * drift, oz = Math.sin(dir) * drift;
-    // Keep the ripple and foam textures fixed to the map across floating-origin shifts (mod one tile).
-    const o = this.waves.origin;
-    const rox = o.x % (RIPPLE_TILE_M * 100), roz = o.z % (RIPPLE_TILE_M * 100);
-    const wind = Math.max(this.windSpeed, 0);
-    const ns = Math.min(0.9, 0.03 + wind * 0.05 + hs * 0.05);
-    this.uRipple.value.set(rox - ox, roz - oz, ns);
+    const wind = Math.max(this.windSpeed, 0), o = this.waves.origin;
+    // (The wind's own direction once there is one; on a calm sea that of the swell.)
+    const wa = wind > 0.3 ? (this.windToDeg * Math.PI) / 180 : dir, wx = Math.cos(wa), wz = Math.sin(wa);
+    this.uWindDir.value.set(wx, wz);
+    RIPPLES.forEach(({ tile, ang }, i) => {
+      // Fixed to the map across floating-origin shifts (mod one tile), and moving at the speed of its own waves (≈ a fifth of a tile long).
+      const c = Math.cos(ang), s = Math.sin(ang), ax = wx * c - wz * s, az = wz * c + wx * s, v = Math.sqrt((G * tile) / 5 / (2 * Math.PI));
+      this.ripOff[i].value.set((o.x * ax + o.z * az - v * t) % tile, (o.z * ax - o.x * az) % tile);
+    });
+    this.uGust.value.set((o.x - wx * t * (1 + wind * 0.4)) % (2900 * 710), (o.z - wz * t * (1 + wind * 0.4)) % (2900 * 710), 1 / (1 + wind * 0.045));
+    this.uRipple.value = Math.min(0.9, 0.03 + wind * 0.05 + hs * 0.05);
+    this.uRough.value = 0.0006 + 0.0032 * wind + 0.0015 * Math.min(hs, 4);
     this.uFoamOff.value.set(o.x % (FOAM_TILE_M * 100), o.z % (FOAM_TILE_M * 100));
     this.uHullFoam.value = !staticWater.on ? 0 : Math.min(1, 0.1 + Math.abs(this.shipSpeed) * 0.09 + hs * 0.1);
-    // Wave slopes bend the mirror image more when the sea is rough.
-    this.uDistort.value = 0.025 + Math.min(0.05, hs * 0.012 + wind * 0.002);
     const comps = this.waves.comps;
     const nc = Math.min(MAX_COMPONENTS, comps.length);
     const TWO_PI = Math.PI * 2;
@@ -594,85 +682,4 @@ export class Ocean {
     }
     this.uCount.value = m;
   }
-}
-
-/**
- * Seamlessly tiling normal map of short wind ripples (capillary/gravity waves under ~5 m),
- * the waves too short for the displaced grid. Built from integer wave vectors so it tiles exactly.
- */
-function rippleNormalMap(size = 256): THREE.DataTexture {
-  const data = new Uint8Array(size * size * 4);
-  const waves: { kx: number; kz: number; a: number; p: number }[] = [];
-  let seed = 7;
-  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 90; i++) {
-    const m = 1 + Math.floor(rand() * 22);
-    const ang = rand() * Math.PI * 2;
-    const kx = Math.round(Math.cos(ang) * m), kz = Math.round(Math.sin(ang) * m);
-    if (kx === 0 && kz === 0) continue;
-    const kmag = Math.hypot(kx, kz);
-    waves.push({ kx, kz, a: 0.9 / kmag ** 1.6, p: rand() * Math.PI * 2 });
-  }
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      const u = (i / size) * Math.PI * 2, v = (j / size) * Math.PI * 2;
-      let sx = 0, sz = 0;
-      for (const w of waves) {
-        const c = Math.cos(w.kx * u + w.kz * v + w.p) * w.a;
-        sx += -w.kx * c * 0.22;
-        sz += -w.kz * c * 0.22;
-      }
-      const il = 1 / Math.sqrt(sx * sx + sz * sz + 1);
-      const o = (j * size + i) * 4;
-      data[o] = Math.round((sx * il * 0.5 + 0.5) * 255);
-      data[o + 1] = Math.round((sz * il * 0.5 + 0.5) * 255);
-      data[o + 2] = Math.round((il * 0.5 + 0.5) * 255);
-      data[o + 3] = 255;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Tiling foam pattern: ridged value-noise octaves (streaky, cellular-looking), 0…1. */
-function foamNoiseMap(size = 256): THREE.DataTexture {
-  const rand = rng(4242);
-  const lattice = (n: number) => {
-    const g = new Float32Array(n * n);
-    for (let i = 0; i < g.length; i++) g[i] = rand();
-    return (x: number, y: number) => {
-      const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
-      const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-      const at = (a: number, b: number) => g[(((b % n) + n) % n) * n + (((a % n) + n) % n)];
-      return (at(xi, yi) * (1 - sx) + at(xi + 1, yi) * sx) * (1 - sy) + (at(xi, yi + 1) * (1 - sx) + at(xi + 1, yi + 1) * sx) * sy;
-    };
-  };
-  const octaves = [4, 8, 16, 32, 64].map((n) => ({ n, f: lattice(n) }));
-  const data = new Uint8Array(size * size * 4);
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      let v = 0, w = 0, a = 1;
-      for (const o of octaves) {
-        const s = o.f((i / size) * o.n, (j / size) * o.n);
-        v += (1 - Math.abs(s * 2 - 1)) * a; // ridged: thin bright filaments like foam lacing
-        w += a; a *= 0.55;
-      }
-      const c = Math.round(Math.max(0, Math.min(1, (v / w - 0.35) * 1.8)) * 255);
-      const o = (j * size + i) * 4;
-      data[o] = data[o + 1] = data[o + 2] = c; data[o + 3] = 255;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.needsUpdate = true;
-  return tex;
 }

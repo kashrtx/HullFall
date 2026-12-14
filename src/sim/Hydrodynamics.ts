@@ -134,13 +134,15 @@ export class Hydrodynamics {
       const deep = clamp((s - 1) / 0.5, 0, 1); // fully under water
       const q = 0.5 * RHO_SEA * sub;
       // Heave: radiation damping and flat-plate drag.
-      f.y -= stop(cHeave * v.y * s + q * 1.0 * Ls * B * v.y * Math.abs(v.y), v.y, mass);
+      // (Radiation is waves made: none are, deep down.)
+      const waves = s * (1 - 0.9 * deep);
+      f.y -= stop(cHeave * v.y * waves + q * 1.0 * Ls * B * v.y * Math.abs(v.y), v.y, mass);
       dragX += q * 0.6 * B * D * deep * v.x * Math.abs(v.x);
       f.x -= stop(dragX, v.x, mass);
       // Tumbling: the length sweeps water aside, and so do the breadth and depth. The latter are lost next
       // to the length of a ship, but they are most of it for a short slice cut off her.
       const L4 = Ls ** 4;
-      t.z -= stop(cPitch * w.z * s + (q * 1.0 * B * (L4 + D ** 4) / 32) * w.z * Math.abs(w.z), w.z, inertia.z);
+      t.z -= stop(cPitch * w.z * waves + (q * 1.0 * B * (L4 + D ** 4) / 32) * w.z * Math.abs(w.z), w.z, inertia.z);
       t.y -= stop((q * 1.0 * D * (L4 + B ** 4) / 32) * deep * w.y * Math.abs(w.y), w.y, inertia.y);
     }
 

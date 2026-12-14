@@ -1,24 +1,27 @@
-import { settings, ACTION_LABELS, GRAPHICS_PRESETS, keyLabel, type Action, type GraphicsPreset, type SettingsData } from './Settings';
+import { settings, ACTION_LABELS, applyPreset, keyLabel, type Action, type GraphicsPreset, type SettingsData } from './Settings';
 
 const CSS = `
-#settings { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.55); font: 13px system-ui, sans-serif; color: #e8eef2; }
+#settings { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.55); font: 14px var(--ui-font); color: #e8eef2; }
 #settings.open { display: flex; }
-#settings .box { width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: #121a22; border: 1px solid #2c3a48; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
-#settings header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #2c3a48; }
-#settings header h3 { margin: 0; font-size: 16px; }
+#settings .box { width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: rgba(11,19,27,.97); border: 1px solid rgba(224,196,140,.35); border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+#settings header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--ui-line); }
+#settings header h3 { margin: 0; font: 22px var(--ui-serif); color: var(--ui-brass); }
 #settings nav { display: flex; gap: 2px; padding: 8px 12px 0; flex-wrap: wrap; }
 #settings nav button { background: none; border: none; color: #9fb7c8; padding: 6px 10px; cursor: pointer; border-bottom: 2px solid transparent; font: inherit; }
 #settings nav button.on { color: #fff; border-color: #e0b85a; }
-#settings .body { padding: 12px 18px; overflow: auto; }
-#settings .row { display: grid; grid-template-columns: 1fr 220px; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid #1b2630; }
+#settings .body { padding: 12px 18px; overflow: hidden auto; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #8a7a56 transparent; }
+#settings select { max-width: 220px; }
+#settings .row { display: grid; grid-template-columns: 1fr 220px; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid rgba(224,196,140,.1); }
 #settings .row small { color: #8aa0b0; display: block; }
+#settings input { accent-color: #e0b85a; } #settings input[type=checkbox] { width: 18px; height: 18px; }
 #settings input[type=range] { width: 160px; vertical-align: middle; }
+#settings button:focus-visible, #settings input:focus-visible, #settings select:focus-visible { outline: 2px solid #ffd98a; outline-offset: 2px; }
 #settings .val { display: inline-block; width: 42px; text-align: right; color: #cfe; font-variant-numeric: tabular-nums; }
 #settings select, #settings .key { background: #1d2833; color: #fff; border: 1px solid #39495a; border-radius: 4px; padding: 4px 8px; font: inherit; }
 #settings .key { cursor: pointer; min-width: 110px; }
 #settings .key.wait { border-color: #e0b85a; color: #e0b85a; }
-#settings footer { display: flex; justify-content: space-between; padding: 10px 16px; border-top: 1px solid #2c3a48; }
-#settings footer button, #settings header button { background: #26384a; color: #fff; border: 1px solid #3d5368; border-radius: 5px; padding: 6px 12px; cursor: pointer; font: inherit; }
+#settings footer { display: flex; justify-content: space-between; padding: 10px 16px; border-top: 1px solid var(--ui-line); }
+#settings footer button, #settings header button { background: var(--ui-btn); color: #f6e6c2; border: 1px solid var(--ui-line); border-radius: 5px; padding: 6px 12px; cursor: pointer; font: inherit; }
 `;
 
 type Tab = 'world' | 'audio' | 'graphics' | 'physics' | 'controls' | 'interface' | 'accessibility' | 'camera';
@@ -32,6 +35,8 @@ export class SettingsMenu {
   private waitingFor: Action | null = null;
   /** Play the collision of 1912. */
   onNight1912: (() => void) | null = null;
+  /** Back to the main menu. */
+  onMainMenu: (() => void) | null = null;
   onOpenChange: ((open: boolean) => void) | null = null;
 
   constructor() {
@@ -41,7 +46,7 @@ export class SettingsMenu {
     el.innerHTML = `<div class="box"><header><h3>Settings</h3><button data-a="close">Close (Esc)</button></header>
       <nav>${TABS.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}</nav>
       <div class="body"></div>
-      <footer><button data-a="reset">Reset all to defaults</button><span style="color:#8aa0b0;align-self:center">Saved automatically</span></footer></div>`;
+      <footer><button data-a="reset">Reset all to defaults</button><span style="color:#8aa0b0;align-self:center">Saved automatically</span><button data-a="main">Main menu</button></footer></div>`;
     document.body.appendChild(el);
     this.body = el.querySelector('.body')!;
     el.setAttribute('role', 'dialog');
@@ -53,6 +58,7 @@ export class SettingsMenu {
     });
     el.querySelector('[data-a="close"]')!.addEventListener('click', () => this.toggle(false));
     el.querySelector('[data-a="reset"]')!.addEventListener('click', () => { if (confirm('Reset every setting to its default?')) { settings.reset(); this.render(); } });
+    el.querySelector('[data-a="main"]')!.addEventListener('click', () => { this.toggle(false); this.onMainMenu?.(); });
     el.addEventListener('click', (e) => { if (e.target === el) this.toggle(false); });
     window.addEventListener('keydown', (e) => {
       if (!this.waitingFor) return;
@@ -71,7 +77,8 @@ export class SettingsMenu {
 
   get isOpen() { return this.el.classList.contains('open'); }
 
-  toggle(open = !this.isOpen) {
+  toggle(open = !this.isOpen, tab?: Tab) {
+    if (tab) this.tab = tab;
     // Closing cancels a key capture in progress (otherwise the next key would bind out of sight).
     this.waitingFor = null;
     if (open === this.isOpen) return;
@@ -165,7 +172,7 @@ export class SettingsMenu {
         break;
       case 'graphics':
         select('graphics', 'preset', 'Preset', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra (dedicated GPU)']], 'Sets resolution, shadows, ocean detail and particle density',
-          () => Object.assign(d.graphics, GRAPHICS_PRESETS[d.graphics.preset as GraphicsPreset]));
+          () => applyPreset(d.graphics.preset as GraphicsPreset));
         slider('graphics', 'pixelRatio', 'Resolution scale', 0.5, 2, 0.25, 'Capped by your display', false);
         check('graphics', 'adaptiveRes', 'Dynamic resolution', 'Lowers the resolution (to 60 % at most) when the frame rate drops below the target, and raises it again when there is headroom');
         select('graphics', 'targetFps', 'Target frame rate', [['30', '30 fps'], ['60', '60 fps'], ['90', '90 fps'], ['120', '120 fps']], 'What dynamic resolution aims for (capped by your display)');
@@ -175,6 +182,8 @@ export class SettingsMenu {
         select('graphics', 'reflections', 'Water reflections', [['0', 'Off (sky only)'], ['0.35', 'Low'], ['0.5', 'Medium'], ['0.75', 'High']], 'Mirror image of the ship, sky and lit portholes on the sea');
         select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
         slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');
+        check('graphics', 'ao', 'Ambient occlusion', 'Soft shade where surfaces meet: under the boats, in corners, along the waterline (needs post-processing)');
+        slider('graphics', 'nightBrightness', 'Night brightness', 0, 1, 0.05, 'Lifts the dark so you can follow a night sinking, even with no moon. 0: as dark as it was');
         check('graphics', 'stars', 'Stars at night');
         select('graphics', 'underwaterView', 'Underwater visibility', [['clear', 'Clear (follow the wreck)'], ['realistic', 'Realistic (≈ 60–250 m, dark at depth)']], 'Clear: long visibility, an ROV light and auto-exposure so the sinking stays visible');
         break;

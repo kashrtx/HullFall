@@ -63,6 +63,20 @@ describe('worker state mirror', () => {
     expect(mirror.phys.telemetry(t).floodT).toBe(0);
   });
 
+  it('a mirror breaks once, where the simulation broke, when she is cut through beside a bulkhead', () => {
+    const sim = make(), mirror = make();
+    const d = sim.phys.damage, bh = sim.phys.flooding.bulkheads[8].x, x = bh + 1.5, top = sim.phys.hull.top(x), hb = sim.phys.hull.halfBreadth(x, top - 0.1);
+    for (const side of [1, -1]) d.cut(d.surfacePoint(x, 0.3, side), d.surfacePoint(x, top - 0.2, side), 0.02, 0);
+    d.cutDeck(v3(x, top, -hb), v3(x, top, hb), 0.02, 0);
+    if (!sim.phys.broken) sim.phys.breakHull(0, x);
+    let mends = 0;
+    const mend = mirror.phys.mend.bind(mirror.phys);
+    mirror.phys.mend = () => { mends++; mend(); };
+    for (let i = 0; i < 3; i++) applyState(mirror.phys, snap(sim.phys, 0));
+    expect(mirror.phys.breaks.map((b) => b.x)).toEqual(sim.phys.breaks.map((b) => b.x));
+    expect(mends).toBe(0);
+  });
+
   it('controls carry the helm, tools and pulls to the simulation', () => {
     const main = make(), work = make();
     main.phys.propulsion.helmCommand = 12;

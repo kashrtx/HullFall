@@ -60,6 +60,9 @@ const GAP = 0.08;              // narrowest slit drawn (m)
 const JOIN = 0.06;             // parts closer than this hold together (m)
 const ROOM = 90_000;           // vertices each material's cut mesh can hold
 const SMALL = 5;               // a section narrower than this (m) goes in one stroke
+/** Parts that float off when the sea reaches them, and the most pieces of loose woodwork adrift. */
+const BOATS = /^(Lifeboat|Emergency cutter|Collapsible)/;
+const FLOTSAM = 44;
 const CRUMB = 0.2;             // pieces smaller than this (m) are not kept
 
 const sizeOf = (b: THREE.Box3) => Math.hypot(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);
@@ -896,8 +899,64 @@ export class Fittings {
       const g = pieceAt(pieces, (p.box.min.x + p.box.max.x) / 2), r = pieces.find((q) => q.g === g);
       if (r && g.matrixWorld.elements[5] < 0.8 && p.groups.some((o) => o.box.max.y - p.box.min.y > 4)) this.dropPart(p, r, null);
     }
+    if (dt > 0) this.floatOff(pieces);
     this.debris.update(dt, pieces, bed);
     if (this.dirty.size) this.flush();
+  }
+
+  /** Deck stations (one bit a side of her length) the sea has reached, and how much loose gear it has carried off. */
+  private readonly washed = new Set<number>();
+  private flotsam = 0;
+
+  /**
+   * The sea comes over her decks: what is wood and only lies on its chocks floats off them, the boats first. With them goes
+   * what was loose about the decks and what the break spilled: planking, doors, chairs, crates.
+   */
+  private floatOff(pieces: PieceRef[]) {
+    const c = new THREE.Vector3(), sea = this.debris.waterY;
+    for (const p of this.parts) {
+      if (!BOATS.test(p.label) || (p.groups && !p.groups.length)) continue;
+      p.box.getCenter(c);
+      const g = pieceAt(pieces, c.x), w = g.localToWorld(c);
+      // (A hull on her beam ends spills them before the water reaches them.)
+      if (w.y > sea(w.x, w.z) - 0.2 && g.matrixWorld.elements[5] > 0.35) continue;
+      const r = pieces.find((q) => q.g === g);
+      if (r) this.dropPart(p, r, new THREE.Vector3(rnd(), 0.6, rnd()));
+      return;                          // one a frame: each is some triangles to copy
+    }
+    if (this.flotsam >= FLOTSAM) return;
+    const { xMin, xMax } = this.funnels.shape;
+    for (let i = 0, x = xMin + 8; x < xMax - 4; i++, x += 9) {
+      if (this.washed.has(i)) continue;
+      const g = pieceAt(pieces, x), y = this.funnels.shape.deckTop(x), z = rnd() * 1.4 * this.halfBreadth(x, 16), w = g.localToWorld(c.set(x, y + 0.8, z));
+      if (w.y > sea(w.x, w.z)) continue;
+      this.washed.add(i);
+      for (let k = 0; k < 2; k++) this.spill(w, g, x);
+    }
+  }
+
+  /** One piece of loose woodwork let go at a world point. */
+  private spill(at: THREE.Vector3, g: THREE.Object3D, x: number) {
+    const lay = this.layouts.get('deck'), deck = this.parts.find((p) => p.spans.some((s) => s.key === 'deck'));
+    if (!lay || !deck || this.flotsam >= FLOTSAM) return;
+    this.flotsam++;
+    const [a, b, d] = [[2.6, 0.12, 0.5], [2, 0.09, 0.85], [1, 0.7, 0.8], [4.2, 0.16, 0.35], [1.3, 0.5, 0.6]][this.flotsam % 5], s = 0.8 + Math.random() * 0.5;
+    const box = new THREE.BoxGeometry(a * s, b * s, d * s).toNonIndexed(), like = this.soupsOf(deck).get('deck')!, n = box.attributes.position.count;
+    const data = new Float32Array(n * lay.stride);
+    for (let v = 0, o = 0; v < n; v++) lay.names.forEach((name, i) => {
+      const src = box.attributes[name] as THREE.BufferAttribute | undefined;
+      for (let k = 0; k < lay.sizes[i]; k++, o++) data[o] = src && k < src.itemSize ? src.array[v * src.itemSize + k] : like[o % lay.stride];
+    });
+    const obj = new THREE.Group();
+    const m = this.meshOf('deck', data);
+    m.material = this.mats.get('deck')!;
+    obj.add(m);
+    box.computeBoundingBox();
+    const p = at.clone().add(new THREE.Vector3(rnd() * 8, 0, rnd() * 8)), v = this.velocityAt(p, x).clone().multiplyScalar(0.5);
+    const body = this.debris.add(obj, box.boundingBox!, new THREE.Matrix4().makeRotationY(Math.random() * 6).setPosition(p), v, new THREE.Vector3(rnd(), rnd(), rnd()), 0.55, { payload: null });
+    // (Adrift already: nothing of her to hold it.)
+    body.age = 1;
+    void g;
   }
 
   shiftOrigin(dx: number, dz: number) { this.debris.shiftOrigin(dx, dz); }
@@ -916,6 +975,8 @@ export class Fittings {
       w.pos.needsUpdate = true;
     }
     this.breaksSeen = 0;
+    this.washed.clear();
+    this.flotsam = 0;
     if (this.dirty.size) this.flush();
   }
 

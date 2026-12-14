@@ -1,6 +1,11 @@
 import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { rng } from '../core/math';
 import type { Environment } from './Environment';
+import { noiseMap } from '../render/Textures';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const { float, normalize, positionGeometry, texture, uniform, varying } = TSL as any;
 
 /**
  * Sky and precipitation effects that follow the camera:
@@ -8,6 +13,7 @@ import type { Environment } from './Environment';
  *    after sunset and is hidden by cloud — the night of the sinking was moonless and exceptionally clear;
  *  - rain streaks around the camera, falling at ≈ 9 m/s and slanted by the wind.
  */
+
 export class Weather {
   readonly stars: THREE.Points;
   readonly rain: THREE.LineSegments;
@@ -16,6 +22,7 @@ export class Weather {
   private readonly RAIN = 6000;
   private readonly BOX = 60;
   starsEnabled = true;
+  private readonly starLight = uniform(0);
 
   constructor(scene: THREE.Scene, private env: Environment) {
     // ---- Stars ----
@@ -27,16 +34,20 @@ export class Weather {
       const r = Math.sqrt(1 - u * u);
       pos.set([r * Math.cos(th) * 20000, Math.abs(u) * 20000 - 1500, r * Math.sin(th) * 20000], i * 3);
       // Magnitude distribution: many faint, few bright. Slight colour temperature spread.
-      const b = Math.pow(rand(), 3.5) * 0.9 + 0.1;
+      const b = Math.pow(rand(), 4) * 2.4 + 0.12;
       const t = rand();
       col.set([b * (0.85 + 0.15 * t), b * 0.92, b * (1.0 - 0.15 * t)], i * 3);
     }
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     sg.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
-      size: 1, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0, fog: false, depthWrite: false,
-    }));
+    const sm = new THREE.PointsNodeMaterial({ size: 1, sizeAttenuation: false, vertexColors: true, transparent: true, fog: false, depthWrite: false });
+    {
+      // Each star goes out as a cloud passes over it (looked up once a star, not once a pixel).
+      const sky = env.skyState, dir = normalize(positionGeometry), one = (uv: any) => texture(noiseMap(), uv).level(0);
+      sm.opacityNode = varying(float(1).sub(sky.solid(sky.cloud(dir, undefined, one), dir))).mul(this.starLight);
+    }
+    this.stars = new THREE.Points(sg, sm);
     this.stars.frustumCulled = false;
     this.stars.renderOrder = -1;
     scene.add(this.stars);
@@ -60,9 +71,9 @@ export class Weather {
   update(camera: THREE.Camera, t: number) {
     const s = this.env.settings;
     // Stars
-    const vis = this.env.night * (1 - s.cloudCover) * (1 - 0.5 * s.haze);
-    const m = this.stars.material as THREE.PointsMaterial;
-    m.opacity = vis;
+    // (The moon's light drowns the faint ones.)
+    const vis = this.env.night * (1 - 0.5 * s.haze) * (1 - 0.55 * this.env.moonlight) * (1 - 0.9 * Math.max(0, s.cloudCover - 0.7) / 0.3);
+    this.starLight.value = vis;
     this.stars.visible = this.starsEnabled && vis > 0.01;
     this.stars.position.copy(camera.position);
 

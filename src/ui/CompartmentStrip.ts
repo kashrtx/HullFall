@@ -15,22 +15,21 @@ export class CompartmentStrip {
   constructor(private phys: ShipPhysics) {
     this.selected = Math.max(0, phys.compartments.findIndex((c) => c.name === 'Boiler room 6'));
     const el = (this.el = document.createElement('div'));
-    el.id = 'compartments';
+    el.id = 'compartments'; el.className = 'ui-panel';
     el.innerHTML = `<style>
-      #compartments{position:fixed;left:270px;right:344px;top:12px;max-width:980px;font:11px system-ui,sans-serif;color:#e8e2d0;
-        background:rgba(10,18,26,.78);border:1px solid #3a4a58;border-radius:6px;padding:8px 10px 6px;user-select:none}
-      #compartments .row{display:flex;gap:2px;height:64px;align-items:stretch}
-      #compartments .c{position:relative;background:#1d2a35;border:1px solid #485a6a;cursor:pointer;overflow:hidden}
-      #compartments .c.sel{outline:2px solid #ffd27a;outline-offset:-2px}
+      #compartments{position:fixed;left:282px;right:344px;top:12px;max-width:980px;font-size:12px;padding:7px 10px 6px;user-select:none}
+      #compartments .row{display:flex;gap:2px;height:58px;align-items:stretch;border-radius:12px 12px 26px 18px;overflow:hidden}
+      #compartments .c{position:relative;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);cursor:pointer;overflow:hidden}
+      #compartments .c.sel{outline:2px solid var(--ui-brass);outline-offset:-2px}
       #compartments .c.breach{border-color:#ff3b2f;box-shadow:inset 0 0 0 1px #ff3b2f}
       #compartments .c.spill .wt{background:#ff3b2f}
       #compartments .fill{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(#3aa0e8,#1b5f9a);transition:height .15s}
       #compartments .wt{position:absolute;left:0;right:0;height:2px;background:#ffd27a;opacity:.85}
-      #compartments .lab{position:absolute;left:2px;right:2px;top:2px;font-size:9px;line-height:1.05;text-shadow:0 1px 2px #000;pointer-events:none}
-      #compartments .info{margin-top:5px;min-height:14px;color:#cfd8e0}
-      #compartments .hdr{display:flex;justify-content:space-between;margin-bottom:4px;color:#9fb0bf}
+      #compartments .lab{position:absolute;left:1px;right:1px;bottom:4px;z-index:1;font-size:10.5px;line-height:1.1;text-align:center;text-shadow:0 1px 2px #000;pointer-events:none}
+      #compartments .info{margin-top:5px;min-height:14px;color:var(--ui-text)}
+      #compartments .hdr{display:flex;justify-content:space-between;gap:12px;margin-bottom:5px;color:var(--ui-dim);white-space:nowrap} #compartments .hdr span{overflow:hidden;text-overflow:ellipsis} #compartments .hdr b{font-weight:normal;color:var(--ui-brass)}
     </style>
-    <div class="hdr"><span>◀ STERN</span><span>WATERTIGHT COMPARTMENTS — yellow line = top of bulkhead · click to select</span><span>BOW ▶</span></div>
+    <div class="hdr"><span>◀ Stern</span><span><b>Watertight compartments</b> · the line is the top of the bulkhead · click one to select it</span><span>Bow ▶</span></div>
     <div class="row"></div><div class="info"></div>`;
     const row = el.querySelector('.row') as HTMLDivElement;
     this.info = el.querySelector('.info') as HTMLDivElement;

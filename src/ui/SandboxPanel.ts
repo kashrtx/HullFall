@@ -1,10 +1,9 @@
 import { Pane } from 'tweakpane';
-import { seaStateLabel, type WaveField } from '../world/Waves';
+import type { WaveField } from '../world/Waves';
 import type { Environment } from '../world/Environment';
 import { ENV_PRESETS, saveEnv, seaToward } from '../world/EnvPresets';
 import { settings } from './Settings';
 import type { ShipEntity } from '../ship/ShipEntity';
-import type { ShipTelemetry } from '../ship/ShipPhysics';
 import type { CompartmentStrip } from './CompartmentStrip';
 import { v3 } from '../core/math';
 import type { WorldObjects } from '../world/WorldObjects';
@@ -26,8 +25,8 @@ export interface SimControls {
 export interface SimStats { stepMs: number; oceanMs: number; renderMs: number; fps: number; renderScale: number; backend: string; stepDt: number; achievedScale: number }
 
 /**
- * Sandbox panel (Tweakpane). The realistic bridge UI (telegraphs, wheel, instruments) arrives in M3;
- * this panel stays as the sandbox/debug layer. H hides every panel, X toggles the cutaway view.
+ * Sandbox panel (Tweakpane): time on top, then four pages: what is done to her, sky and sea, the world, and the rest.
+ * H hides every panel, X toggles the cutaway view.
  */
 export function createSandboxPanel(opts: {
   env: Environment; waves: WaveField; ship: ShipEntity; sim: SimControls; stats: SimStats; strip: CompartmentStrip;
@@ -47,34 +46,72 @@ export function createSandboxPanel(opts: {
   const phys = ship.phys;
   const pane = new Pane({ title: 'Hullfall', expanded: true });
   (pane.element.parentElement as HTMLElement).style.width = '320px';
+  const tool = { floodRate: 1.0, drainRate: 0.5, flooding: false, draining: false, holeArea: 0.3, holeHeight: 4, holeSide: 1 };
 
-  const fmtTime = (s: number | null) => {
-    if (s === null) return '—';
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = Math.floor(s % 60);
-    return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m ${String(ss).padStart(2, '0')}s` : `${m}m ${String(ss).padStart(2, '0')}s`;
+  // ---- Time, and the ship as a whole ----
+  pane.addBinding(sim, 'paused', { label: 'Paused (Space)' });
+  let tsBinding = pane.addBinding(sim, 'timeScale', { min: 0.1, max: settings.data.physics.maxTimeScale, step: 0.1, label: 'Speed of time ×' });
+  let maxTs = settings.data.physics.maxTimeScale;
+  settings.onChange((d) => {
+    if (d.physics.maxTimeScale === maxTs) return;
+    maxTs = d.physics.maxTimeScale;
+    sim.timeScale = Math.min(sim.timeScale, maxTs);
+    const idx = pane.children.indexOf(tsBinding);
+    tsBinding.dispose();
+    tsBinding = pane.addBinding(sim, 'timeScale', { min: 0.1, max: maxTs, step: 0.1, label: 'Speed of time ×', index: idx });
+  }, false);
+  pane.addButton({ title: 'Start again with a new ship' }).on('click', () => { opts.onReset(); tool.flooding = tool.draining = false; pane.refresh(); });
+  pane.addButton({ title: 'Full ahead at once: 22 knots' }).on('click', () => {
+    phys.propulsion.setImmediate('FULL_AHEAD');
+    phys.setForwardSpeed(22);
+  });
+  pane.addButton({ title: 'The night of 1912: a minute before the ice' }).on('click', () => opts.onNight1912());
+
+  const [pDamage, pSky, pWorld, pMore] = pane.addTab({ pages: [{ title: 'Damage' }, { title: 'Sky & sea' }, { title: 'World' }, { title: 'More' }] }).pages;
+
+  // ---- Flooding ----
+  pDamage.addButton({ title: 'The iceberg’s damage of 1912' }).on('click', () => phys.applyIcebergDamage1912(sim.simTime));
+  // Reads the real door state, so the bridge switch and the keyboard keep this box in step.
+  const doors = {
+    get open() { return phys.flooding.doors.some((d) => d.open && !d.rupture); },
+    set open(v: boolean) { if (v !== this.open) opts.onDoors(v); },
   };
-
-  pane.addButton({ title: '▶ Re-enact 14 April 1912, 23:40' }).on('click', () => opts.onNight1912());
-
-  // ---- Metrics ----
-  const m: ShipTelemetry & { sea: string; damage: string; founder: string } = { ...phys.telemetry(0), sea: '', damage: '—', founder: '—' };
-  const fm = pane.addFolder({ title: 'Ship metrics' });
-  const mon = (key: keyof typeof m, label: string, fmt = (v: number) => v.toFixed(2)) =>
-    fm.addBinding(m, key, { readonly: true, label, format: fmt as (v: unknown) => string });
-  mon('heelDeg', 'Heel ° (+stbd)');
-  mon('trimDeg', 'Trim ° (+bow dn)');
-  mon('draftFwd', 'Draft fwd (m)');
-  mon('draftAft', 'Draft aft (m)');
-  mon('massT', 'Displacement (t)', (v) => v.toFixed(0));
-  mon('floodT', 'Floodwater (t)', (v) => v.toFixed(0));
-  mon('inflowTps', 'Inflow (t/s)', (v) => v.toFixed(2));
-  mon('gm', 'Intact GM (m)');
-  fm.addBinding(m, 'damage', { readonly: true, label: 'Since damage' });
-  fm.addBinding(m, 'founder', { readonly: true, label: 'Foundered after' });
-  fm.addBinding(m, 'sea', { readonly: true, label: 'Sea state' });
-
+  pDamage.addButton({ title: 'Repair hull & pump out' }).on('click', () => {
+    phys.repairHull();
+    tool.flooding = tool.draining = false;
+    applyTools();
+    pane.refresh();
+  });
+  pDamage.addBinding(doors, 'open', { label: 'Watertight doors open' });
+  pDamage.addBinding(sim, 'cutaway', { label: 'Cutaway view (X)' }).on('change', (ev) => ship.cutaway.setEnabled(ev.value));
+  const sel = { name: '' };
+  // (Another is picked in the diagram at the top of the screen.)
+  const ff = pDamage.addFolder({ title: 'One compartment' });
+  ff.addBinding(sel, 'name', { readonly: true, label: 'Selected' });
+  const applyTools = () => {
+    for (const s of phys.flooding.state) { s.source = 0; s.drain = 0; }
+    const s = phys.flooding.state[strip.selected];
+    if (tool.flooding) s.source = tool.floodRate;
+    if (tool.draining) s.drain = tool.drainRate;
+  };
+  strip.onSelect = () => { applyTools(); sel.name = phys.compartments[strip.selected].name; pane.refresh(); };
+  sel.name = phys.compartments[strip.selected].name;
+  ff.addBinding(tool, 'flooding', { label: 'Flood it' }).on('change', applyTools);
+  ff.addBinding(tool, 'floodRate', { min: 0.05, max: 40, step: 0.05, label: 'Water in (m³/s)' }).on('change', applyTools);
+  ff.addBinding(tool, 'draining', { label: 'Pump it out' }).on('change', applyTools);
+  ff.addBinding(tool, 'drainRate', { min: 0.05, max: 40, step: 0.05, label: 'Water out (m³/s)' }).on('change', applyTools);
+  ff.addBinding(tool, 'holeArea', { min: 0.01, max: 20, step: 0.01, label: 'Hole size (m²)' });
+  ff.addBinding(tool, 'holeHeight', { min: 0.5, max: 22, step: 0.1, label: 'Hole height (m)' });
+  ff.addBinding(tool, 'holeSide', { label: 'Hole on', options: { Starboard: 1, Port: -1 } });
+  ff.addButton({ title: 'Make the hole' }).on('click', () => {
+    const c = phys.compartments[strip.selected];
+    const x = (c.xAft + c.xFwd) / 2;
+    const y = Math.max(c.floorY(x) + 0.3, tool.holeHeight);
+    const z = tool.holeSide * phys.hull.halfBreadth(x, y);
+    phys.damage.tear(v3(x, y, z), tool.holeArea, sim.simTime);
+  });
   // ---- Hull girder (longitudinal strength) ----
-  const fg = pane.addFolder({ title: 'Hull strength', expanded: false });
+  const fg = pDamage.addFolder({ title: 'Hull strength', expanded: false });
   const girder = { util: 0, deck: 0, keel: 0, where: '', state: 'Intact', bend: ship.bendScale };
   fg.addBinding(girder, 'state', { readonly: true, label: 'State' });
   fg.addBinding(girder, 'util', { readonly: true, label: 'Load / strength', format: (v: number) => `${(v * 100).toFixed(0)} %` });
@@ -84,10 +121,93 @@ export function createSandboxPanel(opts: {
   fg.addBinding(girder, 'where', { readonly: true, label: 'Critical section' });
   fg.addBinding(phys, 'breakable', { label: 'Hull can break' });
   fg.addBinding(girder, 'bend', { min: 1, max: 200, step: 1, label: 'Show bending ×' }).on('change', (ev) => { ship.bendScale = ev.value; });
-  fg.addButton({ title: 'Break the hull now (at max stress)' }).on('click', () => phys.breakHull(sim.simTime));
+  fg.addButton({ title: 'Break her in two' }).on('click', () => phys.breakHull(sim.simTime));
+
+  // ---- Weights ----
+  const fl = pDamage.addFolder({ title: 'Weights', expanded: false });
+  const w = { tonnes: 2000, x: 130, y: 15, z: 10 };
+  fl.addBinding(w, 'tonnes', { min: 10, max: 20000, step: 10, label: 'Mass (t)' });
+  fl.addBinding(w, 'x', { min: 0, max: 259, step: 1, label: 'x from AP (m)' });
+  fl.addBinding(w, 'y', { min: 0, max: 45, step: 0.5, label: 'Height (m)' });
+  fl.addBinding(w, 'z', { min: -14, max: 14, step: 0.5, label: 'Offset (+stbd)' });
+  let n = 0;
+  fl.addButton({ title: 'Place weight' }).on('click', () =>
+    phys.addWeight({ id: `w${n++}`, label: 'Test weight', massKg: w.tonnes * 1000, pos: v3(w.x, w.y, w.z) }),
+  );
+  fl.addButton({ title: 'Remove all weights' }).on('click', () => phys.clearWeights());
+
+  // ---- Environment ----
+  // Every change is kept (localStorage); picking a preset sets weather, wind and sea together, and
+  // touching any slider afterwards makes it "Custom".
+  const e = env.settings;
+  const ws = waves.state;
+  const windSea = { follow: opts.envStore?.seaFollowsWind ?? false };
+  const envUi = { preset: opts.envStore?.preset ?? 'custom' };
+  let applying = false;
+  const persist = () => saveEnv({ env: { ...e }, sea: { ...ws }, clarity: opts.waterClarity?.value, seaFollowsWind: windSea.follow, preset: envUi.preset });
+  const edited = () => {
+    if (applying) return;
+    if (envUi.preset !== 'custom') { envUi.preset = 'custom'; applying = true; pane.refresh(); applying = false; }
+    persist();
+  };
+  // The clock moves the time of day on its own: keep where it got to when the page goes away.
+  window.addEventListener('pagehide', persist);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persist(); });
+  setInterval(persist, 15000);
+  const presetOptions: Record<string, string> = { Custom: 'custom' };
+  for (const [key, p] of Object.entries(ENV_PRESETS)) presetOptions[p.label] = key;
+  pSky.addBinding(envUi, 'preset', { label: 'Weather', options: presetOptions }).on('change', (ev) => {
+    if (applying || ev.value === 'custom') { persist(); return; }
+    usePreset(ev.value);
+  });
+  const usePreset = (key: string) => {
+    const p = ENV_PRESETS[key];
+    applying = true;
+    envUi.preset = key;
+    Object.assign(e, p.env);
+    Object.assign(ws, p.sea);
+    ws.directionDeg = seaToward(e.windFromDeg);
+    windSea.follow = false;
+    if (p.clarity !== undefined && opts.waterClarity) opts.waterClarity.value = p.clarity;
+    env.set({});
+    waves.rebuild();
+    pane.refresh();
+    applying = false;
+    persist();
+  };
+  const ft = pSky.addFolder({ title: 'Time of day and light' }), fe = pSky.addFolder({ title: 'Air and wind' }), fse = pSky.addFolder({ title: 'Sea' });
+  ft.addBinding(e, 'timeOfDay', { min: 0, max: 23.99, step: 0.05, label: 'Time (h)' }).on('change', () => { env.set({}); if (!applying) persist(); });
+  ft.addBinding(sim, 'clockRuns', { label: 'Clock runs' });
+  ft.addBinding(e, 'moonPhase', { label: 'Moon', options: {
+    'Full (up all night)': 0.5, 'Nearly full': 0.46, 'First quarter (evening)': 0.25, 'Last quarter (after midnight)': 0.75,
+    'Crescent (at dusk)': 0.12, 'Old crescent (14 April 1912)': 0.91, 'None (new moon)': 0,
+  } }).on('change', () => { env.set({}); edited(); });
+  ft.addBinding({
+    get v() { return settings.data.graphics.nightBrightness; },
+    set v(x: number) { if (x !== this.v) { settings.data.graphics.nightBrightness = x; settings.commit(); } },
+  }, 'v', { label: 'Brighten night', min: 0, max: 1, step: 0.05 });
+  fe.addBinding(e, 'haze', { min: 0, max: 1, label: 'Haze' }).on('change', () => { env.set({}); edited(); });
+  fe.addBinding(e, 'visibilityKm', { min: 0.3, max: 40, label: 'Visibility (km)' }).on('change', () => { env.set({}); edited(); });
+  fe.addBinding(e, 'cloudCover', { min: 0, max: 1, label: 'Cloud cover' }).on('change', () => { env.set({}); edited(); });
+  fe.addBinding(e, 'rain', { min: 0, max: 1, label: 'Rain' }).on('change', () => { env.set({}); edited(); });
+  const seaFromWind = () => {
+    if (!windSea.follow || applying) return;
+    // Fully developed sea (Pierson–Moskowitz): Hs = 0.21 U²/g, travelling downwind.
+    ws.significantHeight = Math.min(14, (0.21 * e.windSpeed ** 2) / 9.81);
+    ws.directionDeg = seaToward(e.windFromDeg);
+    waves.rebuild();
+    applying = true; pane.refresh(); applying = false;
+  };
+  fe.addBinding(e, 'windSpeed', { min: 0, max: 35, step: 0.5, label: 'Wind (m/s)' }).on('change', () => { env.set({}); seaFromWind(); edited(); });
+  fe.addBinding(e, 'windFromDeg', { min: 0, max: 360, step: 1, label: 'Wind from °' }).on('change', () => { env.set({}); seaFromWind(); edited(); });
+  fse.addBinding(windSea, 'follow', { label: 'Sea follows wind' }).on('change', () => { seaFromWind(); edited(); });
+  fse.addBinding(ws, 'significantHeight', { min: 0, max: 14, step: 0.1, label: 'Wave height (m)' }).on('change', () => { waves.rebuild(); edited(); });
+  fse.addBinding(ws, 'directionDeg', { min: 0, max: 360, step: 1, label: 'Waves toward °' }).on('change', () => { waves.rebuild(); edited(); });
+  fse.addBinding(ws, 'spreadDeg', { min: 0, max: 90, step: 1, label: 'Mixed directions °' }).on('change', () => { waves.rebuild(); edited(); });
+  if (opts.waterClarity) fse.addBinding(opts.waterClarity, 'value', { min: 3, max: 45, step: 1, label: 'Water clarity (m)' }).on('change', edited);
 
   // ---- Seabed & land ----
-  const fw = pane.addFolder({ title: 'Seabed & land', expanded: false });
+  const fw = pWorld.addFolder({ title: 'Seabed and land' });
   // Remembered between visits, like the environment.
   const WORLD_KEY = 'titanic-sim.world.v1';
   try {
@@ -117,12 +237,10 @@ export function createSandboxPanel(opts: {
     fw.addButton({ title: 'New map' }).on('click', () => { wd.seed = 1 + Math.floor(Math.random() * 99998); laid(); pane.refresh(); });
     fw.addBinding(wd, 'keepMap', { label: 'Keep map' }).on('change', laid);
   }
-  fw.addBinding(sim, 'underwater', { label: 'Camera can dive' }).on('change', saveWorld);
-  fw.addBinding(sim, 'follow', { label: 'Camera follows', options: { 'Auto (the piece still afloat, then the wreck site)': 'auto', Bow: 'bow', Stern: 'stern' } }).on('change', saveWorld);
 
   // ---- Icebergs & mines (the Place tool has the rest) ----
   {
-    const fo = pane.addFolder({ title: 'Icebergs & mines', expanded: false }), ob = opts.objects, op = ob.params, save = () => ob.save();
+    const fo = pWorld.addFolder({ title: 'Icebergs and mines' }), ob = opts.objects, op = ob.params, save = () => ob.save();
     const there = { get n() { return `${ob.count('berg')} icebergs, ${ob.count('mine')} mines`; } };
     fo.addBinding(there, 'n', { readonly: true, label: 'In the sea' });
     fo.addButton({ title: 'Iceberg ahead' }).on('click', () => { op.what = 'berg'; ob.placeAhead(); });
@@ -138,163 +256,26 @@ export function createSandboxPanel(opts: {
     fo.addButton({ title: 'Clear them all' }).on('click', () => ob.clear());
   }
 
-  // ---- Flooding ----
-  const ff = pane.addFolder({ title: 'Flooding & damage' });
-  ff.addButton({ title: '1912 iceberg damage (starboard)' }).on('click', () => phys.applyIcebergDamage1912(sim.simTime));
-  // Reads the real door state, so the bridge switch and the keyboard keep this box in step.
-  const doors = {
-    get open() { return phys.flooding.doors.some((d) => d.open && !d.rupture); },
-    set open(v: boolean) { if (v !== this.open) opts.onDoors(v); },
-  };
-  ff.addBinding(doors, 'open', { label: 'WT doors open' });
-  ff.addBinding(sim, 'cutaway', { label: 'Cutaway (X)' }).on('change', (ev) => ship.cutaway.setEnabled(ev.value));
-  const sel = { name: '' };
-  ff.addBinding(sel, 'name', { readonly: true, label: 'Selected' });
-  const tool = { floodRate: 1.0, drainRate: 0.5, flooding: false, draining: false, holeArea: 0.3, holeHeight: 4, holeSide: 1 };
-  const applyTools = () => {
-    for (const s of phys.flooding.state) { s.source = 0; s.drain = 0; }
-    const s = phys.flooding.state[strip.selected];
-    if (tool.flooding) s.source = tool.floodRate;
-    if (tool.draining) s.drain = tool.drainRate;
-  };
-  strip.onSelect = () => { applyTools(); sel.name = phys.compartments[strip.selected].name; pane.refresh(); };
-  sel.name = phys.compartments[strip.selected].name;
-  ff.addBinding(tool, 'floodRate', { min: 0.05, max: 40, step: 0.05, label: 'Flood m³/s' }).on('change', applyTools);
-  ff.addBinding(tool, 'flooding', { label: 'Flood tool on' }).on('change', applyTools);
-  ff.addBinding(tool, 'drainRate', { min: 0.05, max: 40, step: 0.05, label: 'Drain m³/s' }).on('change', applyTools);
-  ff.addBinding(tool, 'draining', { label: 'Drain tool on' }).on('change', applyTools);
-  ff.addBinding(tool, 'holeArea', { min: 0.01, max: 20, step: 0.01, label: 'Hole area (m²)' });
-  ff.addBinding(tool, 'holeHeight', { min: 0.5, max: 22, step: 0.1, label: 'Hole height (m)' });
-  ff.addBinding(tool, 'holeSide', { label: 'Side', options: { Starboard: 1, Port: -1 } });
-  ff.addButton({ title: 'Hole the selected compartment' }).on('click', () => {
-    const c = phys.compartments[strip.selected];
-    const x = (c.xAft + c.xFwd) / 2;
-    const y = Math.max(c.floorY(x) + 0.3, tool.holeHeight);
-    const z = tool.holeSide * phys.hull.halfBreadth(x, y);
-    phys.damage.tear(v3(x, y, z), tool.holeArea, sim.simTime);
-  });
-  ff.addButton({ title: 'Repair hull & pump out' }).on('click', () => {
-    phys.repairHull();
-    tool.flooding = tool.draining = false;
-    applyTools();
-    pane.refresh();
-  });
-
-  // ---- Environment ----
-  // Every change is kept (localStorage); picking a preset sets weather, wind and sea together, and
-  // touching any slider afterwards makes it "Custom".
-  const fe = pane.addFolder({ title: 'Environment', expanded: false });
-  const e = env.settings;
-  const ws = waves.state;
-  const windSea = { follow: opts.envStore?.seaFollowsWind ?? false };
-  const envUi = { preset: opts.envStore?.preset ?? 'custom' };
-  let applying = false;
-  const persist = () => saveEnv({ env: { ...e }, sea: { ...ws }, clarity: opts.waterClarity?.value, seaFollowsWind: windSea.follow, preset: envUi.preset });
-  const edited = () => {
-    if (applying) return;
-    if (envUi.preset !== 'custom') { envUi.preset = 'custom'; applying = true; pane.refresh(); applying = false; }
-    persist();
-  };
-  // The clock moves the time of day on its own: keep where it got to when the page goes away.
-  window.addEventListener('pagehide', persist);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persist(); });
-  setInterval(persist, 15000);
-  const presetOptions: Record<string, string> = { Custom: 'custom' };
-  for (const [key, p] of Object.entries(ENV_PRESETS)) presetOptions[p.label] = key;
-  fe.addBinding(envUi, 'preset', { label: 'Preset', options: presetOptions }).on('change', (ev) => {
-    if (applying || ev.value === 'custom') { persist(); return; }
-    usePreset(ev.value);
-  });
-  const usePreset = (key: string) => {
-    const p = ENV_PRESETS[key];
-    applying = true;
-    envUi.preset = key;
-    Object.assign(e, p.env);
-    Object.assign(ws, p.sea);
-    ws.directionDeg = seaToward(e.windFromDeg);
-    windSea.follow = false;
-    if (p.clarity !== undefined && opts.waterClarity) opts.waterClarity.value = p.clarity;
-    env.set({});
-    waves.rebuild();
-    pane.refresh();
-    applying = false;
-    persist();
-  };
-  fe.addBinding(e, 'timeOfDay', { min: 0, max: 23.99, step: 0.05, label: 'Time (h)' }).on('change', () => { env.set({}); if (!applying) persist(); });
-  fe.addBinding(sim, 'clockRuns', { label: 'Clock runs' });
-  fe.addBinding(e, 'haze', { min: 0, max: 1, label: 'Haze' }).on('change', () => { env.set({}); edited(); });
-  fe.addBinding(e, 'visibilityKm', { min: 0.3, max: 40, label: 'Visibility (km)' }).on('change', () => { env.set({}); edited(); });
-  fe.addBinding(e, 'cloudCover', { min: 0, max: 1, label: 'Cloud cover' }).on('change', () => { env.set({}); edited(); });
-  fe.addBinding(e, 'rain', { min: 0, max: 1, label: 'Rain' }).on('change', () => { env.set({}); edited(); });
-  const seaFromWind = () => {
-    if (!windSea.follow || applying) return;
-    // Fully developed sea (Pierson–Moskowitz): Hs = 0.21 U²/g, travelling downwind.
-    ws.significantHeight = Math.min(14, (0.21 * e.windSpeed ** 2) / 9.81);
-    ws.directionDeg = seaToward(e.windFromDeg);
-    waves.rebuild();
-    applying = true; pane.refresh(); applying = false;
-  };
-  fe.addBinding(e, 'windSpeed', { min: 0, max: 35, step: 0.5, label: 'Wind (m/s)' }).on('change', () => { env.set({}); seaFromWind(); edited(); });
-  fe.addBinding(e, 'windFromDeg', { min: 0, max: 360, step: 1, label: 'Wind from °' }).on('change', () => { env.set({}); seaFromWind(); edited(); });
-  fe.addBinding(windSea, 'follow', { label: 'Sea follows wind' }).on('change', () => { seaFromWind(); edited(); });
-  fe.addBinding(ws, 'significantHeight', { min: 0, max: 14, step: 0.1, label: 'Wave Hs (m)' }).on('change', () => { waves.rebuild(); edited(); });
-  fe.addBinding(ws, 'directionDeg', { min: 0, max: 360, step: 1, label: 'Waves toward °' }).on('change', () => { waves.rebuild(); edited(); });
-  fe.addBinding(ws, 'spreadDeg', { min: 0, max: 90, step: 1, label: 'Spread °' }).on('change', () => { waves.rebuild(); edited(); });
-  if (opts.waterClarity) fe.addBinding(opts.waterClarity, 'value', { min: 3, max: 45, step: 1, label: 'Water clarity (m)' }).on('change', edited);
-
-  // ---- Simulation ----
-  const fs = pane.addFolder({ title: 'Simulation' });
-  fs.addBinding(sim, 'paused', { label: 'Paused (Space)' });
-  let tsBinding = fs.addBinding(sim, 'timeScale', { min: 0.1, max: settings.data.physics.maxTimeScale, step: 0.1, label: 'Time scale' });
-  let maxTs = settings.data.physics.maxTimeScale;
-  settings.onChange((d) => {
-    if (d.physics.maxTimeScale === maxTs) return;
-    maxTs = d.physics.maxTimeScale;
-    sim.timeScale = Math.min(sim.timeScale, maxTs);
-    const idx = fs.children.indexOf(tsBinding);
-    tsBinding.dispose();
-    tsBinding = fs.addBinding(sim, 'timeScale', { min: 0.1, max: maxTs, step: 0.1, label: 'Time scale', index: idx });
-  }, false);
-  fs.addButton({ title: 'Reset ship' }).on('click', () => { opts.onReset(); tool.flooding = tool.draining = false; pane.refresh(); });
-  fs.addButton({ title: 'Start under way: Full Ahead, 22 kn' }).on('click', () => {
-    phys.propulsion.setImmediate('FULL_AHEAD');
-    phys.setForwardSpeed(22);
-  });
-  fs.addBinding(stats, 'achievedScale', { readonly: true, label: 'Achieved ×', format: (v: number) => v.toFixed(1) });
-  fs.addBinding(stats, 'stepDt', { readonly: true, label: 'Step (s)', format: (v: number) => v.toFixed(3) });
-  fs.addBinding(stats, 'stepMs', { readonly: true, label: 'Physics ms/step', format: (v: number) => v.toFixed(2) });
-  fs.addBinding(stats, 'oceanMs', { readonly: true, label: 'Ocean ms', format: (v: number) => v.toFixed(2) });
-  fs.addBinding(stats, 'renderMs', { readonly: true, label: 'Render submit ms', format: (v: number) => v.toFixed(2) });
-  fs.addBinding(stats, 'renderScale', { readonly: true, label: 'Render scale', format: (v: number) => `${Math.round(v * 100)} %` });
-  fs.addBinding(stats, 'fps', { readonly: true, label: 'FPS', format: (v: number) => v.toFixed(0) });
-  fs.addBinding(stats, 'backend', { readonly: true, label: 'Renderer' });
-
-  // ---- Loading (weights) ----
-  const fl = pane.addFolder({ title: 'Loading / weights', expanded: false });
-  const w = { tonnes: 2000, x: 130, y: 15, z: 10 };
-  fl.addBinding(w, 'tonnes', { min: 10, max: 20000, step: 10, label: 'Mass (t)' });
-  fl.addBinding(w, 'x', { min: 0, max: 259, step: 1, label: 'x from AP (m)' });
-  fl.addBinding(w, 'y', { min: 0, max: 45, step: 0.5, label: 'Height (m)' });
-  fl.addBinding(w, 'z', { min: -14, max: 14, step: 0.5, label: 'Offset (+stbd)' });
-  let n = 0;
-  fl.addButton({ title: 'Place weight' }).on('click', () =>
-    phys.addWeight({ id: `w${n++}`, label: 'Test weight', massKg: w.tonnes * 1000, pos: v3(w.x, w.y, w.z) }),
-  );
-  fl.addButton({ title: 'Remove all weights' }).on('click', () => phys.clearWeights());
-
-  // ---- Debug ----
-  const fd = pane.addFolder({ title: 'Debug', expanded: false });
-  fd.addBinding(sim, 'showHydroMesh', { label: 'Hydro panels' }).on('change', (ev) => { ship.debugHydroMesh.visible = ev.value; });
+  // ---- The rest ----
+  const fc = pMore.addFolder({ title: 'Camera' });
+  fc.addBinding(sim, 'underwater', { label: 'Camera can dive' }).on('change', saveWorld);
+  fc.addBinding(sim, 'follow', { label: 'Camera follows', options: { 'Auto (the piece still afloat, then the wreck site)': 'auto', Bow: 'bow', Stern: 'stern' } }).on('change', saveWorld);
+  const fp = pMore.addFolder({ title: 'Performance' });
+  fp.addBinding(stats, 'fps', { readonly: true, label: 'Frames a second', format: (v: number) => v.toFixed(0) });
+  fp.addBinding(stats, 'renderScale', { readonly: true, label: 'Resolution', format: (v: number) => `${Math.round(v * 100)} %` });
+  fp.addBinding(stats, 'achievedScale', { readonly: true, label: 'Time reached ×', format: (v: number) => v.toFixed(1) });
+  fp.addBinding(stats, 'stepDt', { readonly: true, label: 'Physics step (s)', format: (v: number) => v.toFixed(3) });
+  fp.addBinding(stats, 'stepMs', { readonly: true, label: 'Physics (ms)', format: (v: number) => v.toFixed(2) });
+  fp.addBinding(stats, 'oceanMs', { readonly: true, label: 'Sea (ms)', format: (v: number) => v.toFixed(2) });
+  fp.addBinding(stats, 'renderMs', { readonly: true, label: 'Drawing (ms)', format: (v: number) => v.toFixed(2) });
+  fp.addBinding(stats, 'backend', { readonly: true, label: 'Renderer' });
+  pMore.addBinding(sim, 'showHydroMesh', { label: 'Show hull panels' }).on('change', (ev) => { ship.debugHydroMesh.visible = ev.value; });
 
   return {
     pane,
     usePreset,
     update() {
       const t = phys.telemetry(sim.simTime);
-      Object.assign(m, t);
-      m.damage = fmtTime(t.sinceDamage);
-      m.founder = fmtTime(t.founderedAt);
-      m.sea = `${seaStateLabel(ws.significantHeight)}${ws.significantHeight > 0 ? `, Tp ${waves.peakPeriod().toFixed(1)} s` : ''}`;
       girder.util = t.girderUtil; girder.deck = t.deckStressMPa; girder.keel = t.keelStressMPa;
       girder.where = `${t.hogging ? 'hogging' : 'sagging'} at ${t.girderX.toFixed(0)} m fwd of AP`;
       girder.state = t.freed || t.pieces > 2 ? `Broken — ${t.pieces} pieces` : t.separated ? 'Torn through — double bottom holds' : t.broken ? `Tearing — hinge ${t.hingeDeg.toFixed(1)}°` : t.crackDepth > 0 ? `Cracking — ${t.crackDepth.toFixed(1)} m into the ${t.hogging ? 'deck' : 'bottom'}, bent ${t.plasticDeg.toFixed(1)}°` : t.plasticDeg > 0.05 ? `Yielding — permanent bend ${t.plasticDeg.toFixed(1)}°` : 'Intact';

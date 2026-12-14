@@ -774,6 +774,13 @@ Still to do for collisions:
   3. Masts, boats and other wreckage are rigid once off; only funnels deform.
   4. For elastic give and progressive folding, step the same lattice as a mass–spring or XPBD body with plastic rest lengths in the worker. Only `data` and `version` need to change for everything to follow. For detail finer than 4 m, use a finer lattice near the contact.
 
+#### Session: light, menu, wreck (December 2026)
+- **Look:** physically based sky with lit clouds, sun and moon with phases, both casting shadows; caustics and light shafts under water; procedural plating, rust and planking; contact shadows (High, Ultra). *Brighten night* lifts a moonless night. Presets: Low, Medium, High, Ultra; the first visit picks one for the machine.
+- **Loading screen and main menu.** Every shader is compiled behind the loading screen, so nothing hitches later. The menu (`ui/MainMenu.ts`, filmed by `render/MenuCamera.ts`) stands over the running scene: Play, the night of 1912, graphics.
+- **One look for the panels** (`ui/theme.ts`). The telegraph faces were unreadable: orders now stand along the rim with 30° each, the order rung is lit, and it is written out below the dial. The sandbox panel has four pages. The horn was about 20 dB too quiet at the usual camera distance, and too low for small speakers.
+- **The wreck falls like a wreck.** Spaces still full of air are stove in at depth, halves topple instead of standing on end, pieces are solid to one another up to the fracture, and what still joins them under water parts. Boats float off as the sea reaches them; loose woodwork drifts away. Test: `sim/Wreck.test.ts`.
+- **Found by the benchmark:** cut through near a bulkhead, the main thread's copy of the ship broke in a slightly different place from the physics, so it was mended and broken again for every message: 28 ms a frame in 5 pieces. Now 0.09 ms.
+
 #### Where things stand
 
 | Focus | Status |
@@ -795,16 +802,51 @@ Still to do for collisions:
 5. **More parts that come off (done in the audit session):** lifeboats and davits, deckhouses, the bridge, cranes and ventilators, each detachable like the funnels. Also debris on a break.
 6. **Funnels (follow-up):** the open casing of a fallen funnel should flood the boiler room below it. Sound for the fall.
 7. **Tuning against sources.** Fatigue life, plastic onset, rope ramp and piece limits are estimates. Section moduli should come from the midship section. The 1912 run founders at 02:11 against the historical 02:20.
-8. **Water that reacts to the ship (decided as optimal; full 3D fluid ruled out).** A full fluid simulation of the water itself (cells, particles or SPH) at a resolution that shows a bow wave would need ≈ 60 M cells over 600 × 200 × 60 m at 0.5 m, far beyond real time. Instead, in order:
-   - **Cavitation.** From the cavitation number σ = (p₀ + ρgh − p_v) / (½ρV²) at each screw's blade tip, using the RPM and depth we already have. It drives thrust breakdown (screws racing and losing thrust as the stern lifts), tip-vortex bubble trails, foam in the wash, and cavitation noise. Cheap and on the CPU.
-   - **Sloshing in compartments.** Each compartment's free surface moves as a pendulum (or a 1D wave along its length), so water running to the low side lowers stability (capsize, list). Jets through holes are drawn as particle streams sized from the flow rates. Almost free.
-   - **A GPU wave grid around the ship.** A heightfield of ≈ 512 × 512 cells over ≈ 600 m (≈ 1.2 m cells) that follows her. The hull's change of displaced volume under each cell pushes water, giving a real bow wave, Kelvin wake and wash, and waves from falling funnels and plunging pieces. Propeller wash adds momentum and foam. Its heights are added to the analytic waves for the ocean shader, and read back one frame late (a few hundred samples) for buoyancy, so pieces rock in each other's waves. Budget ≈ 0.3–0.5 ms GPU. Limits: no overturning breakers, and water over the deck stays approximate. Spray comes from short-lived particles where the grid moves violently.
-   - Optional later: a small grid per compartment, only for the cutaway or walkable interior room in view.
+8. **Water that reacts to the ship.** Decided and planned in detail: see "Fluid water" below. The next big piece of work.
 9. **Higher-fidelity model:** test-fit the MIT-licensed KantLex GLB parts (https://github.com/KantLex/3D-Titanic-Model): superstructure, funnels, masts, boats, perhaps interior rooms. Keep our hull shell, which the physics, waterline, dents and ocean mask are fitted to. The materials need the bend shader, and the smoke and screw positions need re-matching.
 10. **Ice and ground, further:** bergs that roll over when they lose ice, ground that keeps the furrow she ploughed.
 11. **S3 remainder:** refined funnel smoke and propeller wash.
 12. **More speed:** run pieces on separate threads after a break, or move pressure integration to the GPU (compute shader). Either would lift the ≈ 100× ceiling, which many pieces lower.
 13. **Deferred world features:** torpedoes, FFT ocean, replay and save, passengers and lifeboats, walkable interior (M5, M7–M10). NPC ships and other ships are dropped (decision 10).
+
+### Fluid water: the detailed plan (not started)
+
+**What was asked for**
+- The water is natural and dynamic everywhere round her. The bow cuts it and pushes it aside: real bow waves, with foam.
+- Waves crash into the ship and break against her, with spray, without costing the frame rate.
+- The screws make foam and bubbles by cavitation.
+- Floodwater comes in through the actual damage and runs where gravity takes it. It does not just appear everywhere below the sea level.
+- It is extra work for the higher settings only. Low keeps today's water, and every preset stays playable.
+
+**What was ruled out.** A full 3D fluid (cells, particles or SPH) fine enough for a bow wave needs about 60 million cells over 600 × 200 × 60 m at 0.5 m. Far beyond real time.
+
+**What is ready.** `world/WaterSim.ts` is the slot: a texture (R height, G foam), its middle and its size, and `step`, `shiftOrigin`, `dispose`. `ocean.attach(sim)` raises, lights and whitens the sea with it and switches off the drawn-on bow wave and wake (`staticWater`).
+
+#### A. The sea round her (GPU)
+1. **Grid.** A square of about 640 m round the ship, aligned with the world and moved along in whole steps of 32 texels, so nothing swims. 1024² on High and Ultra (0.6 m cells), 512² on Medium, off on Low. Fragment passes that write from one texture to another, so WebGL2 works as well as WebGPU. State: height *h* and surface potential *φ*, 32-bit float. Coarser copies (mips) may be 16-bit. The last 10 % at the edges is damped to zero.
+2. **Waves that spread as real ones do.** Each step: φ −= dt·(g·h + P), then h += dt·|k|φ. The operator |k| gives deep-water dispersion (long waves faster than short), and so the true Kelvin wake. It is approximated by a sum over octaves of differences of Gaussians, since ∫dσ/σ²·(1 − e^(−k²σ²/2)) is proportional to |k|. Those are read from a mip pyramid with a few taps a level. Stable from 1/60 s to 0.1 s. At higher time scales take several steps, at most 4 a frame, then let the rest go.
+3. **The ship pushes the water.** A pass works out, for 4 layers of depth, what share of each cell is filled by hull, from the hull's half-breadth texture (`hullTex`) and the matrix of each piece. Any attitude works, and so do broken pieces. The change since the last frame is a source of *h*; the deeper the layer, the more it is blurred (mip ∝ depth). Bow wave, shoulder trough, stern wave, and the waves from heaving, pitching, slamming, turning, launching lumps and plunging halves all come out of this one rule.
+4. **Waves hit her and come back.** Inside the hull *h* is drawn towards minus the surrounding wave height, which reflects waves off her side and leaves calm water in her lee. Steep water is limited and damped, so it never blows up.
+5. **Foam.** Two kinds: white water at the surface that dies in about 8 s (breaking slopes, water thrown against the plating), and the milky aerated wake that lasts about 60 s (from the screws, by thrust). Slight spreading. Written to G; B and A can carry the slopes for finer normals.
+6. **Spray.** A small pass reads height and vertical speed at about 64 points round her waterline. It is read back asynchronously, a frame or two late. Where water and plating meet fast, the existing `Effects` spray is thrown, sized by the speed. Green water over the bow when the crest stands above the rail: a sheet of foam on the deck, draining aft.
+7. **Other things that disturb it.** Explosions, falling funnels, thrown balls and wreckage are added as impulses. Later icebergs, calving lumps and the boats.
+8. **Back to the physics (last, and optional).** The same read-back gives a few hundred heights for the buoyancy, so pieces rock in each other's waves. It must not upset the calibrated resistance and turning circle: feed back only the part her own steady wave does not explain.
+
+#### B. The screws
+- Cavitation number at the blade tips: σ = (p₀ + ρgh − p_v) / (½ρV²), from revolutions and depth, which are already known. Below the threshold: thrust falls off (screws racing as the stern lifts), tip-vortex bubble trails, bubbles that rise and turn into the milky wake, and the crackle in the sound.
+
+#### C. Water inside her
+- **Amounts stay with `sim/Flooding.ts`** (openings, doors, weirs, spaces). It is tested and calibrated to 1912. Only where the water *is* within a space becomes dynamic.
+- **A shallow-water grid over the ship, in her own frame**, about 1.5–2 m cells, one layer for each flooded deck level (the tank top first, then the decks as they flood). Columns joined by pipes (virtual-pipe model), in the physics worker. Gravity is tilted with her, so water runs to the low side and the low end, and surges as she rolls. Walls at the bulkheads; doorways, stairs and torn bulkheads let it through. Sources at each breach, door and weir with exactly the flow the network gives. The volume of each space is corrected to the network's after every step.
+- **Drawn** as a surface fitted to the breadth of the hull, with sides down to the deck, in the cutaway and through holes. Jets from breaches are thrown particles by their flow and pressure, with foam where they land, and a sheet where water comes down a stair or over a bulkhead.
+- **Falls back** to today's plane-clipped bodies of water when she is tilted past about 30° or a space is nearly full. Cross-fade.
+- **Free surface in the stability:** the moving centre of the water goes to `MassModel` in place of the level-surface solution, limited so the slow sinking stays as it is.
+
+#### D. Settings, cost and order
+- A setting `water`: `static` or `simulated`, with the grid size, set by the presets and by hand. The loading screen compiles its shaders with the rest.
+- Budget: about 2 ms of GPU on High at 1080p on the development machine, 1 ms on Medium, under 0.5 ms of worker time for C. Measure each step; the adaptive resolution must not be what pays for it.
+- **Order.** (1) Grid, dispersion and one test impulse, checked against ω² = gk. (2) Ship source: check the Kelvin angle of 19.5° and the length of the stern waves, 2πV²/g (about 82 m at 22 kn). (3) Reflection and lee. (4) Foam. (5) Spray by read-back. (6) Screws. (7) Floodwater grid with volume tests, then jets. (8) Feedback to the physics.
+- **Done means:** at full ahead a bow wave and wake like the photographs; a storm sea that bursts on her bow; waves thrown back off her side; each preset within its budget; the 1912 scenario, speed trials and turning circle unchanged.
 
 ### Working rule: research before designing
 Before building anything whose real appearance or behaviour isn't certain, we search the web and check reputable sources first. That covers telegraph faces, wheelhouse layout, livery details, davit types, engine sounds, lifeboat procedures and so on. Good sources include encyclopedia-titanica, historical society archives, museum collections such as the Ulster Folk Museum and National Maritime Museum, Harland & Wolff drawings, and the British and US inquiry transcripts. Where sources disagree, the choice and its source are noted in the ship data.

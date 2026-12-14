@@ -251,23 +251,33 @@ export class Whistle {
 
   constructor(private audio: AudioEngine, freqs = [110, 138.6, 164.8], group: 'horns' = 'horns') {
     const ctx = audio.ctx;
-    this.em = new Emitter(audio, group, { refDistance: 40, rolloff: 1, maxDistance: 20000, propagationDelay: true });
+    this.em = new Emitter(audio, group, { refDistance: 260, rolloff: 1, maxDistance: 20000, propagationDelay: true });
     this.em.setLevel(1, 0.01);
     this.gate = ctx.createGain();
     this.gate.gain.value = 0;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 0.7;
+    // Three bells blown hard: the overtones that steam at full pressure gives, which is also what small speakers can
+    // reproduce of so deep a chord; and the note an octave down, felt more than heard.
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600; lp.Q.value = 0.5;
+    const drive = ctx.createWaveShaper(), curve = new Float32Array(1025);
+    for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(2.6 * (i / 512 - 1) + 0.25) - Math.tanh(0.25);
+    drive.curve = curve; drive.oversample = '2x';
+    const body = ctx.createBiquadFilter(); body.type = 'peaking'; body.frequency.value = 520; body.Q.value = 0.8; body.gain.value = 6;
+    const dc = ctx.createBiquadFilter(); dc.type = 'highpass'; dc.frequency.value = 35;
+    drive.connect(body).connect(dc).connect(lp);
+    const sub = ctx.createOscillator(), subG = ctx.createGain(); sub.frequency.value = freqs[0] / 2; subG.gain.value = 0.22; sub.connect(subG).connect(drive); sub.start();
+    this.oscs.push(sub);
     for (const f of freqs) {
       const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f;
       const vib = ctx.createOscillator(); vib.frequency.value = 4.5 + Math.random();
       const vg = ctx.createGain(); vg.gain.value = f * 0.003;
       vib.connect(vg).connect(o.frequency); vib.start();
-      const g = ctx.createGain(); g.gain.value = 0.22;
-      o.connect(g).connect(lp); o.start();
+      const g = ctx.createGain(); g.gain.value = 0.26;
+      o.connect(g).connect(drive); o.start();
       this.oscs.push(o);
     }
     const breath = audio.noiseSource(false, 1);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.6;
-    const bg = ctx.createGain(); bg.gain.value = 0.08;
+    const bg = ctx.createGain(); bg.gain.value = 0.16;
     breath.connect(bp).connect(bg).connect(this.gate);
     lp.connect(this.gate);
     this.gate.connect(this.em.input);
@@ -284,7 +294,7 @@ export class Whistle {
     g.setValueAtTime(g.value, t);
     if (on) {
       // Steam builds pressure: a short rise in level and pitch.
-      g.linearRampToValueAtTime(0.9, t + 0.35);
+      g.linearRampToValueAtTime(1.3, t + 0.3);
       for (const o of this.oscs) { o.detune.setValueAtTime(-60, t); o.detune.linearRampToValueAtTime(0, t + 0.4); }
       this.audio.caption('[Ship\'s whistle — deep triple chime]', 2.5);
     } else {

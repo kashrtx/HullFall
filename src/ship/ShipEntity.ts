@@ -311,7 +311,7 @@ export class ShipEntity {
    * they froze the frame for ≈ 0.4–0.75 s. Everything stays alive afterwards (only hidden), so the
    * renderer keeps the compiled variants (and later copies reuse them).
    */
-  warm(draw: () => void) {
+  async warm(draw: () => void | Promise<void>): Promise<void> {
     if (this.phys.broken) return;
     const spare = this.views.slice(1).map((v) => v.group);
     for (const g of spare) {
@@ -326,8 +326,8 @@ export class ShipEntity {
     const edge = this.torn.build(this.phys.hull, this.p.lengthBP / 2, 1, 1);
     g.add(edge);
     try {
-      draw();   // a real frame: shadow, reflection and post-processing passes build their variants too
-      this.cutaway.warmUp(draw);
+      await draw();   // a real frame: shadow, reflection and post-processing passes build their variants too
+      await this.cutaway.warmUp(draw);
     } finally {
       edge.visible = false;   // kept (hidden): its geometry layout is the one the break's fringes use
       for (const sg of spare) sg.visible = false;

@@ -72,6 +72,8 @@ export class CameraRig {
   underwater = false;
   /** Return true while keyboard input belongs to something else (e.g. the settings menu). */
   inputBlocked: () => boolean = () => false;
+  /** Takes the drawn camera over while set (the main menu's shots). */
+  cinema: ((dt: number, cam: THREE.PerspectiveCamera, ship: THREE.Object3D, focus: THREE.Vector3, world: CameraWorld) => void) | null = null;
   private look = { yaw: 0, pitch: -0.12 };
   private drag: { x: number; y: number } | null = null;
   /** Held camera actions → whether each came from the Shift+WASD alias. */
@@ -84,7 +86,7 @@ export class CameraRig {
   private chaseSpring = new Smooth3();
   private flyVel = new THREE.Vector3();
   private orbitOffset = new THREE.Vector3(-170, 55, 260).sub(new THREE.Vector3(134, 12, 0));
-  private blend = { t: 1, pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+  private blend = { t: 1, time: BLEND_TIME, pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
   private seaSmooth = 0;
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
@@ -173,9 +175,7 @@ export class CameraRig {
   set(m: CameraMode) {
     if (m === this.mode) return m;
     // Start the blend from what is on screen now.
-    this.blend.t = 0;
-    this.blend.pos.copy(this.camera.position);
-    this.blend.quat.copy(this.camera.quaternion);
+    this.blendFrom(BLEND_TIME);
     const rc = this.rigCam, c = this.controls;
     if (this.mode === 'orbit') this.orbitOffset.subVectors(rc.position, c.target);
     this.mode = m;
@@ -198,6 +198,17 @@ export class CameraRig {
     for (const cam of [this.camera, rc]) { cam.near = near; cam.updateProjectionMatrix(); }
     return m;
   }
+
+  /** Go from what is on the screen now to the view of the present mode. */
+  blendFrom(time: number) {
+    this.blend.t = 0;
+    this.blend.time = time;
+    this.blend.pos.copy(this.camera.position);
+    this.blend.quat.copy(this.camera.quaternion);
+  }
+
+  /** The drawn camera from what it follows. */
+  offset() { return this.camera.position.clone().sub(this.focus); }
 
   setAspect(aspect: number) {
     for (const c of [this.camera, this.rigCam]) { c.aspect = aspect; c.updateProjectionMatrix(); }
@@ -333,8 +344,9 @@ export class CameraRig {
 
     // Draw: follow the virtual camera, blending from the old view after a mode change.
     const cam = this.camera;
-    if (this.blend.t < 1) {
-      this.blend.t = Math.min(1, this.blend.t + dt / BLEND_TIME);
+    if (this.cinema) this.cinema(dt, cam, ship, this.focus, world);
+    else if (this.blend.t < 1) {
+      this.blend.t = Math.min(1, this.blend.t + dt / this.blend.time);
       const t = this.blend.t, e = t * t * t * (t * (t * 6 - 15) + 10); // smootherstep
       cam.position.lerpVectors(this.blend.pos, rc.position, e);
       cam.quaternion.slerpQuaternions(this.blend.quat, rc.quaternion, e);

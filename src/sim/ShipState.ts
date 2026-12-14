@@ -164,7 +164,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   for (let i = phys.breaks.length; i < s.brks.length; i++) {
     const b = s.brks[i];
     const n = phys.breaks.length;
-    phys.breakHull(s.simTime, b.x, b.hog, b.sev);
+    phys.breakHull(s.simTime, b.x, b.hog, b.sev, true);
     if (phys.breaks.length === n) break;   // refused (should not happen: same rules both sides)
   }
 

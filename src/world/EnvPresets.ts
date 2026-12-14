@@ -90,8 +90,10 @@ export function loadEnv(): { env: EnvSettings; sea: SeaState; clarity?: number; 
   let s: Partial<StoredEnv> | null = null;
   try { s = JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { s = null; }
   const num = (o: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)));
+  // (Kept from before there was a moon: the night of 1912 stays without one.)
+  const old = s?.preset === 'night1912' ? { moonPhase: 0.91 } : {};
   return {
-    env: { ...defaultEnv, ...num(s?.env as unknown as Record<string, unknown>) },
+    env: { ...defaultEnv, ...old, ...num(s?.env as unknown as Record<string, unknown>) },
     sea: { ...defaultSeaState, ...num(s?.sea as unknown as Record<string, unknown>) },
     clarity: typeof s?.clarity === 'number' ? s.clarity : undefined,
     seaFollowsWind: !!s?.seaFollowsWind,

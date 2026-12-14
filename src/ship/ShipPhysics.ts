@@ -61,6 +61,8 @@ export interface HullSegment {
   name: 'ship' | 'bow' | 'stern' | 'piece';
   body: RAPIER.RigidBody;
   collider: RAPIER.Collider;
+  /** Her upper works, as other pieces of her meet them (the sea floor does not: they fold under her). */
+  upper: RAPIER.Collider | null;
   mesh: TriMesh;
   solver: HydrostaticSolver;
   dyn: Hydrodynamics;
@@ -123,6 +125,18 @@ const WINCH_SPEED = 20;
 const OPEN_END_FILL = 4;
 /** Share of an open slice's volume the sea can fill (the rest is steel and fittings). */
 const OPEN_END_PERMEABILITY = 0.95;
+/** Head of water (m) over a space still holding air that its decks, hatches and casings cannot bear (estimate: built for a few metres). */
+const DECK_COLLAPSE_HEAD = 15;
+/** Righting arm (m) of a flooded wreck: boilers, engines and double bottom lie low, joinery and deckhouses high (estimate). */
+const WRECK_GZ = 1.5, WRECK_GZ_LONG = 5;
+/** Arm (m) by which a wreck standing on end topples, as the torn or crumpled end under it gives way (estimate). */
+const WRECK_TOPPLE = 30;
+/** Top of the deckhouses (m over the keel), and what her upper works run into: each other and hulls, not the sea floor (group 4). */
+const UPPER_TOP = 26, UPPER_GROUPS = 0x0002_0003, BED_GROUPS = 0x0004_0001;
+/** How far (rad) the two sides of a fracture can be pressed together before the plating there has crumpled solid. */
+const CRUSH_SHUT = 0.07;
+/** With the middle of both halves this far under (m), a broken hull's last hold on itself goes within this many seconds (estimate). */
+const KEEL_PARTS_DEPTH = 18, KEEL_PARTS_TIME = 6;
 /** Most pieces the hull can be in (each is a rigid body with its own buoyancy and drawing). */
 export const MAX_PIECES = 24;
 /** Shortest piece (m) a break can leave. */
@@ -360,18 +374,31 @@ export class ShipPhysics {
     // Sea floor: a flat static slab kept under the ship (the floating origin moves the ship, not it). Where the
     // ground is not flat, its own triangles are laid over it (layBed) and the slab waits below them.
     this.seabed = world.createCollider(
-      RAPIER.ColliderDesc.cuboid(30000, 50, 30000).setTranslation(0, -this.seabedDepth - 50, 0).setFriction(0.8).setRestitution(0),
+      RAPIER.ColliderDesc.cuboid(30000, 50, 30000).setTranslation(0, -this.seabedDepth - 50, 0).setCollisionGroups(BED_GROUPS).setFriction(0.8).setRestitution(0),
     );
     this.segments = [this.makeSegment('ship', body, coarse.closed, -hull.counterLength, p.lengthBP, mass, new Hydrodynamics(this.dynParams))];
     this.applyMassProps();
   }
 
   private makeSegment(name: HullSegment['name'], body: RAPIER.RigidBody, mesh: TriMesh, xa: number, xb: number, mass: MassModel, dyn: Hydrodynamics): HullSegment {
-    const cd = RAPIER.ColliderDesc.convexHull(mesh.positions) ?? RAPIER.ColliderDesc.cuboid((xb - xa) / 2, 10, this.p.beam / 2);
+    // (Her steel runs to the fracture, though what keeps her afloat may stop at the bulkhead before it.)
+    const solid = name === 'ship' ? mesh.positions : buildSegmentMesh(this.hull.toOffsets(40, 12, undefined, [], [xa, xb])).positions;
+    const cd = RAPIER.ColliderDesc.convexHull(solid) ?? RAPIER.ColliderDesc.cuboid((xb - xa) / 2, 10, this.p.beam / 2);
     cd.setDensity(0).setFriction(0.6).setRestitution(0)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(1e6);
     const collider = this.world.createCollider(cd, body);
-    return { name, body, collider, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, xa, xb, ends: null };
+    let upper: RAPIER.Collider | null = null;
+    if (name !== 'ship') {
+      const pts: number[] = [];
+      const x0 = Math.max(xa, 40), x1 = Math.min(xb, 205);
+      if (x1 - x0 > 4) for (let i = 0; i <= 8; i++) {
+        const x = x0 + ((x1 - x0) * i) / 8, y = this.hull.top(x) - 1, h = this.hull.halfBreadth(x, y);
+        for (const z of [h, -h]) pts.push(x, y, z, x, Math.max(this.profile.topY(x), UPPER_TOP), z * 0.92);
+      }
+      const ud = pts.length ? RAPIER.ColliderDesc.convexHull(new Float32Array(pts)) : null;
+      if (ud) upper = this.world.createCollider(ud.setDensity(0).setFriction(0.6).setRestitution(0).setCollisionGroups(UPPER_GROUPS), body);
+    }
+    return { name, body, collider, upper, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, xa, xb, ends: null };
   }
 
   get compartments() { return this.flooding.comps; }
@@ -603,6 +630,44 @@ export class ShipPhysics {
     return { pos: sg.body.translation(), rot: sg.body.rotation() as Quat };
   }
 
+  /**
+   * Air does not hold a sunken ship up for long. Once the sea stands this high over a space still holding some, its decks
+   * and hatches are stove in and it fills within seconds (as the stern of 1912 did on her way down).
+   */
+  private stoveIn(simTime: number) {
+    const fl = this.flooding;
+    this.compartments.forEach((c, i) => {
+      if (fl.state[i].volume > 0.97 * c.capacity) return;
+      const sg = this.segments[fl.segOf?.[i] ?? 0], x = (c.xAft + c.xFwd) / 2, top = this.hull.top(x) - 0.5;
+      const p = sg.body.translation(), y = rotate(sg.body.rotation() as Quat, v3(x, top, 0)).y + p.y;
+      const label = `Stove in by the pressure: ${c.name}`;
+      if (-y < DECK_COLLAPSE_HEAD || fl.openings.some((o) => o.label === label)) return;
+      fl.addBreach(i, v3(x, top, 0), Math.max(8, c.capacity / 60), label, simTime);
+      this.damage.crush({ x, y: top, z: 0, dx: 0, dy: -1, dz: 0, depth: 2.2, radius: Math.min(9, (c.xFwd - c.xAft) / 2) });
+    });
+  }
+
+  /**
+   * A wreck under water, `weight` (N) heavier than what it displaces. Its heavy parts lie low, so it turns keel down as it
+   * falls; and standing on the sea floor on one end it does not stay there: what it stands on folds up, and it comes down.
+   */
+  private fallOver(sg: HullSegment, com: Vec3, weight: number) {
+    if (weight <= 0) return;
+    const r = sg.body.rotation() as Quat, f = rotate(r, v3(1, 0, 0)), u = rotate(r, v3(0, 1, 0));
+    // What turns her deck to the sky: about her length only (roll), and about any level line.
+    const ax = -u.z, az = u.x, roll = ax * f.x + az * f.z;
+    const a = weight * WRECK_GZ * roll, b = weight * WRECK_GZ_LONG;
+    let x = f.x * a + (ax - f.x * roll) * b, y = f.y * a - f.y * roll * b, z = f.z * a + (az - f.z * roll) * b;
+    const steep = Math.min(1, Math.max(0, (Math.abs(f.y) - 0.25) / 0.35)), l = Math.hypot(ax, az), L = (sg.xb - sg.xa) / 2;
+    if (steep > 0 && l > 1e-3 && L > 15) {
+      const low = com.y - L * Math.abs(f.y) - this.p.hullSideTop * 0.5 * Math.abs(u.y);
+      // (Or on another piece of her.)
+      const v = sg.body.linvel();
+      if (low < this.groundY(com.x, com.z) + 8 || Math.hypot(v.x, v.y, v.z) < 1.5) { const t = (weight * WRECK_TOPPLE * steep) / l; x += ax * t; z += az * t; }
+    }
+    sg.body.addTorque({ x, y, z }, true);
+  }
+
   /** One physics step's worth of fluid work: flooding, mass update, loads. Call before world.step(). */
   preStep(dt: number, field: PressureField, simTime: number) {
     this.tick++;
@@ -618,6 +683,7 @@ export class ShipPhysics {
     }
     this.obstacles.step(dt, simTime);
     const poses = this.segments.map((sg) => this.poseOf(sg));
+    if (this.flooding.damageTime !== null && this.tick % 10 === 0) this.stoveIn(simTime);
     this.flooding.step(dt, poses[0], field, simTime, poses);
     for (const sg of this.segments) {
       if (!sg.ends) continue;
@@ -639,6 +705,7 @@ export class ShipPhysics {
       sg.body.resetTorques(false);
       sg.body.addForce({ x: r.force.x + d.force.x, y: r.force.y + d.force.y, z: r.force.z + d.force.z }, true);
       sg.body.addTorque({ x: r.torque.x + d.torque.x, y: r.torque.y + d.torque.y, z: r.torque.z + d.torque.z }, true);
+      if (com.y < -12) this.fallOver(sg, com, mp.mass * G - r.force.y);
     }
 
     // Longitudinal strength: shear, bending and stress along the hull; failure forms a hinge.
@@ -885,6 +952,8 @@ export class ShipPhysics {
       const into = rotateInv(rot, up), depth = crushDepth(E, x1 - x0);
       if (depth > 0.1) this.damage.crush({ x: mid.x, y: mid.y, z: mid.z, dx: into.x, dy: into.y, dz: into.z, depth: Math.min(depth, 12), radius: 5 + (x1 - x0) / 2 });
       for (const f of this.onSeabedImpact) f(pts[0], E);
+      // No double bottom holds two halves of a ship together through a blow like that.
+      if (E > 5e8) for (const b of this.breaks) if (b.joint && (Math.abs(b.x - sg.xa) < 0.01 || Math.abs(b.x - sg.xb) < 0.01)) b.dbOverload = Infinity;
   }
   /** Force between the (whole) hull and rough ground this step (N), and as the girder feels it. */
   private pressing = 0;
@@ -1166,7 +1235,7 @@ export class ShipPhysics {
    * you like, down to pieces of MIN_PIECE metres. The piece forward of each new fracture keeps its
    * rigid body; the after part gets a new one.
    */
-  breakHull(simTime: number, atX?: number, hogging?: boolean, severed?: number) {
+  breakHull(simTime: number, atX?: number, hogging?: boolean, severed?: number, exact = false) {
     if (this.segments.length >= MAX_PIECES) return;
     if (this.broken && atX === undefined) return;   // only the first break picks its own place
     const g = this.girder, L = this.p.lengthBP, hull = this.hull;
@@ -1181,7 +1250,8 @@ export class ShipPhysics {
     if (atX === undefined && cut >= CLEAN_CUT) want = Math.max(-hull.counterLength + MIN_PIECE, Math.min(L - MIN_PIECE, this.cutCentre(want)));
     const bh = this.flooding.bulkheads.reduce((a, b) => (Math.abs(b.x - want) < Math.abs(a.x - want) ? b : a));
     // Within a couple of metres of a bulkhead it goes at the bulkhead (keeps compartments whole).
-    const xb = Math.abs(bh.x - want) < (cut >= CLEAN_CUT ? BULKHEAD_SNAP_CUT : BULKHEAD_SNAP) ? bh.x : want;
+    // (`exact`: the place has been settled already, by the physics this ship is the picture of.)
+    const xb = !exact && Math.abs(bh.x - want) < (cut >= CLEAN_CUT ? BULKHEAD_SNAP_CUT : BULKHEAD_SNAP) ? bh.x : want;
     const S = this.segmentAt(xb);
     if (xb - S.xa < MIN_PIECE || S.xb - xb < MIN_PIECE) return;
     const hog = hogging ?? (atX !== undefined ? true : this.crack?.hog ?? g.hogging);
@@ -1193,6 +1263,7 @@ export class ShipPhysics {
     const pos = body.translation(), rot = body.rotation() as Quat;
 
     this.world.removeCollider(S.collider, false);
+    if (S.upper) this.world.removeCollider(S.upper, false);
     const aftBody = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(rot).setCanSleep(false),
     );
@@ -1219,11 +1290,11 @@ export class ShipPhysics {
     for (const b of this.breaks) {
       if (!b.joint || Math.abs(b.x - S.xa) > 0.01) continue;
       this.world.removeImpulseJoint(b.joint, true);
-      b.joint = this.makeHingeJoint(b.x, b.hingeY);
+      b.joint = this.makeHingeJoint(b.x, b.hingeY, b.hog);
     }
 
     const hingeY = hog ? hull.bottom(xb) : hull.top(xb);
-    const joint = this.makeHingeJoint(xb, hingeY);
+    const joint = this.makeHingeJoint(xb, hingeY, hog);
 
     // The tear lets the sea into the compartments either side of the break.
     const iBow = this.compartments.findIndex((c) => c.xAft <= xb + 0.01 && c.xFwd > xb + 0.01);
@@ -1317,11 +1388,13 @@ export class ShipPhysics {
   }
 
   /** Hinge between the pieces either side of x (their frames are both the ship's frame). */
-  private makeHingeJoint(x: number, y: number) {
+  private makeHingeJoint(x: number, y: number, hog: boolean) {
     const fore = this.segmentAt(x + 0.01), aft = this.segmentAt(x - 0.01);
     const anchor = { x, y, z: 0 };
     const j = this.world.createImpulseJoint(RAPIER.JointData.revolute(anchor, anchor, { x: 0, y: 0, z: 1 }), fore.body, aft.body, true);
     j.setContactsEnabled(false);
+    // The cut faces stand against each other: it opens, but shuts no further than plating crumples. (+ is the after end down.)
+    (j as RAPIER.RevoluteImpulseJoint).setLimits(hog ? -CRUSH_SHUT : -2.6, hog ? 2.6 : CRUSH_SHUT);
     return j;
   }
 
@@ -1353,6 +1426,11 @@ export class ShipPhysics {
     }
     if (!hb.joint) return 0;
 
+    // Both halves under: each goes down its own way, tumbling and flooding, and what still joins them is worried through.
+    if (this.worldCom(bow).y < -KEEL_PARTS_DEPTH && this.worldCom(stern).y < -KEEL_PARTS_DEPTH) {
+      hb.sev = Math.min(1, hb.sev + dt / KEEL_PARTS_TIME);
+      hb.dbOverload += (DOUBLE_BOTTOM_ENDURANCE * dt) / KEEL_PARTS_TIME;
+    }
     const g = this.girder;
     const axis = rotate(qb, v3(0, 0, 1));
     if (!hb.separated) {
@@ -1425,6 +1503,7 @@ export class ShipPhysics {
     for (const sg of this.segments.slice(1)) this.world.removeRigidBody(sg.body);
     const bow = this.segments[0];
     this.world.removeCollider(bow.collider, false);
+    if (bow.upper) this.world.removeCollider(bow.upper, false);
     const mass = new MassModel(this.baseMass, this.addedInertia);
     this.segments = [this.makeSegment('ship', bow.body, this.closedMesh, -this.hull.counterLength, this.p.lengthBP, mass, new Hydrodynamics(this.dynParams))];
     this.breaks = [];
