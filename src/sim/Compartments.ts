@@ -10,12 +10,19 @@ import { DECK_HEIGHTS, type BulkheadDef, type CompartmentDef } from '../ship/tit
  * over the bulkhead top.
  *
  * Interior volume is represented by a weighted point cloud (weight = cell volume × permeability).
- * For any attitude the level of a given water volume is found by binning the points by world height,
- * which handles heel, trim, and even a capsized hull without special cases.
+ * For any attitude the level of a given water volume is found by filling the cells from below, which
+ * handles heel, trim, and even a capsized hull without special cases.
  */
 export interface CompartmentGeom extends CompartmentDef {
   /** Per point (stride 6): x, y, z, weight (m³ of floodable space), cell height, cell width. Ship frame. */
   points: Float32Array;
+  /**
+   * The same cells by rows across the ship (stride 7): x, y, weight of one cell, cell height, cell width,
+   * number of cells, z of the first (the row runs symmetrically to −z). See solveLevel.
+   */
+  rows: Float64Array;
+  /** Centroid of the whole space (weighted). */
+  centroid: { x: number; y: number; z: number };
   /** Cell length along x (uniform per compartment). */
   cellDx: number;
   capacity: number;
@@ -57,7 +64,8 @@ export function buildCompartments(
     const bA = d.bulkheadAft ? byLetter.get(d.bulkheadAft)! : null;
     const bF = d.bulkheadFwd ? byLetter.get(d.bulkheadFwd)! : null;
     const wtTop = Math.min(bA?.topY ?? Infinity, bF?.topY ?? Infinity);
-    const pts: number[] = [];
+    const pts: number[] = [], rows: number[] = [];
+    let mx = 0, my = 0;
     let cap = 0, wtCap = 0;
     const nx = Math.max(2, Math.ceil((d.xFwd - d.xAft) / res.dx));
     const dx = (d.xFwd - d.xAft) / nx;
@@ -76,6 +84,8 @@ export function buildCompartments(
         const rowVol = 2 * hb * dx * dy * perm;
         const nz = Math.max(1, Math.round((2 * hb) / res.dz));
         const w = rowVol / nz;
+        rows.push(x, y, w, dy, (2 * hb) / nz, nz, -hb + hb / nz);
+        mx += rowVol * x; my += rowVol * y;
         for (let k = 0; k < nz; k++) {
           const z = -hb + ((k + 0.5) / nz) * 2 * hb;
           pts.push(x, y, z, w, dy, (2 * hb) / nz);
@@ -84,7 +94,7 @@ export function buildCompartments(
         if (y < wtTop) wtCap += rowVol;
       }
     }
-    return { ...d, points: new Float32Array(pts), cellDx: dx, capacity: cap, watertightCapacity: wtCap, floorY };
+    return { ...d, points: new Float32Array(pts), rows: new Float64Array(rows), centroid: { x: mx / cap, y: my / cap, z: 0 }, cellDx: dx, capacity: cap, watertightCapacity: wtCap, floorY };
   });
   return { compartments, bulkheads: bgeom };
 }
@@ -101,70 +111,77 @@ export interface LevelSolution {
   minY: number; maxY: number;
 }
 
-const BINS = 128;
-const binW = new Float64Array(BINS);
-const binX = new Float64Array(BINS);
-const binY = new Float64Array(BINS);
-const binZ = new Float64Array(BINS);
-let worldY = new Float64Array(0);
-let halfExt = new Float64Array(0);
-const STRIDE = 6;
+const ROW = 7;
+// Sums below a level (filled by `below`).
+let bV = 0, bA = 0, bX = 0, bY = 0, bZ = 0;
 
 /**
- * Free surface for `volume` m³ of water given the ship's attitude.
+ * Space below world height L (relative to the ship-frame origin): volume, dV/dL and first moments.
+ * A cell fills evenly over the height it spans at this attitude. Rows wholly under or wholly dry are
+ * taken in one go; only those the surface cuts are looked at cell by cell.
+ */
+function below(c: CompartmentGeom, up: { x: number; y: number; z: number }, L: number) {
+  const R = c.rows, ux = up.x, uy = up.y, uz = up.z;
+  const ax = Math.abs(ux) * c.cellDx, ay = Math.abs(uy), az = Math.abs(uz);
+  let V = 0, A = 0, X = 0, Y = 0, Z = 0;
+  for (let o = 0; o < R.length; o += ROW) {
+    const e2 = ax + ay * R[o + 3] + az * R[o + 4];          // height one cell spans
+    const n = R[o + 5], z0 = R[o + 6], w = R[o + 2];
+    const mid = ux * R[o] + uy * R[o + 1] - e2 / 2, half = az * -z0;
+    if (mid - half >= L) continue;
+    if (mid + half + e2 <= L) { const W = w * n; V += W; X += W * R[o]; Y += W * R[o + 1]; continue; }
+    const dz = R[o + 4], inv = 1 / e2;
+    let sum = 0, sz = 0;
+    for (let k = 0, z = z0; k < n; k++, z += dz) {
+      const f = (L - (mid + uz * z)) * inv;
+      if (f <= 0) continue;
+      if (f >= 1) { sum += 1; sz += z; } else { sum += f; sz += z * f; A += w * inv; }
+    }
+    V += w * sum; X += w * sum * R[o]; Y += w * sum * R[o + 1]; Z += w * sz;
+  }
+  bV = V; bA = A; bX = X; bY = Y; bZ = Z;
+}
+
+/**
+ * Free surface for `volume` m³ of water given the ship's attitude. Newton's method on the filled
+ * volume (rising and piecewise linear in the level), kept inside a bracket; it starts from the last
+ * level in `out`, so it usually takes two or three passes.
  * @param up world "up" expressed in the ship frame (unit vector)
  * @param originY world height of the ship-frame origin
  */
 export function solveLevel(c: CompartmentGeom, volume: number, up: { x: number; y: number; z: number }, originY: number, out: LevelSolution): LevelSolution {
-  const P = c.points;
-  const n = P.length / STRIDE;
-  if (worldY.length < n) { worldY = new Float64Array(n); halfExt = new Float64Array(n); }
+  const R = c.rows;
   const ax = Math.abs(up.x) * c.cellDx, ay = Math.abs(up.y), az = Math.abs(up.z);
   let mn = Infinity, mx = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const o = i * STRIDE;
-    const y = up.x * P[o] + up.y * P[o + 1] + up.z * P[o + 2] + originY;
-    // Each point stands for a cell; its vertical extent in the world depends on attitude.
-    const e = 0.5 * (ax + ay * P[o + 4] + az * P[o + 5]);
-    worldY[i] = y; halfExt[i] = e;
+  for (let o = 0; o < R.length; o += ROW) {
+    const y = up.x * R[o] + up.y * R[o + 1], e = az * -R[o + 6] + 0.5 * (ax + ay * R[o + 3] + az * R[o + 4]);
     if (y - e < mn) mn = y - e;
     if (y + e > mx) mx = y + e;
   }
-  out.minY = mn; out.maxY = mx;
+  const last = out.level - originY;
+  out.minY = mn + originY; out.maxY = mx + originY;
   if (volume <= 1e-6) {
-    out.level = mn; out.cx = out.cy = out.cz = 0; out.surfaceArea = 0;
+    out.level = out.minY; out.cx = out.cy = out.cz = 0; out.surfaceArea = 0;
     return out;
   }
-  binW.fill(0); binX.fill(0); binY.fill(0); binZ.fill(0);
-  const bw = (mx - mn) / BINS;
-  // Spread each cell's volume uniformly over the bins its vertical extent covers.
-  for (let i = 0; i < n; i++) {
-    const o = i * STRIDE;
-    const lo = (worldY[i] - halfExt[i] - mn) / bw, hi = (worldY[i] + halfExt[i] - mn) / bw;
-    const w = P[o + 3], span = Math.max(1e-9, hi - lo);
-    const b0 = Math.max(0, Math.floor(lo)), b1 = Math.min(BINS - 1, Math.floor(hi));
-    for (let b = b0; b <= b1; b++) {
-      const f = (Math.min(hi, b + 1) - Math.max(lo, b)) / span;
-      if (f <= 0) continue;
-      const wf = w * f;
-      binW[b] += wf; binX[b] += wf * P[o]; binY[b] += wf * P[o + 1]; binZ[b] += wf * P[o + 2];
-    }
+  if (volume >= c.capacity * (1 - 1e-9)) {
+    out.level = out.maxY; out.cx = c.centroid.x; out.cy = c.centroid.y; out.cz = c.centroid.z; out.surfaceArea = 0;
+    return out;
   }
-  let acc = 0, sx = 0, sy = 0, sz = 0;
-  for (let b = 0; b < BINS; b++) {
-    if (acc + binW[b] >= volume && binW[b] > 0) {
-      const f = (volume - acc) / binW[b];
-      out.level = mn + (b + f) * bw;
-      sx += binX[b] * f; sy += binY[b] * f; sz += binZ[b] * f;
-      out.cx = sx / volume; out.cy = sy / volume; out.cz = sz / volume;
-      out.surfaceArea = binW[b] / bw;
-      return out;
-    }
-    acc += binW[b]; sx += binX[b]; sy += binY[b]; sz += binZ[b];
+  let lo = mn, hi = mx;
+  let L = last > mn && last < mx ? last : mn + (mx - mn) * (volume / c.capacity);
+  const tol = 1e-7 * c.capacity;
+  for (let it = 0; it < 60; it++) {
+    below(c, up, L);
+    const err = volume - bV;
+    if (Math.abs(err) <= tol || hi - lo < 1e-9) break;
+    if (err > 0) lo = L; else hi = L;
+    const next = bA > 1e-9 ? L + err / bA : NaN;
+    L = next > lo && next < hi ? next : (lo + hi) / 2;
   }
-  // Completely full.
-  out.level = mx;
-  out.cx = sx / acc; out.cy = sy / acc; out.cz = sz / acc;
-  out.surfaceArea = 0;
+  out.level = L + originY;
+  const V = Math.max(bV, 1e-12);
+  out.cx = bX / V; out.cy = bY / V; out.cz = bZ / V;
+  out.surfaceArea = bA;
   return out;
 }

@@ -34,8 +34,27 @@ export const defaultSeaState: SeaState = {
   seed: 1912,
 };
 
+const INV_TAU = 1 / (2 * Math.PI);
+/**
+ * cos(2π·q) to 6·10⁻⁸. The wave sums are the hottest code in the game (every hull vertex, every step),
+ * and Math.cos costs several times this.
+ */
+function cosTurns(q: number): number {
+  q -= Math.floor(q + 0.5);
+  const s = 0.25 - (q < 0 ? -q : q), x = s * 6.283185307179586, x2 = x * x;
+  return x * (1 + x2 * (-1.6666666666666666e-1 + x2 * (8.333333333333333e-3 + x2 * (-1.984126984126984e-4 + x2 * (2.7557319223985893e-6 - x2 * 2.505210838544172e-8)))));
+}
+/** e^(−u) for u = i / DECAY_N, read with linear interpolation (relative error < 2·10⁻⁶). */
+const DECAY_N = 256, DECAY_MAX = 16;
+const DECAY = Float64Array.from({ length: DECAY_N * DECAY_MAX + 2 }, (_, i) => Math.exp(-i / DECAY_N));
+
 export class WaveField {
   comps: WaveComponent[] = [];
+  /** The components in flat arrays, in turns instead of radians: wavenumber along x and z, phase at `atT`. */
+  private a = new Float64Array(0); private k = new Float64Array(0);
+  private kx = new Float64Array(0); private kz = new Float64Array(0); private ph = new Float64Array(0);
+  private atT = NaN;
+  private kMin = 0;
   /** Σ|amp|: no crest can rise above this (fast path for points clear of the water). */
   private maxAmp = 0;
   state: SeaState;
@@ -55,6 +74,20 @@ export class WaveField {
   rebuild() {
     this.build();
     this.maxAmp = this.comps.reduce((a, c) => a + Math.abs(c.amp), 0);
+    const cs = this.comps;
+    this.a = Float64Array.from(cs, (c) => c.amp);
+    this.k = Float64Array.from(cs, (c) => c.k);
+    this.kx = Float64Array.from(cs, (c) => c.k * c.dx * INV_TAU);
+    this.kz = Float64Array.from(cs, (c) => c.k * c.dz * INV_TAU);
+    this.ph = new Float64Array(cs.length);
+    this.kMin = cs.reduce((m, c) => Math.min(m, c.k), Infinity);
+    this.atT = NaN;
+  }
+
+  /** Phases at time t (kept until the time or the waves change). */
+  private phases(t: number) {
+    this.atT = t;
+    this.comps.forEach((c, i) => { const q = (c.phase - c.omega * t) * INV_TAU; this.ph[i] = q - Math.floor(q); });
   }
 
   private build() {
@@ -96,16 +129,15 @@ export class WaveField {
     this.origin.x += dx;
     this.origin.z += dz;
     for (const c of this.comps) c.phase += c.k * (c.dx * dx + c.dz * dz);
+    this.atT = NaN;
   }
 
   /** Surface elevation at world (x, z) and time t. */
   height(x: number, z: number, t: number, fade = 1): number {
+    if (t !== this.atT) this.phases(t);
+    const { a, kx, kz, ph } = this;
     let h = 0;
-    const cs = this.comps;
-    for (let i = 0; i < cs.length; i++) {
-      const c = cs[i];
-      h += c.amp * Math.cos(c.k * (c.dx * x + c.dz * z) - c.omega * t + c.phase);
-    }
+    for (let i = 0; i < a.length; i++) h += a[i] * cosTurns(kx[i] * x + kz[i] * z + ph[i]);
     return h * fade;
   }
 
@@ -116,16 +148,20 @@ export class WaveField {
    * Positive ⇔ the point is under water.
    */
   pressureHead(x: number, y: number, z: number, t: number): number {
-    const cs = this.comps;
     // Above every possible crest (most of a floating hull): dry, no wave sum needed.
     if (y > this.maxAmp) return -y;
     if (y > 0) return this.height(x, z, t) - y;
     let h = -y;
-    for (let i = 0; i < cs.length; i++) {
-      const c = cs[i];
-      const a = c.amp * Math.exp(c.k * y);
-      if (a < 1e-4) continue; // short waves die out with depth
-      h += a * Math.cos(c.k * (c.dx * x + c.dz * z) - c.omega * t + c.phase);
+    if (-y * this.kMin > 10) return h; // deeper than any of the waves reach
+    if (t !== this.atT) this.phases(t);
+    const { a, k, kx, kz, ph } = this;
+    for (let i = 0; i < a.length; i++) {
+      const u = -k[i] * y * DECAY_N;
+      if (u >= DECAY_N * DECAY_MAX) continue;
+      const j = u | 0, e = DECAY[j];
+      const amp = a[i] * (e + (DECAY[j + 1] - e) * (u - j));
+      if (amp < 1e-4) continue; // short waves die out with depth
+      h += amp * cosTurns(kx[i] * x + kz[i] * z + ph[i]);
     }
     return h;
   }

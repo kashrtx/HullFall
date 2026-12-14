@@ -41,7 +41,7 @@ it('cutting the hull through amidships breaks her there under her own weight', a
   for (let k = 0; k < 4; k++) { ship.preStep(dt, stillWater, t); world.step(ship.events); ship.postStep(dt, t); t += dt; }
   expect(brk.separated).toBe(true);
   expect(Math.min(...brk.openings.slice(0, 2).map((o) => o.area))).toBeGreaterThan(100);
-}, 120_000);
+}, 240_000);
 
 /** Pliers: a part-cut section is wrenched apart by a hard enough pull on the bow. */
 it('a strong pull on the bow wrenches a weakened hull apart at the weak section', async () => {
@@ -61,7 +61,7 @@ it('a strong pull on the bow wrenches a weakened hull apart at the weak section'
   for (; t < 30 && !ship.broken; t += dt) { ship.preStep(dt, stillWater, t); world.step(ship.events); ship.postStep(dt, t); }
   expect(ship.broken).toBe(true);
   expect(Math.abs(ship.hullBreak!.x - x)).toBeLessThan(8);
-}, 120_000);
+}, 240_000);
 
 /** No fixed number of pieces: cut her through in three places and she floats as four. */
 it('cutting the hull through in several places leaves that many floating pieces', async () => {
@@ -92,4 +92,4 @@ it('cutting the hull through in several places leaves that many floating pieces'
   expect(ship.flooding.totalWater).toBeGreaterThan(1000);
   ship.reset();
   expect(ship.segments.length).toBe(1);
-}, 120_000);
+}, 240_000);

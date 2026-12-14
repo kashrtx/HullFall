@@ -7,18 +7,22 @@ import type { Effects } from '../render/Effects';
 import type { WorldSounds } from '../audio/WorldSounds';
 import { DEFAULT_ICE_ENERGY_PER_M } from '../sim/HullDamage';
 import { v3 } from '../core/math';
+import type { FittingHit } from '../render/cut/Fittings';
+import { Thrown, type Ball } from '../render/Thrown';
+import { inAperture } from '../render/ShipVisuals';
 
-export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull';
-export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull'];
+export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw';
+export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw'];
 const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = {
   none: { icon: '🖐', name: 'Camera', help: 'No tool — drag to orbit.' },
-  hammer: { icon: '🔨', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Batter a funnel or mast and it comes off.' },
-  slicer: { icon: '✂', name: 'Slicer', help: 'Cuts as you drag, wherever the blade goes: along the hull it cuts a slit (across a bulkhead it cuts into both compartments). Drag across the deck to sever it; cut deck and sides through and she parts there at once. Drag across a funnel or mast to cut it down.' },
-  explosion: { icon: '💥', name: 'Explosion', help: 'Click to detonate a charge on (or off) the hull, on the deck or on a funnel or mast. Below the waterline it acts like a mine or torpedo. It dents and tears the plating, blows holes in the deck, weakens the hull girder (big enough, and she breaks) and throws off funnels and masts nearby.' },
+  hammer: { icon: '🔨', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Boats, ventilators, davits and the like are knocked off; batter a funnel or mast and it comes down.' },
+  slicer: { icon: '✂', name: 'Slicer', help: 'Cuts everything the blade crosses as you drag: hull plating (across a bulkhead it opens both compartments), decks, deckhouses, boats, cranes, rails, wires, funnels, masts, the screws and the rudder. What is left hanging falls. Cut deck and both sides through and she parts there at once. Click a small fitting to snip it off.' },
+  explosion: { icon: '💥', name: 'Explosion', help: 'Click to detonate a charge on (or off) the hull, on the deck or on a funnel or mast. Below the waterline it acts like a mine or torpedo. It dents and tears the plating, blows holes in the decks and houses, weakens the hull girder (big enough, and she breaks) and throws off whatever stands nearby.' },
   ice: { icon: '🧊', name: 'Ice', help: 'Drag along the hull: an iceberg spur grinding past, springing seams along its track (the 1912 damage mode).' },
   flood: { icon: '🌊', name: 'Flood', help: 'Click the hull to pour water into that compartment; click again to stop.' },
   drain: { icon: '🪣', name: 'Drain', help: 'Click the hull to pump that compartment out; click again to stop.' },
-  pull: { icon: '🪝', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it), a funnel or a mast and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels and masts are torn off.' },
+  pull: { icon: '🪝', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it) or anything on it and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels, masts, boats and fittings are torn off. Grab a thrown steel ball, even one lodged in her, and swing it: a wrecking ball.' },
+  throw: { icon: '🎳', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper.' },
 };
 
 const CSS = `
@@ -58,11 +62,17 @@ const PARAMS: Partial<Record<ToolId, Param[]>> = {
   ],
   flood: [{ key: 'floodRate', label: 'Inflow', min: 0.05, max: 60, log: true, fmt: (v) => `${v.toFixed(2)} m³/s` }],
   drain: [{ key: 'drainRate', label: 'Pump rate', min: 0.05, max: 60, log: true, fmt: (v) => `${v.toFixed(2)} m³/s` }],
+  throw: [
+    { key: 'throwMass', label: 'Weight', min: 1e4, max: 2e7, log: true, fmt: (v) => `${v < 1e6 ? (v / 1e3).toFixed(0) : (Math.round(v / 1e5) * 100).toLocaleString('en')} t` },
+    { key: 'throwSpeed', label: 'Speed', min: 5, max: 150, log: true, fmt: (v) => `${v.toFixed(0)} m/s` },
+  ],
   pull: [{ key: 'pullForce', label: 'Winch force', min: 0.1e6, max: 600e6, log: true, fmt: (v) => `${(v / 1e6).toFixed(v < 1e6 ? 2 : 1)} MN` }],
 };
 
-/** What the pointer is on: the hull side, the deck (or the houses on it), or a funnel or mast. */
-interface Hit { world: THREE.Vector3; local: THREE.Vector3; normal: THREE.Vector3; normalLocal: THREE.Vector3; side: number; kind: 'hull' | 'deck' | 'part'; part: number; dist: number }
+/** What the pointer is on: the shell plating, a deck, or anything else on the ship (or cut off it). */
+interface Hit { world: THREE.Vector3; local: THREE.Vector3; normal: THREE.Vector3; normalLocal: THREE.Vector3; side: number; kind: 'hull' | 'deck' | 'part'; part: FittingHit | null; dist: number }
+/** Nothing on the ship is picked further off than this (m). */
+const FAR = 3000;
 
 /** Damage tools: toolbar + hull picking + actions. Everything goes through ShipPhysics/HullDamage. */
 export class Tools {
@@ -70,10 +80,12 @@ export class Tools {
   params: Record<string, number> = {
     hammerEnergy: 3e5, hammerRadius: 0.5, slitWidth: 0.05, charge: 200, standoff: 0,
     iceEnergy: DEFAULT_ICE_ENERGY_PER_M, iceRadius: 0.6, floodRate: 2, drainRate: 2, pullForce: 100e6,
+    throwMass: 2e6, throwSpeed: 35,
   };
   keepRope = false;
   /** Pliers clamp: the grip never tears out, so the hull bends, yields and snaps instead. */
   clampGrip = true;
+  readonly thrown: Thrown;
   readonly el: HTMLDivElement;
   private opts: HTMLDivElement;
   private tooltip: HTMLDivElement;
@@ -84,10 +96,17 @@ export class Tools {
   private hover: Hit | null = null;
   private nextHammer = 0;
   private dragPull: Pull | null = null;
-  /** Pliers on a funnel or mast: grip point and where the rope is hauled. */
-  private partPull: { i: number; grip: Hit; target: THREE.Vector3 } | null = null;
-  /** Slicer: where the blade last cut to (it cuts continuously as you drag). */
+  /** Pliers on something that stands on her: grip point and where the rope is hauled. */
+  private partPull: { grip: Hit; target: THREE.Vector3 } | null = null;
+  /** Slicer: where the blade last cut to (it cuts continuously as you drag), and last met a deck. */
   private sliceLast: Hit | null = null;
+  private sliceDeck: Hit | null = null;
+  /** The blade: the line of sight it last cut along, how far off the plating is there, how far it has come (px). */
+  private blade: { ray: THREE.Ray; far: number; x: number; y: number; moved: number; cut: boolean } | null = null;
+  /** Distance to the shell plating along the last pick. */
+  private hullFar = FAR;
+  /** Blows taken by things the hammer has not knocked off yet (J). */
+  private battered = new WeakMap<object, number>();
   private sliceSoundAt = 0;
   private pullPlane = new THREE.Plane();
   private cursor: THREE.Mesh;
@@ -95,9 +114,6 @@ export class Tools {
   private ropes = new THREE.Group();
   private statEl: HTMLDivElement | null = null;
   private iceSound = 0;
-  /** Marks on the deck (blast holes, cuts): they ride with the ship. */
-  private readonly deckMarks = new THREE.Group();
-  private readonly markMat = new THREE.MeshBasicMaterial({ color: 0x0b0908, transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
   onToolChange: ((t: ToolId) => void) | null = null;
   listener: () => THREE.Vector3 = () => new THREE.Vector3();
 
@@ -124,68 +140,52 @@ export class Tools {
     this.slitLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xff5040, depthTest: false }));
     this.slitLine.renderOrder = 10;
     this.slitLine.visible = false;
-    scene.add(this.slitLine, this.ropes);
+    this.thrown = new Thrown(ship, waves, effects, simTime, (r) => this.hitAlong(r));
+    this.thrown.onHit = (at, E) => {
+      this.sounds.impact(at, E, 'steel', this.listener());
+      if (E > 2e7) this.sounds.audio.caption('[Steel crumples]', 2);
+    };
+    scene.add(this.slitLine, this.ropes, this.thrown.group);
 
-    dom.addEventListener('pointerdown', (e) => this.onDown(e));
+    // (Before the camera's own handler: it is told here whether this press is its.)
+    dom.addEventListener('pointerdown', (e) => this.onDown(e), { capture: true });
     window.addEventListener('pointermove', (e) => this.onMove(e));
     window.addEventListener('pointerup', (e) => this.onUp(e));
+    window.addEventListener('pointercancel', () => this.letGo());
+    window.addEventListener('blur', () => this.letGo());
     this.ship.phys.onPullTear = (_p, w) => {
       this.sounds.impact(w, 5e7, 'steel', this.listener());
       this.sounds.audio.caption('[Plating tears away — rope parts]', 2.5);
     };
-    // Deck marks ride with the bow piece; cleared when the hull is repaired or the ship reset.
-    this.ship.group.add(this.deckMarks);
-    const warm = new THREE.Mesh(new THREE.CircleGeometry(0.01, 6), this.markMat);   // compiled up front, not at the first blast
-    warm.position.set(0, -50, 0);
-    this.deckMarks.add(warm);
-    this.ship.phys.damage.onVisual.push((v) => {
-      if (v.type !== 'reset') return;
-      for (const m of [...this.deckMarks.children]) if (m !== warm) { m.removeFromParent(); (m as THREE.Mesh).geometry.dispose(); }
-      for (const m of this.pieceMarks) { m.removeFromParent(); m.geometry.dispose(); }
-      this.pieceMarks = [];
-    });
     this.select('none');
   }
 
-  /** The piece of the ship carrying ship-frame x. */
-  private pieceAt(x: number): THREE.Object3D { return this.ship.groupAt(x); }
-
-  /** The piece group an object hangs under (the ship's own group if none). */
-  private pieceOf(o: THREE.Object3D | null): THREE.Object3D {
-    const groups = new Set<THREE.Object3D>(this.ship.pieceRefs().map((p) => p.g));
-    for (; o; o = o.parent) if (groups.has(o)) return o;
-    return this.ship.group;
+  /** The left button, pressed now, turns the view (no tool, a tool that works by a click, or nothing there to work on). */
+  leftTurns = true;
+  /** Pressed with a tool that works by a click: it works if the button comes up again in the same place. */
+  /** The thrown ball on the winch, and the plane it is hauled about in. */
+  private ballPull: Ball | null = null;
+  private press: { e: PointerEvent; x: number; y: number } | null = null;
+  private static readonly CLICK: readonly ToolId[] = ['explosion', 'flood', 'drain', 'throw'];
+  /** Hand this press of the left button to the camera, or keep it. */
+  private giveLeft(turn: boolean) {
+    this.leftTurns = turn;
+    this.controls.mouseButtons.LEFT = turn ? THREE.MOUSE.ROTATE : (null as unknown as THREE.MOUSE);
   }
-
-  /** A dark mark lying on the deck at ship-frame p (a blast hole) or along a → b (a cut). */
-  private markDeck(a: THREE.Vector3, b: THREE.Vector3 | null, size: number) {
-    let g: THREE.BufferGeometry;
-    if (b) {
-      const len = a.distanceTo(b);
-      g = new THREE.PlaneGeometry(len, Math.max(0.08, size), 1, 1).rotateX(-Math.PI / 2).rotateY(-Math.atan2(b.z - a.z, b.x - a.x));
-      g.translate((a.x + b.x) / 2, Math.max(a.y, b.y) + 0.06, (a.z + b.z) / 2);
-    } else {
-      g = new THREE.CircleGeometry(size, 24).rotateX(-Math.PI / 2).translate(a.x, a.y + 0.06, a.z);
-    }
-    // On the piece carrying it (each piece has its own frame once she is in pieces).
-    const m = new THREE.Mesh(g, this.markMat);
-    const piece = this.pieceAt(b ? (a.x + b.x) / 2 : a.x);
-    if (piece === this.ship.group) this.deckMarks.add(m);
-    else { piece.add(m); this.pieceMarks.push(m); }
-  }
-  /** Deck marks made on pieces other than the bow (removed on reset, like `deckMarks`). */
-  private pieceMarks: THREE.Mesh[] = [];
 
   set visible(v: boolean) { this.el.style.display = v ? '' : 'none'; }
 
   select(t: ToolId) {
+    if (t !== this.tool) this.letGo();
     this.tool = t;
     this.el.querySelectorAll('.bar button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.t === t));
-    // With a tool, the left button is the tool: orbit with the right button, pan with the middle.
+    // With a tool, the left button is the tool (dragged with one that works by a click, or off the ship, it still
+    // turns the view: see onDown): orbit with the right button, pan with the middle.
     const M = THREE.MOUSE;
     this.controls.mouseButtons = t === 'none'
       ? { LEFT: M.ROTATE, MIDDLE: M.DOLLY, RIGHT: M.PAN }
       : { LEFT: null as unknown as THREE.MOUSE, MIDDLE: M.PAN, RIGHT: M.ROTATE };
+    this.leftTurns = t === 'none';
     this.renderOpts();
     this.cursor.visible = false;
     this.onToolChange?.(t);
@@ -222,7 +222,7 @@ export class Tools {
       this.opts.append(c);
       const b = document.createElement('button'); b.textContent = 'Cast off all ropes';
       b.style.marginTop = '6px';
-      b.addEventListener('click', () => { this.ship.phys.pulls = []; });
+      b.addEventListener('click', () => { this.ship.phys.pulls = []; this.thrown.castOffAll(); });
       this.opts.append(l, b);
     }
     this.statEl = document.createElement('div'); this.statEl.className = 'stat';
@@ -230,68 +230,47 @@ export class Tools {
   }
 
   // ---- picking ----
-  /**
-   * What is under the pointer: the hull side (its mesh), a funnel or mast (their meshes), or the
-   * deck, found by marching the ray through the ship's frame against her deck surface (the boat
-   * deck over the superstructure): cheap enough to run on every mouse move.
-   */
-  private pick(e: PointerEvent): Hit | null {
+  /** Line of sight through the pointer (in `this.ray`). */
+  private aim(e: PointerEvent) {
     const r = this.dom.getBoundingClientRect();
     this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.ray.setFromCamera(this.ndc, this.camera);
-    const ship = this.ship, ff = ship.funnels;
+  }
+
+  /** What is under the pointer: the shell plating, or whatever stands in front of it. `thin`: railings too. */
+  private pick(e: PointerEvent, thin = false): Hit | null {
+    this.aim(e);
+    this.hullFar = FAR;
+    return this.hitAlong(this.ray, thin, (d) => { this.hullFar = d; });
+  }
+
+  /** The first thing of the ship (or come off her) along a ray. */
+  private hitAlong(ray: THREE.Raycaster, thin = false, hull?: (dist: number) => void): Hit | null {
+    const ship = this.ship;
     let best: Hit | null = null;
     // Every piece's hull (rays ignore the clip planes: a hit counts only inside that piece's length).
     for (const hp of ship.hullPicks()) {
       if (!hp.g.visible) continue;
-      for (const h of this.ray.intersectObject(hp.mesh, false)) {
-        if (!h.face || (best && h.distance >= best.dist)) break;
+      const lr = new THREE.Ray().copy(ray.ray).applyMatrix4(new THREE.Matrix4().copy(hp.mesh.matrixWorld).invert());
+      hp.sorted.raycast(hp.mesh, ray, lr, hp.xa, hp.xb, (h) => {
+        if (!h.face) return false;
+        if (best && h.distance >= best.dist) return true;
         const local = hp.g.worldToLocal(h.point.clone());
-        if (local.x < hp.xa || local.x >= hp.xb) continue;
+        if (local.x < hp.xa || local.x >= hp.xb || inAperture(local.x, local.y)) return false;
         const normalLocal = h.face.normal.clone();
         // Faces seen from inside (through a hole) — flip to the outward normal.
         if (normalLocal.z * local.z < 0 && Math.abs(local.z) > 1) normalLocal.negate();
         const normal = normalLocal.clone().transformDirection(hp.g.matrixWorld);
-        best = { world: h.point.clone(), local, normal, normalLocal, side: local.z >= 0 ? 1 : -1, kind: 'hull', part: -1, dist: h.distance };
-        break;
-      }
+        best = { world: h.point.clone(), local, normal, normalLocal, side: local.z >= 0 ? 1 : -1, kind: 'hull', part: null, dist: h.distance };
+        return true;
+      });
     }
-    const parts = ff.pickables().filter((o) => o.visible && o.parent?.visible !== false);
-    for (const ph of this.ray.intersectObjects(parts, true)) {
-      if (!(ph.object as THREE.Mesh).isMesh || (best && ph.distance >= best.dist)) continue;
-      const i = ff.partOf(ph.object);
-      if (i < 0) continue;
-      const piece = this.pieceOf(ph.object);
-      const local = piece.worldToLocal(ph.point.clone());
-      const n = ph.face ? ph.face.normal.clone().transformDirection(ph.object.matrixWorld) : this.ray.ray.direction.clone().negate();
-      best = { world: ph.point.clone(), local, normal: n, normalLocal: n.clone().transformDirection(piece.matrixWorld.clone().invert()), side: local.z >= 0 ? 1 : -1, kind: 'part', part: i, dist: ph.distance };
-      break;
-    }
-    // Deck: first point along the ray that is below the deck surface and inside the ship's breadth,
-    // in each piece's own frame and length.
-    const sh = ff.shape;
-    for (const hp of ship.hullPicks()) {
-      const inv = hp.g.matrixWorld.clone().invert();
-      const o = this.ray.ray.origin.clone().applyMatrix4(inv), d = this.ray.ray.direction.clone().transformDirection(inv);
-      const tMax = Math.min(best ? best.dist : 3000, 3000);
-      const x0 = Math.max(sh.xMin, hp.xa), x1 = Math.min(sh.xMax, hp.xb);
-      let prevAbove = true;
-      for (let tt = 0, step = 0.6; tt < tMax; tt += step) {
-        const x = o.x + d.x * tt, y = o.y + d.y * tt, z = o.z + d.z * tt;
-        step = Math.max(0.4, tt * 0.004);
-        if (x < x0 || x > x1) { prevAbove = true; continue; }
-        const top = sh.deckTop(x);
-        const inside = y <= top && Math.abs(z) <= sh.halfBreadth(x, Math.min(y, top));
-        if (inside && prevAbove && y > top - 1.5) {
-          const local = new THREE.Vector3(x, top, z);
-          if (best && tt > best.dist - 0.5) break;
-          const world = hp.g.localToWorld(local.clone());
-          const normalLocal = new THREE.Vector3(0, 1, 0);
-          best = { world, local, normal: normalLocal.clone().transformDirection(hp.g.matrixWorld), normalLocal, side: z >= 0 ? 1 : -1, kind: 'deck', part: -1, dist: tt };
-          break;
-        }
-        prevAbove = !inside;
-      }
+    const far = best ? (best as Hit).dist : FAR;
+    hull?.(far);
+    const h = ship.fittings.pick(ray.ray, ship.pieceRefs(), far, thin);
+    if (h) {
+      const deck = h.kind === 'deck' && !h.body;
+      best = { world: h.world, local: h.local, normal: h.normal, normalLocal: h.normalLocal, side: h.local.z >= 0 ? 1 : -1, kind: deck ? 'deck' : 'part', part: h, dist: h.t };
     }
     return best;
   }
@@ -300,15 +279,39 @@ export class Tools {
 
   private onDown(e: PointerEvent) {
     if (this.tool === 'none' || e.button !== 0) return;
+    if (Tools.CLICK.includes(this.tool)) { this.press = { e, x: e.clientX, y: e.clientY }; this.giveLeft(true); return; }
+    this.use(e);
+  }
+
+  private use(e: PointerEvent) {
     const hit = this.pick(e);
+    const ball = this.tool === 'pull' ? this.thrown.pick(this.ray.ray, hit?.dist ?? Infinity) : null;
+    if (!Tools.CLICK.includes(this.tool)) this.giveLeft(!hit && !ball && this.tool !== 'slicer');
+    if (ball) {
+      e.preventDefault();
+      this.ballPull = ball.ball;
+      this.pullPlane.setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()).negate(), ball.ball.p);
+      this.thrown.haul(ball.ball, ball.ball.p, this.params.pullForce);
+      return;
+    }
+    if (this.tool === 'slicer') {
+      // The blade can come down on nothing at all: wires are cut against the sky.
+      this.ship.fittings.beginStroke();
+      this.blade = { ray: this.ray.ray.clone(), far: this.hullFar, x: e.clientX, y: e.clientY, moved: 0, cut: false };
+    }
+    if (this.tool === 'throw') {
+      const { origin, direction } = this.ray.ray, at = hit?.world ?? origin.clone().addScaledVector(direction, 200);
+      this.thrown.throwAt(at, direction, origin, this.params.throwMass, this.params.throwSpeed);
+      return;
+    }
     if (!hit) return;
     e.preventDefault();
     this.down = { hit, t: performance.now() };
     this.last = hit;
     const phys = this.ship.phys;
-    if (this.tool === 'pull' && hit.kind === 'part' && this.ship.funnels.isUp(hit.part)) {
+    if (this.tool === 'pull' && hit.kind === 'part') {
       this.pullPlane.setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()).negate(), hit.world);
-      this.partPull = { i: hit.part, grip: hit, target: hit.world.clone() };
+      this.partPull = { grip: hit, target: hit.world.clone() };
       return;
     }
     if (hit.kind !== 'hull' && !['hammer', 'explosion', 'slicer'].includes(this.tool)) { this.down = null; return; }
@@ -333,25 +336,49 @@ export class Tools {
       case 'ice':
         this.effects.burst('ice', hit.world, 1, false, hit.normal);
         break;
-      case 'slicer': this.sliceLast = hit; break;
+      case 'slicer': this.sliceLast = hit; this.sliceDeck = hit.kind === 'deck' ? hit : null; break;
     }
   }
 
   private onMove(e: PointerEvent) {
     if (this.tool === 'none') { this.tooltip.style.display = 'none'; return; }
+    if (this.press && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 5) this.press = null;
+    // The view is being turned: no aiming meanwhile.
+    if (e.buttons && !this.press && !this.down && !this.blade && !this.dragPull && !this.partPull && !this.ballPull) {
+      this.hover = null;
+      this.cursor.visible = false;
+      this.tooltip.style.display = 'none';
+      return;
+    }
+    if (this.ballPull) {
+      this.aim(e);
+      const p = this.ray.ray.intersectPlane(this.pullPlane, new THREE.Vector3());
+      if (p) this.thrown.haul(this.ballPull, p, this.params.pullForce);
+      this.cursor.visible = false;
+      this.tooltip.style.display = 'none';
+      return;
+    }
     if (this.dragPull) {
-      const r = this.dom.getBoundingClientRect();
-      this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-      this.ray.setFromCamera(this.ndc, this.camera);
+      this.aim(e);
       const p = this.ray.ray.intersectPlane(this.pullPlane, new THREE.Vector3());
       if (p) this.dragPull.target = this.toV3(p);
     }
     if (this.partPull) this.haulPart(e);
     const hit = this.pick(e);
     this.hover = hit;
+    const over = this.tool === 'pull' && !this.down ? this.thrown.pick(this.ray.ray, hit?.dist ?? Infinity) : null;
+    if (over) {
+      this.hover = null;
+      this.cursor.visible = false;
+      this.tooltip.textContent = `Steel ball · ${Math.round(over.ball.m / 1e3).toLocaleString('en')} t · drag to haul it out and swing it`;
+      this.tooltip.style.display = 'block';
+      this.tooltip.style.left = `${e.clientX + 14}px`;
+      this.tooltip.style.top = `${e.clientY + 14}px`;
+      return;
+    }
     this.updateTooltip(e, hit);
+    if (this.blade) this.sweep(e, hit, 0.8, 0.0015);
     if (!this.down || !hit) return;
-    if (this.tool === 'slicer') this.sliceTo(hit, 0.8);
     if (this.tool === 'ice' && this.last && hit.side === this.last.side) {
       const d = hit.local.distanceTo(this.last.local);
       if (d > 0.3 && d < 40) {
@@ -365,8 +392,22 @@ export class Tools {
 
   private onUp(e: PointerEvent) {
     if (e.button !== 0) return;
-    if (this.down && this.tool === 'slicer' && this.hover) this.sliceTo(this.hover, 0.2);
-    this.sliceLast = null;
+    if (this.press) { this.press = null; this.use(e); }
+    if (this.blade) {
+      const b = this.blade;
+      if (b.moved < 5 && !b.cut) this.snip(e);
+      else this.sweep(e, this.pick(e), 0.2, 1e-4);
+    }
+    this.letGo();
+  }
+
+  /** Whatever the tool was doing with the button down is over. */
+  private letGo() {
+    this.press = null;
+    if (this.ballPull && !this.keepRope) this.thrown.castOff(this.ballPull);
+    this.ballPull = null;
+    this.blade = null;
+    this.sliceLast = this.sliceDeck = null;
     if (this.partPull) { this.partPull = null; this.slitLine.visible = false; }
     if (this.dragPull && !this.keepRope) this.ship.phys.pulls = this.ship.phys.pulls.filter((p) => p !== this.dragPull);
     this.dragPull = null;
@@ -375,71 +416,81 @@ export class Tools {
   }
 
   /**
-   * Slicer: cut from where the blade last was to `hit`, as you drag (like a knife through fruit).
-   * Along the shell it follows the plating; across the deck it severs the deck; through a funnel
-   * or mast it cuts it off at the base and it falls the way you are cutting.
+   * Slicer: the blade is the plane through your eye and the line you draw. It cuts everything it meets
+   * on the way to the shell plating (cut/Fittings.ts) and, along the plating and the decks, the hull itself.
    */
+  private sweep(e: PointerEvent, hit: Hit | null, minLen: number, minAngle: number) {
+    const b = this.blade!, ray = this.ray.ray;
+    b.moved = Math.max(b.moved, Math.hypot(e.clientX - b.x, e.clientY - b.y));
+    if (b.ray.direction.angleTo(ray.direction) >= minAngle) {
+      const res = this.ship.fittings.sweep(b.ray, ray, this.ship.pieceRefs(), b.far, this.hullFar, this.params.slitWidth);
+      b.ray.copy(ray); b.far = this.hullFar;
+      if (res.cuts.length) { b.cut = true; this.sparks(res.cuts[res.cuts.length - 1], ray.direction.clone().negate()); }
+    }
+    if (hit) this.sliceTo(hit, minLen);
+  }
+
+  /** A click with the slicer: a small fitting (up to a boat or a screw blade to blade) comes right off. */
+  private snip(e: PointerEvent) {
+    let h = this.pick(e);
+    if (!h || h.kind !== 'part') h = this.pick(e, true);
+    if (!h?.part || h.kind !== 'part' || h.part.size > 12 || (h.part.funnel >= 0)) return;
+    if (this.ship.fittings.knock(h.part, null)) this.sparks(h.world, h.normal);
+  }
+
+  /** Sparks and sound where the blade is, a few times a second, not every move. */
+  private sparks(at: THREE.Vector3, normal: THREE.Vector3) {
+    const now = performance.now();
+    if (now < this.sliceSoundAt) return;
+    this.sliceSoundAt = now + 120;
+    this.sounds.cutting(at, this.listener());
+    this.effects.burst('cut', at, 1, false, normal);
+  }
+
+  /** The blade along the hull: the shell follows the plating, a deck is severed (for her strength too). */
   private sliceTo(hit: Hit, minLen: number) {
-    const a = this.sliceLast;
-    if (!a) return;
-    const ff = this.ship.funnels, phys = this.ship.phys;
-    const dir = hit.world.clone().sub(a.world).setY(0);
-    let cutAt: Hit | null = null;
-    if (hit.kind === 'part' && ff.isUp(hit.part)) {
-      ff.knock(hit.part, this.pieceAt(hit.local.x), dir.lengthSq() > 0.01 ? dir.normalize().multiplyScalar(2.5) : dir, 'cut through at its base');
-      cutAt = hit;
-    } else if (a.kind === 'hull' && hit.kind === 'hull' && hit.side === a.side) {
+    const a = this.sliceLast ?? hit, phys = this.ship.phys;
+    if (hit.kind === 'hull' && a.kind === 'hull' && hit.side === a.side && hit !== a) {
       const d = hit.local.distanceTo(a.local);
       if (d < minLen) return;
       if (d < 60) {
         const path = this.surfacePath(a, hit);
         for (let i = 1; i < path.length; i++) phys.damage.cut(this.toV3(path[i - 1]), this.toV3(path[i]), this.params.slitWidth, this.simTime());
-        cutAt = hit;
+        this.blade!.cut = true;
+        this.sparks(hit.world, hit.normal);
       }
-    } else if (a.kind === 'deck' && hit.kind === 'deck') {
-      const d = hit.local.distanceTo(a.local);
-      if (d < minLen) return;
-      if (d < 60) {
-        phys.damage.cutDeck(this.toV3(a.local), this.toV3(hit.local), this.params.slitWidth, this.simTime());
-        this.markDeck(a.local, hit.local, Math.max(0.12, this.params.slitWidth * 2));
-        cutAt = hit;
-      }
+    } else if (hit.kind === 'deck') {
+      // Houses and boats in the way of the blade don't end the cut in the deck under them.
+      const k = this.sliceDeck, d = k ? hit.local.distanceTo(k.local) : 0;
+      if (k && d < minLen) { this.sliceLast = hit; return; }
+      if (k && d < 40 && k.part?.piece.g === hit.part?.piece.g) phys.damage.cutDeck(this.toV3(k.local), this.toV3(hit.local), this.params.slitWidth, this.simTime());
+      this.sliceDeck = hit;
     }
     this.sliceLast = hit;   // a jump (other side, hull to deck, too far) starts a new cut from here
-    if (!cutAt) return;
-    const now = performance.now();
-    if (now < this.sliceSoundAt) return;   // sparks and sound a few times a second, not every move
-    this.sliceSoundAt = now + 120;
-    this.sounds.cutting(cutAt.world, this.listener());
-    this.effects.burst('cut', cutAt.world, 1, false, cutAt.normal);
   }
 
   /**
-   * Hauling on a funnel or mast: the rope stretches as you drag (full winch force at 20 m, like a hull
-   * pull); once its pull beats what the base and stays hold, the part is torn off toward you.
+   * Hauling on something that stands on her: the rope stretches as you drag (full winch force at 20 m, like
+   * a hull pull); once its pull beats what holds the part, it is torn off toward you.
    */
   private haulPart(e: PointerEvent) {
-    const pp = this.partPull!;
-    const r = this.dom.getBoundingClientRect();
-    this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-    this.ray.setFromCamera(this.ndc, this.camera);
+    const pp = this.partPull!, h = pp.grip.part!, ff = this.ship.funnels;
+    this.aim(e);
     const p = this.ray.ray.intersectPlane(this.pullPlane, new THREE.Vector3());
     if (!p) return;
     pp.target.copy(p);
-    const ff = this.ship.funnels;
-    if (!ff.isUp(pp.i)) { this.partPull = null; this.slitLine.visible = false; return; }
-    const g = this.slitLine.geometry as THREE.BufferGeometry;
-    g.setFromPoints([pp.grip.world, p]);
+    (this.slitLine.geometry as THREE.BufferGeometry).setFromPoints([pp.grip.world, p]);
+    this.slitLine.geometry.computeBoundingSphere();
     this.slitLine.visible = true;
     const stretch = p.distanceTo(pp.grip.world);
     const force = Math.min(this.params.pullForce, (this.params.pullForce * stretch) / 20);
-    // Base and guys hold ≈ 3 MN at the rope for a funnel (more for a mast: its strength factor).
-    const hold = 3e6 * ff.strengthOf(pp.i);
-    if (this.statEl) this.statEl.textContent = `Rope load ${(force / 1e6).toFixed(1)} MN of ${(hold / 1e6).toFixed(1)} MN to tear it off`;
+    // Base and guys hold ≈ 3 MN at the rope for a funnel (more for a mast); bolts and seams hold the rest by their size.
+    const whole = h.funnel >= 0 && ff.isUp(h.funnel), hold = h.body ? 1e4 : whole ? 3e6 * ff.strengthOf(h.funnel) : 2e4 * Math.max(0.5, h.size) ** 2;
+    if (this.statEl) this.statEl.textContent = `Rope load ${(force / 1e6).toFixed(2)} MN of ${(hold / 1e6).toFixed(2)} MN to tear it off`;
     if (force < hold) return;
-    const dir = p.clone().sub(pp.grip.world);
-    const piece = this.pieceAt(pp.grip.local.x);
-    ff.knock(pp.i, piece, dir.normalize().multiplyScalar(Math.min(10, 2 + force / hold)), 'torn off by the winch');
+    const v = p.clone().sub(pp.grip.world).normalize().multiplyScalar(Math.min(10, 2 + force / hold));
+    if (whole) ff.knock(h.funnel, h.piece.g, v, 'torn off by the winch');
+    else this.ship.fittings.knock(h, v);
     this.sounds.cutting(pp.grip.world, this.listener());
     this.effects.burst('cut', pp.grip.world, 1, false, pp.grip.normal);
     this.partPull = null;
@@ -464,9 +515,19 @@ export class Tools {
     this.sounds.impact(hit.world, E, 'steel', this.listener());
     this.effects.burst('hammer', hit.world, E, false, hit.normal);
     if (hit.kind === 'part') {
+      const h = hit.part!, ff = this.ship.funnels, dir = this.ray.ray.direction;
+      let off = false;
       // Batter a funnel or mast: its base and stays give way after enough blows.
-      const off = this.ship.funnels.batter(hit.part, E, this.ray.ray.direction, this.pieceAt(hit.local.x));
-      if (off) this.sounds.audio.caption(`[${this.ship.funnels.label(hit.part)} breaks away]`, 2);
+      if (h.funnel >= 0 && ff.isUp(h.funnel)) off = ff.batter(h.funnel, E, dir, h.piece.g, hit.local, this.params.hammerRadius);
+      else {
+        // Anything else by its size: a ventilator at a blow, a deckhouse hardly ever.
+        const key = h.body ?? h.group ?? h.part!, took = (this.battered.get(key) ?? 0) + E, size = Math.max(0.4, h.size);
+        this.battered.set(key, took);
+        if (h.body || took > 2.5e3 * size ** 3) {
+          off = this.ship.fittings.knock(h, dir.clone().setY(Math.max(dir.y, 0.25)).normalize().multiplyScalar(Math.min(14, Math.sqrt((2 * E) / (60 * size ** 2.2))))) && !h.body;
+        }
+      }
+      if (off) this.sounds.audio.caption(`[${h.label} breaks away]`, 2);
       return;
     }
     if (hit.kind === 'deck') return;   // the deck plating shrugs off a hammer: sparks only
@@ -487,24 +548,41 @@ export class Tools {
     if (hit.kind === 'hull') {
       const r = phys.damage.explode(this.toV3(hit.local), kg, s, underwater, this.simTime());
       phys.applyImpulseAt(this.toV3(hit.local), this.toV3(hit.normalLocal.clone().negate()), r.impulse);
-    } else {
-      // On the deck, or on a funnel or mast (the charge goes off at its foot, on the deck).
-      const at = hit.kind === 'part' ? new THREE.Vector3(hit.local.x, this.ship.funnels.shape.deckTop(hit.local.x), hit.local.z * 0.3) : hit.local.clone();
-      const r = phys.damage.explodeTop(this.toV3(at), kg, this.simTime());
-      phys.applyImpulseAt(this.toV3(at), v3(0, -1, 0), 4e3 * Math.pow(kg, 0.8));
-      this.markDeck(at, null, Math.max(0.4, r.holeRadius));
+    } else if (!hit.part?.body) {
+      const { x, y, z } = hit.local, deck = this.ship.phys.profile.deckY(x);
+      if (y < deck - 3) {
+        // Under her counter or down her side (a screw, the rudder, a bossing): the nearest plating takes the blast from there.
+        const hb = phys.hull.halfBreadth(x, y), at = v3(x, y, hit.side * hb);
+        const r = phys.damage.explode(at, kg, Math.max(0, Math.abs(z) - hb), underwater, this.simTime());
+        phys.applyImpulseAt(at, v3(0, 0, -hit.side), r.impulse);
+      } else {
+        // On a deck, or on something standing on it: the further up, the less of it the deck feels.
+        const top = hit.kind === 'deck' ? y : Math.min(y, this.ship.funnels.shape.deckTop(x)), hb = phys.profile.hb(x, top);
+        const at = v3(x, top, THREE.MathUtils.clamp(z, -hb, hb)), felt = kg / (1 + (y - top) / W3) ** 3;
+        phys.damage.explodeTop(at, felt, this.simTime());
+        phys.applyImpulseAt(at, v3(0, -1, 0), 4e3 * Math.pow(felt, 0.8));
+      }
     }
     // Funnels and masts within reach of the blast are thrown off, away from it.
     const ff = this.ship.funnels;
     for (const { i, d, at } of ff.near(charge, 1.3 * W3 + 1, this.ship.pieceRefs())) {
       // Thrown away from the charge (a charge on the part itself: along the line you fired it), and up.
-      const away = i === hit.part ? this.ray.ray.direction.clone() : at.clone().sub(charge);
+      const away = i === hit.part?.funnel ? this.ray.ray.direction.clone() : at.clone().sub(charge);
       away.setY(0);
       if (away.lengthSq() < 1e-4) away.copy(hit.normal).setY(0);
       const dir = away.normalize().add(new THREE.Vector3(0, 0.6, 0)).normalize();
       const speed = Math.min(30, (6 * W3) / (1 + d * 0.5));
-      ff.knock(i, this.pieceAt(hit.local.x), dir.multiplyScalar(speed), `blown off by ${kg < 10 ? kg.toFixed(1) : kg.toFixed(0)} kg of TNT`);
+      if (ff.canBend(i)) {
+        // The side towards it is blown in; a small charge leaves it folded over there, a big one takes it off as well.
+        const g = this.ship.groupAt(ff.xOf(i)), dl = dir.clone().setY(0).normalize().transformDirection(g.matrixWorld.clone().invert());
+        const on = i === hit.part?.funnel ? hit.local.clone() : g.worldToLocal(at.clone()).addScaledVector(dl, -ff.widthAlong(i, dl) / 2);
+        ff.dent(i, on, dl, 0.6 * W3 + 0.5, 0.3 * speed);
+        if (speed < 14 && !ff.isFolded(i)) { if (speed > 5) ff.collapse(i, on, dl.clone().negate(), 'blown in, and folded over'); continue; }
+        ff.wrap(i, on, dl.clone().negate(), Math.min(4, speed / 7), 1.4);
+      }
+      ff.knock(i, this.ship.groupAt(ff.xOf(i)), dir.multiplyScalar(speed), `blown off by ${kg < 10 ? kg.toFixed(1) : kg.toFixed(0)} kg of TNT`);
     }
+    this.ship.fittings.blast(charge, kg, this.ship.pieceRefs());
     this.effects.burst('explosion', charge, kg, underwater, hit.normal);
     this.sounds.explosion(charge, kg, underwater, this.listener());
   }
@@ -516,22 +594,23 @@ export class Tools {
     const c = phys.compartments[ci];
     const cell = hit.kind === 'hull' ? phys.damage.cellAt(hit.local.x, hit.local.y, hit.side) : null;
     const s = phys.flooding.state[ci];
-    let txt = hit.kind === 'part' ? `${this.ship.funnels.label(hit.part)}`
+    let txt = hit.kind === 'part' ? hit.part!.label
       : hit.kind === 'deck' ? `Deck over ${c.name} · ${hit.side > 0 ? 'starboard' : 'port'} side`
       : `${c.name} · ${hit.side > 0 ? 'starboard' : 'port'} · ${hit.local.y.toFixed(1)} m above keel`;
     const bh = phys.flooding.bulkheads.find((b) => Math.abs(b.x - hit.local.x) < 1);
     if (hit.kind === 'hull' && bh) txt += ` · on bulkhead ${bh.letter}`;
     if (cell) txt += ` · plate ${(cell.thickness * 1000).toFixed(0)} mm, ${cell.wroughtRivets ? 'iron' : 'steel'} rivets`;
     if (cell && cell.dent > 0.01) txt += ` · dent ${(cell.dent * 100).toFixed(0)} cm`;
-    if (this.tool === 'flood') txt += s.source > 0 ? ' — click to stop flooding' : ` — click to flood at ${this.params.floodRate.toFixed(1)} m³/s`;
-    if (this.tool === 'drain') txt += s.drain > 0 ? ' — click to stop pumps' : ` — click to pump at ${this.params.drainRate.toFixed(1)} m³/s`;
-    if (this.tool === 'pull') txt += ` · tear-out ≈ ${(phys.damage.pullCapacity(this.toV3(hit.local)) / 1e6).toFixed(0)} MN`;
+    if (this.tool === 'flood' && hit.kind === 'hull') txt += s.source > 0 ? ' — click to stop flooding' : ` — click to flood at ${this.params.floodRate.toFixed(1)} m³/s`;
+    if (this.tool === 'drain' && hit.kind === 'hull') txt += s.drain > 0 ? ' — click to stop pumps' : ` — click to pump at ${this.params.drainRate.toFixed(1)} m³/s`;
+    if (this.tool === 'pull' && hit.kind === 'hull') txt += ` · tear-out ≈ ${(phys.damage.pullCapacity(this.toV3(hit.local)) / 1e6).toFixed(0)} MN`;
     this.tooltip.textContent = txt;
     this.tooltip.style.display = 'block';
     this.tooltip.style.left = `${e.clientX + 14}px`;
     this.tooltip.style.top = `${e.clientY + 14}px`;
     // Cursor ring sized to the tool's reach.
     const rad = this.tool === 'hammer' ? this.params.hammerRadius
+      : this.tool === 'throw' ? Thrown.radius(this.params.throwMass)
       : this.tool === 'ice' ? this.params.iceRadius
       : this.tool === 'explosion' ? Math.max(0.5, 0.55 * Math.cbrt(this.params.charge) * Math.max(0, 1 - this.params.standoff / (1.5 * Math.cbrt(this.params.charge))))
       : 0.6;
@@ -559,7 +638,8 @@ export class Tools {
       const p = pulls[i];
       const a = this.ship.groupAt(p.local.x).localToWorld(new THREE.Vector3(p.local.x, p.local.y, p.local.z));
       (line.geometry as THREE.BufferGeometry).setFromPoints([a, new THREE.Vector3(p.target.x, p.target.y, p.target.z)]);
-      const strain = p.force / this.ship.phys.damage.pullCapacity(p.local);
+      line.geometry.computeBoundingSphere();
+      const strain = Math.min(1, p.force / this.ship.phys.damage.pullCapacity(p.local));
       (line.material as THREE.LineBasicMaterial).color.setRGB(0.9, 0.82 * (1 - strain) + 0.1, 0.45 * (1 - strain));
     });
     // Ice grinding sound decays when the drag stops.

@@ -46,7 +46,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   // Rudder (Harland & Wolff dry-dock photos H1511/H1514): pivots at its stock on the forward edge;
   // plate blade with a straight leading edge hung on six pintles, narrow at the counter, swelling aft
   // to its widest (≈15 ft) in the lower third and rounding into the sole (flush plating, as in the drawings).
-  const rudderMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0 });
+  const rudderMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0, side: THREE.DoubleSide });
   // Antifouling red below the boot-top line, black above (rudder origin sits RUDDER_Y above the keel).
   rudderMat.colorNode = select(positionLocal.y.add(RUDDER_Y).lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
   rudderMat.maskNode = reflectionMask();
@@ -54,65 +54,140 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   rudder.position.set(-0.2, RUDDER_Y, 0);
   rudder.castShadow = true;
   group.add(rudder);
-  // Shaft bossings: the plated fairings that carry the wing shafts out of the hull to the screws.
-  const bossMat = new THREE.MeshStandardNodeMaterial({ color: 0x5e1a14, roughness: 0.75, metalness: 0 });
+  // Shaft bossings: the shell plating swept out round the wing shafts to carry the screws.
+  const bossMat = new THREE.MeshStandardNodeMaterial({ color: 0x6e2418, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
   bossMat.maskNode = reflectionMask();
-  for (const side of [1, -1]) {
+  const bossings = [1, -1].map((side) => {
     const s = machinery.propellers.starboard;
-    const len = 30, prof: THREE.Vector2[] = [];
-    for (let i = 0; i <= 16; i++) {
-      const t = i / 16;                                   // 0 at the screw, 1 well inside the hull
-      prof.push(new THREE.Vector2(0.95 + 1.1 * Math.sqrt(t), 1.2 + t * len));
-    }
-    prof.unshift(new THREE.Vector2(0.001, 1.2));
-    const geo = new THREE.LatheGeometry(prof, 24).rotateZ(-Math.PI / 2);   // axis +x, forward from the screw
-    // The shaft line rises and runs inboard going forward into the hull.
-    const m = new THREE.Mesh(geo, bossMat);
-    m.position.set(s.x, s.y, side * Math.abs(s.z));
-    m.rotation.set(0, side * 0.035, 0.02);
-    m.castShadow = true;
+    const m = new THREE.Mesh(bossingGeometry(hull, s.x, s.y, side * Math.abs(s.z)), bossMat);
+    m.castShadow = m.receiveShadow = true;
     group.add(m);
-  }
+    return m;
+  });
   // Screws from the machinery data [SR]: wings 3 blades Ø23.5 ft, pitch 35 ft; centre 3 blades Ø17 ft, pitch 14.5 ft.
   const makeProp = (spec: { x: number; y: number; z: number; diameter: number; pitch: number; blades: number }) => {
     const g = new THREE.Group();
     const R = spec.diameter / 2;
     const bladeGeo = propBladeGeometry(R, spec.pitch, spec.blades);
-    for (let i = 0; i < spec.blades; i++) {
-      const b = new THREE.Mesh(bladeGeo, bronze);
-      b.rotation.x = (i / spec.blades) * Math.PI * 2;
-      b.castShadow = true;
-      g.add(b);
-    }
+    const parts: THREE.BufferGeometry[] = [];   // one mesh a screw
+    for (let i = 0; i < spec.blades; i++) parts.push(bladeGeo.clone().rotateX((i / spec.blades) * Math.PI * 2));
     // Boss: a barrel faired into the shaft forward, a long cone aft (as photographed in dry dock).
     const Rh = R * 0.19;
     const hubProf = [[0.001, -2.3], [0.35, -1.7], [0.72, -1.0], [0.95, -0.4], [1, 0.2], [1, 0.9], [0.85, 1.3], [0.62, 1.6]]
       .map(([r, y]) => new THREE.Vector2(r * Rh, y * Rh));
-    const hub = new THREE.Mesh(new THREE.LatheGeometry(hubProf, 24).rotateZ(-Math.PI / 2), bronze);
-    hub.castShadow = true;
-    g.add(hub);
+    const hub = new THREE.LatheGeometry(hubProf, 24).rotateZ(-Math.PI / 2);
+    hub.deleteAttribute('uv');
+    parts.push(hub);
+    const screw = new THREE.Mesh(mergeGeometries(parts, false)!, bronze);
+    screw.castShadow = true;
+    g.add(screw);
     g.position.set(spec.x, spec.y, spec.z);
     group.add(g);
     return g;
   };
   const P = machinery.propellers;
   const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp(P.centre) };
-  // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 4.3 m) into the boss,
-  // with the post's boss ring around it, so the screw is carried by the hull and not floating.
+  // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 4.3 m) into the screw's
+  // boss, the post swelling round it, and the opening it turns in plated all round.
   {
     const c = P.centre, shaftMat = new THREE.MeshStandardNodeMaterial({ color: 0x2a2826, roughness: 0.5, metalness: 0.8 });
     shaftMat.maskNode = reflectionMask();
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 3.0, 16).rotateZ(Math.PI / 2), shaftMat);
     shaft.position.set(c.x + 1.9, c.y, 0);
     group.add(shaft);
-    const ring = new THREE.Mesh(new THREE.LatheGeometry([[0.001, 0], [0.75, 0], [0.75, 0.25], [0.55, 0.7], [0.001, 0.7]].map(([r, y]) => new THREE.Vector2(r, y)), 20).rotateZ(Math.PI / 2), bossMat);
-    ring.position.set(4.4, c.y, 0);
+    const ring = new THREE.Mesh(new THREE.LatheGeometry([[0.3, 0], [0.72, 0], [0.86, 0.12], [0.9, 0.5], [0.9, 2], [0.8, 4], [0.6, 6]].map(([r, y]) => new THREE.Vector2(r, y)), 24).rotateZ(-Math.PI / 2), bossMat);
+    ring.position.set(4.05, c.y, 0);
     ring.castShadow = true;
     group.add(ring);
+    group.add(new THREE.Mesh(apertureWalls(hull), bossMat));
   }
   const propellers = [props.port, props.starboard, props.centre];
 
-  return { group, hullMesh, propellers, props, rudder, funnels: [...ext.funnels, ...ext.masts] };
+  // What the tools can take off that is not part of the merged batches (see cut/Fittings.ts).
+  const screw = (g: THREE.Group, label: string, what: Wreckable, d: number) =>
+    ({ mesh: g.children[0] as THREE.Mesh, label, what, anchor: (_x: number, y: number, z: number) => Math.hypot(y, z) < d * 0.1 });
+  const own: OwnPart[] = [
+    screw(props.starboard, 'Starboard screw', 'starboard', P.starboard.diameter), screw(props.port, 'Port screw', 'port', P.port.diameter),
+    screw(props.centre, 'Centre screw', 'centre', P.centre.diameter),
+    { mesh: rudder, label: 'Rudder', what: 'rudder', anchor: (x) => x > -0.35 },
+    ...bossings.map((mesh, i) => ({ mesh, label: `${i ? 'Port' : 'Starboard'} shaft bossing`, what: null, anchor: (x: number, y: number, z: number) => Math.abs(z) < hull.halfBreadth(x, y) + 0.25 })),
+  ];
+  return { group, hullMesh, propellers, props, rudder, own, mats, funnels: [...ext.funnels, ...ext.masts] };
+}
+
+type Wreckable = 'starboard' | 'port' | 'centre' | 'rudder';
+/** A part with a mesh of its own: where it is made fast (in the mesh's frame) and what of the propulsion goes with it. */
+export interface OwnPart { mesh: THREE.Mesh; label: string; what: Wreckable | null; anchor: (x: number, y: number, z: number) => boolean }
+
+/** The screw aperture in the deadwood: centre and half sizes (m), corner radius. The shell shader cuts the same opening. */
+export const APERTURE = { x: 2.4, y: 3.7, hx: 1.9, hy: 2.85, r: 0.9 };
+
+export function inAperture(x: number, y: number) {
+  const A = APERTURE, qx = Math.abs(x - A.x) - A.hx + A.r, qy = Math.abs(y - A.y) - A.hy + A.r;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) < A.r;
+}
+
+/** Plating round the inside of the aperture, from one side of the deadwood to the other. */
+function apertureWalls(hull: ParametricHull): THREE.BufferGeometry {
+  const A = APERTURE, ring: [number, number][] = [];
+  for (const [cx, cy, a0] of [[A.hx - A.r, A.hy - A.r, 0], [A.r - A.hx, A.hy - A.r, 1], [A.r - A.hx, A.r - A.hy, 2], [A.hx - A.r, A.r - A.hy, 3]]) {
+    for (let k = 0; k <= 8; k++) { const a = (a0 + k / 8) * Math.PI / 2; ring.push([A.x + cx + Math.cos(a) * A.r, A.y + cy + Math.sin(a) * A.r]); }
+  }
+  const pos: number[] = [];
+  const n = ring.length, N = 6;
+  for (let i = 0; i < n; i++) {
+    const [xa, ya] = ring[i], [xb, yb] = ring[(i + 1) % n];
+    // Long straight runs follow the curve of the sides.
+    for (let k = 0; k < N; k++) {
+      const p = k / N, q = (k + 1) / N, x0 = xa + (xb - xa) * p, y0 = ya + (yb - ya) * p, x1 = xa + (xb - xa) * q, y1 = ya + (yb - ya) * q;
+      const h0 = hull.halfBreadth(x0, y0) + 0.01, h1 = hull.halfBreadth(x1, y1) + 0.01;
+      pos.push(x0, y0, -h0, x1, y1, -h1, x1, y1, h1, x0, y0, -h0, x1, y1, h1, x0, y0, h0);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * Housing of a wing shaft, in the ship's frame: a round barrel straight along the shaft from just ahead of
+ * the screw to where the hull has grown out round it, joined to the hull by a web that thickens forward.
+ */
+function bossingGeometry(hull: ParametricHull, xs: number, ys: number, zs: number): THREE.BufferGeometry {
+  const side = Math.sign(zs), zc = Math.abs(zs), N = 22, rings: [number, number, number][][] = [];
+  const step = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
+  const x0 = xs + 1.06;
+  let x1 = x0 + 10;
+  while (x1 < xs + 70 && hull.halfBreadth(x1, ys - 1.2) < zc + 1.25) x1 += 1;
+  const stations = [0.3, 0.3, 0.72, 0.82];   // radii of the closed after end
+  const section = (x: number, r: number, web: boolean) => {
+    const out: [number, number, number][] = [];
+    // Web: half thickness where it leaves the barrel, and where it meets the hull (or ends, aft of there).
+    const t = web ? THREE.MathUtils.lerp(0.12, 0.8 * r, step(x0 + 0.5, x0 + 13, x)) : 0.05;
+    const skin = hull.halfBreadth(x, ys) - 0.35, out1 = zc - Math.sqrt(r * r - t * t);
+    const reach = web ? THREE.MathUtils.lerp(out1, Math.min(skin, out1), step(x0 + 0.6, x0 + 7, x)) : out1 + 0.001;
+    const th = t * (1 + 0.55 * step(x0 + 5, x0 + 14, x));
+    const yAt = (z: number, s: number) => ys + s * THREE.MathUtils.lerp(t, th, (out1 - z) / Math.max(0.01, out1 - reach));
+    const W = 5, beta = Math.asin(t / r);
+    for (let k = 0; k < W; k++) { const z = THREE.MathUtils.lerp(reach, out1, k / W); out.push([x, yAt(z, 1), z]); }
+    for (let k = 0; k <= N; k++) { const a = Math.PI - beta - (k / N) * 2 * (Math.PI - beta); out.push([x, ys + Math.sin(a) * r, zc + Math.cos(a) * r]); }
+    for (let k = W - 1; k >= 0; k--) { const z = THREE.MathUtils.lerp(reach, out1, k / W); out.push([x, yAt(z, -1), z]); }
+    return out;
+  };
+  stations.forEach((r, i) => rings.push(section(x0 + [-0.3, 0, 0, 0.12][i], r, false)));
+  for (let x = x0 + 0.5; x < x1; x += x < x0 + 14 ? 0.75 : 2) rings.push(section(x, 0.84 + 0.36 * step(x0, x0 + 9, x), true));
+  const pos: number[] = [], idx: number[] = [], M = rings[0].length;
+  for (const r of rings) for (const [x, y, z] of r) pos.push(x, y, side * z);
+  for (let i = 0; i + 1 < rings.length; i++) for (let k = 0; k < M; k++) {
+    const a = i * M + k, b = i * M + ((k + 1) % M), c = a + M, d = b + M;
+    if (side > 0) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
 }
 
 export function toGeometry(m: TriMesh): THREE.BufferGeometry {

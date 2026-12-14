@@ -6,7 +6,7 @@ export type Action =
   | 'bothAhead' | 'bothAstern' | 'portAhead' | 'portAstern' | 'stbdAhead' | 'stbdAstern'
   | 'helmPort' | 'helmStbd' | 'helmCentre' | 'whistle'
   | 'camera' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
-  | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7'
+  | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7' | 'tool8'
   | 'camForward' | 'camBack' | 'camLeft' | 'camRight' | 'camUp' | 'camDown';
 
 export const ACTION_LABELS: Record<Action, string> = {
@@ -36,6 +36,7 @@ export const ACTION_LABELS: Record<Action, string> = {
   tool5: 'Tool: flood',
   tool6: 'Tool: drain',
   tool7: 'Tool: pull',
+  tool8: 'Tool: throw',
   camForward: 'Camera — forward / zoom in (also Shift+W)',
   camBack: 'Camera — back / zoom out (also Shift+S)',
   camLeft: 'Camera — left / orbit left (also Shift+A)',
@@ -67,7 +68,7 @@ export const DEFAULT_SETTINGS: SettingsData = {
     bothAhead: 'KeyW', bothAstern: 'KeyS', portAhead: 'KeyR', portAstern: 'KeyF', stbdAhead: 'KeyT', stbdAstern: 'KeyG',
     helmPort: 'KeyA', helmStbd: 'KeyD', helmCentre: 'KeyC', whistle: 'KeyB',
     camera: 'KeyV', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
-    tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7',
+    tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8',
     camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
   },
   interface: { showBridge: true, showMetrics: true, showPanel: true, units: 'nautical', showHints: true },

@@ -50,7 +50,7 @@ export class Weather {
       this.rainSeed[i * 3 + 2] = rand() * this.BOX * 2 - this.BOX;
     }
     const rg = new THREE.BufferGeometry();
-    rg.setAttribute('position', new THREE.BufferAttribute(this.rainPos, 3).setUsage(THREE.DynamicDrawUsage));
+    rg.setAttribute('position', new THREE.BufferAttribute(this.rainPos, 3));
     this.rain = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0xaab8c4, transparent: true, opacity: 0.35, depthWrite: false }));
     this.rain.frustumCulled = false;
     this.rain.visible = false;

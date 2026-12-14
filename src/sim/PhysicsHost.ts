@@ -3,7 +3,7 @@ import type { ShipPhysics } from '../ship/ShipPhysics';
 import type { WaveField } from '../world/Waves';
 import type { PressureField } from './Hydrostatics';
 import {
-  applyState, COMMAND_PATHS, readControls, resolvePath,
+  applyState, BARRIERS, COMMAND_PATHS, readControls, resolvePath,
   type Command, type FromWorker, type ShipStateMsg, type ToWorker,
 } from './ShipState';
 
@@ -29,12 +29,25 @@ export class PhysicsHost {
   private worker: Worker | null = null;
   private outbox: Command[] = [];
   private seq = 0;
+  /** The last command whose effect no older state may undo (see BARRIERS). */
+  private barrier = 0;
+  /** Damage tables received while commands were still on their way: applied once they have settled. */
+  private held: { cells: ShipStateMsg['cells']; openings: ShipStateMsg['flood']['openings'] } = { cells: null, openings: null };
   private latest: ShipStateMsg | null = null;
   private pendingEvents: ShipStateMsg['events'][] = [];
   private suppress = false;
-  private applyAt = 0;
-  private interval = 1000 / 60;
   private acc = 0;
+  // ---- Playback (worker mode). States arrive at uneven moments; the picture runs on a clock of its
+  // own, a little behind the newest state, so motion is even at any refresh rate.
+  private clock = 0;
+  private arrivedAt = 0;
+  /** Simulated seconds per real second, and per state, as measured. */
+  private rate = 1;
+  private perState = FIXED_DT;
+  private askedScale = 1;
+  private seenTime = 0;
+  private gained = 0;
+  private took = 0;
   /** Called after each new physics state is in place (the renderer takes its interpolation snapshot). */
   onState: (() => void) | null = null;
   /** Called if the worker stops with an error (the app shows it). */
@@ -71,6 +84,16 @@ export class PhysicsHost {
         // The worker sends the damage-cell table only when it changes: if the state it came with is
         // replaced before we apply it, carry the table forward instead of losing it.
         if (!m.cells && this.latest?.cells) m.cells = this.latest.cells;
+        if (!m.flood.openings && this.latest?.flood.openings) m.flood.openings = this.latest.flood.openings;
+        const now = performance.now();
+        const gained = m.simTime - this.seenTime, took = (now - this.arrivedAt) / 1000;
+        this.seenTime = m.simTime;
+        if (gained > 0) {
+          this.perState += (Math.min(gained, 4) - this.perState) * 0.1;
+          if (took < 0.25) { this.gained = this.gained * 0.95 + gained; this.took = this.took * 0.95 + took; }
+          if (this.took > 0.05) this.rate = this.gained / this.took;
+          this.arrivedAt = now;
+        }
         this.latest = m;
       };
       this.worker = w;
@@ -91,9 +114,18 @@ export class PhysicsHost {
       obj[name] = (...args: unknown[]) => {
         // Only the outermost call is sent (reset() calls flooding.reset() and so on).
         // Numbered now, not when sent: a state from before it must not be applied in the meantime.
-        if (depth === 0 && !this.suppress) { this.outbox.push({ path, args: structuredClone(args) }); this.seq++; }
+        if (depth === 0 && !this.suppress) {
+          this.outbox.push({ path, args: structuredClone(args) });
+          this.seq++;
+          if (BARRIERS.has(path)) this.barrier = this.seq;
+        }
+        const pieces = this.phys.breaks.length;
         depth++;
-        try { return orig.apply(obj, args); } finally { depth--; }
+        try { return orig.apply(obj, args); } finally {
+          depth--;
+          // Cut or blown apart here: the pieces must match before another state is shown.
+          if (depth === 0 && !this.suppress && this.phys.breaks.length !== pieces) this.barrier = this.seq;
+        }
       };
     }
   }
@@ -105,7 +137,12 @@ export class PhysicsHost {
   frame(frameDt: number, timeScale: number, paused: boolean): number {
     const before = this.simTime;
     if (this.worker) {
+      if (timeScale !== this.askedScale) {
+        this.askedScale = timeScale; this.rate = timeScale; this.gained = this.took = 0;
+        this.perState = Math.max(FIXED_DT, timeScale / 60);
+      }
       this.receive();
+      this.advanceClock(frameDt);
       const cmds = this.outbox.splice(0);
       const msg: ToWorker = {
         cmds, seq: this.seq,
@@ -149,31 +186,40 @@ export class PhysicsHost {
     if (!m) return;
     // A state from before our latest commands would undo them for a frame: wait for the next one.
     // (Never forced through: a stale pose would also undo a floating-origin shift and repeat it.)
-    if (m.ack < this.seq) return;
+    if (m.ack < this.barrier) return;
     this.latest = null;
+    // Damage commands still on their way (the slicer or the ice spur sends some every frame): the ship
+    // keeps moving, and the damage tables wait until the worker has caught up.
+    const settled = m.ack >= this.seq;
+    if (settled) {
+      m.cells ??= this.held.cells;
+      m.flood.openings ??= this.held.openings;
+      this.held.cells = this.held.openings = null;
+    } else {
+      this.held.cells = m.cells ?? this.held.cells;
+      this.held.openings = m.flood.openings ?? this.held.openings;
+    }
     this.suppress = true;
-    try { applyState(this.phys, m); } finally { this.suppress = false; }
-    this.prevTime = this.simTime;
+    try { applyState(this.phys, m, settled); } finally { this.suppress = false; }
     this.simTime = m.simTime;
     this.stepMs = m.stepMs;
     this.diag = m.diag;
-    const now = performance.now();
-    if (this.applyAt) this.interval = this.interval * 0.8 + Math.min(250, now - this.applyAt) * 0.2;
-    this.applyAt = now;
     this.onState?.();
   }
 
-  /** Interpolation weight between the previous and latest physics state for this frame. */
-  alpha(paused: boolean): number {
-    if (paused) return 1;
-    if (this.mode === 'worker') return Math.min(1, (performance.now() - this.applyAt) / Math.max(1, this.interval));
-    const stepDt = Math.max(1e-6, this.simTime - this.prevTime);
-    return Math.min(1, this.acc / stepDt);
+  /** Run the playback clock: one and a half states behind where the simulation is now, never backward. */
+  private advanceClock(dt: number) {
+    const behind = 1.5 * this.perState;
+    const now = this.simTime + Math.min((performance.now() - this.arrivedAt) / 1000, 0.1) * this.rate;
+    let c = this.clock + dt * this.rate;
+    const err = now - behind - c;
+    c = Math.abs(err) > 4 * behind + 0.05 ? now - behind : c + err * Math.min(1, dt * 5);
+    this.clock = Math.min(this.simTime, Math.max(this.clock, c));
   }
 
-  /** Sim time matching the interpolated ship pose (for the sea surface and effects). */
-  renderTime(paused: boolean): number {
-    const a = this.alpha(paused);
-    return this.prevTime + (this.simTime - this.prevTime) * a;
+  /** Sim time to draw: the ship, the sea surface and the effects all follow it. */
+  renderTime(): number {
+    if (this.mode === 'worker') return this.clock;
+    return this.prevTime + Math.min(this.simTime - this.prevTime, this.acc);
   }
 }

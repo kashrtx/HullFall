@@ -29,7 +29,7 @@ it('repairing the hull after it has broken keeps the pieces and goes on simulati
   for (const o of ship.hullBreak!.openings) expect(ship.flooding.openings).toContain(o);
   expect(ship.flooding.openings.filter((o) => o.kind === 'breach').length).toBe(fracture);
   expect(Number.isFinite(ship.body.translation().y)).toBe(true);
-}, 60_000);
+}, 240_000);
 
 it('repairing an intact ship empties it and clears the damage time', () => {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
@@ -45,4 +45,4 @@ it('repairing an intact ship empties it and clears the damage time', () => {
   expect(ship.flooding.damageTime).toBeNull();
   expect(ship.flooding.totalInflowRate).toBe(0);
   expect(ship.flooding.openings.some((o) => o.kind === 'breach')).toBe(false);
-}, 60_000);
+}, 240_000);

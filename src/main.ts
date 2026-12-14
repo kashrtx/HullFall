@@ -89,7 +89,7 @@ async function main() {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   world.timestep = FIXED_DT;
   const ship = new ShipEntity(titanic, world);
-  scene.add(ship.group, ship.pieceRoot, ship.funnels.debris);
+  scene.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group);
   const phys = ship.phys;
   // The sea surface is not drawn inside the hull (enclosed compartments, not an open box of ocean).
   ocean.setHullMask((x, y) => (y > phys.profile.topY(x) ? 0 : phys.hull.halfBreadth(x, y)), -phys.hull.counterLength - 1, titanic.lengthBP + 1, 26);
@@ -98,7 +98,7 @@ async function main() {
   // Physics on its own CPU core (Web Worker); ?physics=main keeps it on the main thread.
   const host = new PhysicsHost(phys, world, waves);
   const physMode = await host.start(new URLSearchParams(location.search).get('physics') === 'main' ? 'main' : 'worker');
-  host.onState = () => ship.snapshot();
+  host.onState = () => ship.snapshot(host.simTime);
   host.onError = (msg) => hud.toast(`Physics stopped: ${msg}. Reload the page, or use ?physics=main.`);
   const stats: SimStats = { stepMs: 0, oceanMs: 0, renderMs: 0, fps: 0, renderScale: 1, backend: `${backend} · physics ${physMode === 'worker' ? 'worker thread' : 'main thread'}`, stepDt: FIXED_DT, achievedScale: 1 };
   // Deep-water backdrop seen through the faded sea in cutaway mode.
@@ -239,7 +239,7 @@ async function main() {
       item([kl('camUp'), kl('camDown')], 'up/down'),
       item([kl('cutaway')], 'cutaway'));
     row('Tools',
-      item([`${kl('tool1')}–${kl('tool7')}`], 'pick'),
+      item([`${kl('tool1')}–${kl('tool8')}`], 'pick'),
       item([kl('tool0')], 'off'),
       item([kl('pause')], 'pause'));
     row('Panels',
@@ -311,6 +311,8 @@ async function main() {
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
   ship.funnels.onSplash = (p, k) => effects.airBurst(p, k);
+  ship.fittings.debris.onSplash = (p, k) => effects.splash(p, k);
+  ship.fittings.debris.waterY = (x, z) => waves.height(x, z, host.renderTime());
   ship.funnels.onFall = (label, cause) => hud.toast(`${label} is down: ${cause}`);
   let lastImpactToast = 0;
   phys.onSeabedImpact.push((_p, E) => {
@@ -347,8 +349,8 @@ async function main() {
       tl.style.top = `${top}px`;
       // Short windows: the tool buttons fold into extra columns instead of running off the bottom.
       const avail = window.innerHeight - top - 12;
-      const cols = Math.min(4, Math.max(1, Math.ceil((8 * 46 + 10) / Math.max(1, avail))));
-      tl.style.setProperty('--tool-rows', String(Math.ceil(8 / cols)));
+      const cols = Math.min(4, Math.max(1, Math.ceil((TOOL_ORDER.length * 46 + 10) / Math.max(1, avail))));
+      tl.style.setProperty('--tool-rows', String(Math.ceil(TOOL_ORDER.length / cols)));
       tl.style.setProperty('--tool-max-h', `${Math.max(120, avail)}px`);
     }
     // The key guide sits bottom-left; if the helm panel or its button would cover it, it moves up above them.
@@ -397,6 +399,7 @@ async function main() {
     layoutOverlays();
   }
   toolsUi.listener = () => camera.position;
+  rig.leftTurns = () => toolsUi.leftTurns;
   toolsUi.onToolChange = (t: ToolId) => { rig.toolActive = t !== 'none'; };
   applyVisibility();
 
@@ -471,8 +474,8 @@ async function main() {
       case 'toggleBridge': settings.data.interface.showBridge = !settings.data.interface.showBridge; settings.commit(); break;
       case 'toggleMetrics': settings.data.interface.showMetrics = !settings.data.interface.showMetrics; settings.commit(); break;
       case 'toggleHints': toggleHints(); break;
-      case 'wtDoors': bridge.onDoors?.(!phys.flooding.doors.some((d) => d.open)); break;
-      case 'tool0': case 'tool1': case 'tool2': case 'tool3': case 'tool4': case 'tool5': case 'tool6': case 'tool7':
+      case 'wtDoors': bridge.onDoors?.(!phys.flooding.doors.some((d) => d.open && !d.rupture)); break;
+      case 'tool0': case 'tool1': case 'tool2': case 'tool3': case 'tool4': case 'tool5': case 'tool6': case 'tool7': case 'tool8':
         toolsUi.select(TOOL_ORDER[Number(a.slice(4))]);
         break;
       default: break;
@@ -507,6 +510,7 @@ async function main() {
     phys.shiftOrigin(dx, dz);
     ship.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
+    tools?.thrown.shiftOrigin(dx, dz);
     rig.shiftOrigin(dx, dz);
   };
 
@@ -518,22 +522,28 @@ async function main() {
   let fpsAcc = 0, fpsFrames = 0, uiTimer = 0;
   let lastFrameAt = performance.now();
   const focus = new THREE.Vector3();
-  ship.syncVisual(1);
+  ship.syncVisual(0);
   ship.group.localToWorld(focus.set(titanic.lengthBP / 2, 12, 0));
   controls.target.copy(focus);
-  const toWorld = (x: number, y: number, z: number) => ship.group.localToWorld(new THREE.Vector3(x, y, z));
+  // On whichever piece now holds that part of the ship.
+  const toWorld = (x: number, y: number, z: number) => ship.groupAt(x).localToWorld(new THREE.Vector3(x, y, z));
   const camFwd = new THREE.Vector3(), camUp = new THREE.Vector3(), shipFwd = new THREE.Vector3();
   const pieceMids: THREE.Vector3[] = [];
   /** The piece the auto camera is on (by its group), or null when framing the whole wreck site. */
   let autoFollow: THREE.Object3D | null = null;
 
-  // Behind the loading screen: light the scene (sky, reflections), draw it once, then compile the
-  // cutaway's shaders in that same state, so pressing X later switches at once.
+  // Behind the loading screen: light the scene (sky, reflections), then draw it as it will look with the
+  // cutaway on and with her in pieces, so neither has to build shaders or buffers when it happens.
   env.update(focus, camera);
-  if (fitCanvas()) postFx.render();
-  try { await ship.cutaway.warmUp(renderer, scene, camera); } catch (e) { console.warn('cutaway warm-up skipped', e); }
-  try { await ship.warmBreak(renderer, scene, camera, () => postFx.render()); } catch (e) { console.warn('break warm-up skipped', e); }
-  if (fitCanvas()) postFx.render();
+  if (fitCanvas()) {
+    postFx.render();
+    // The scene pass, the shadows and the mirror are drawn once per frame number: each warm-up draw
+    // must count as a new frame, or only the post-processing would run again.
+    const frames = (renderer as unknown as { _nodes?: { nodeFrame?: { update(): void } } })._nodes?.nodeFrame;
+    const warmFrame = () => { frames?.update(); postFx.render(); };
+    try { ship.warm(warmFrame); } catch (e) { console.warn('warm-up skipped', e); }
+    warmFrame();
+  }
   document.getElementById('loading')?.remove();
 
   renderer.setAnimationLoop(() => {
@@ -555,7 +565,7 @@ async function main() {
     stats.stepMs = host.stepMs;
     if (frameDt > 0) stats.achievedScale = stats.achievedScale * 0.95 + (simAdvanceRaw / frameDt) * 0.05;
     // Everything drawn follows the interpolated sim time, so the sea, ship and effects stay in step.
-    const renderT = host.renderTime(sim.paused);
+    const renderT = host.renderTime();
     const simAdvance = Math.max(0, renderT - lastRenderT);
     lastRenderT = renderT;
 
@@ -576,11 +586,15 @@ async function main() {
       p = phys.body.translation();
     }
 
-    const alpha = host.alpha(sim.paused);
-    ship.syncVisual(alpha);
+    ship.syncVisual(renderT);
     ship.animate(simAdvance);
     const pieces = ship.pieceRefs();
-    ship.funnels.update(simAdvance, pieces, phys.breaks.map((b) => b.x), phys.seabedY);
+    const breaksX = phys.breaks.map((b) => b.x);
+    ship.funnels.update(simAdvance, pieces, breaksX, phys.seabedY);
+    ship.fittings.update(simAdvance, pieces, breaksX, phys.seabedY);
+    tools?.thrown.update(simAdvance);
+    ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
+    ocean.followCrush(ship.crumple);
     ocean.setHullPose(pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
 
     // Camera: follows the ship, or the chosen piece once she has broken.
@@ -597,13 +611,16 @@ async function main() {
       else {
         // The piece still nearest the surface is where things are happening (the stern floats on
         // after the bow goes, rears up and goes down last). With 10 m hysteresis so it never
-        // flip-flops; once every piece lies on the bottom, frame the wreck site.
-        const settled = mids.every((m) => m.y < phys.seabedY + 45);
+        // flip-flops; once every piece lies on the bottom, frame the wreck site. A fragment broken off her
+        // (short against the longest piece) is never what is followed; at the break, the longest is.
+        const len = pieces.map((pc) => Math.min(pc.xb, titanic.lengthBP) - Math.max(pc.xa, 0)), longest = len.indexOf(Math.max(...len));
+        const main = len.map((l) => l > 0.3 * len[longest]);
+        const settled = mids.every((m, i) => !main[i] || m.y < phys.seabedY + 45);
         if (!settled) {
-          let hi = 0;
-          mids.forEach((m, i) => { if (m.y > mids[hi].y) hi = i; });
-          const cur = pieces.findIndex((pc) => pc.g === autoFollow);
-          pick = cur >= 0 && mids[hi].y <= mids[cur].y + 10 ? cur : hi;
+          let hi = longest;
+          mids.forEach((m, i) => { if (main[i] && m.y > mids[hi].y) hi = i; });
+          const was = pieces.findIndex((pc) => pc.g === autoFollow), cur = was >= 0 && main[was] ? was : longest;
+          pick = mids[hi].y <= mids[cur].y + 10 ? cur : hi;
         }
         autoFollow = pick >= 0 ? pieces[pick].g : null;
       }
@@ -623,7 +640,9 @@ async function main() {
       // The sea's own response to the ship (bow wave, hull wash, wake), the wind sea and the light.
       const lv = phys.body.linvel();
       const fwdV = shipFwd.set(1, 0, 0).applyQuaternion(ship.group.quaternion);
-      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, !ship.broken);
+      const upY = camUp.set(0, 1, 0).applyQuaternion(ship.group.quaternion).y;
+      const even = THREE.MathUtils.smoothstep(upY, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(fwdV.y), 0.06, 0.16));
+      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance);
       ocean.setWind(env.settings.windSpeed, env.settings.windFromDeg + 180);
       ocean.setLight(env.sunDir, env.sun.color, env.sun.intensity, env.hemi.color, env.hemi.intensity);
       mainCameraAbove.value = rig.underwater ? 0 : 1;
@@ -631,9 +650,10 @@ async function main() {
     ocean.update(camera.position.x, camera.position.z, renderT);
     ship.cutaway.update();
     ship.damageView.update();
+    ship.cull(camera.position, rig.underwater, (scene.fog as THREE.Fog | null)?.far ?? 1e9, ocean.clarity.value);
     toolsUi.update();
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;
-    effects.update(simAdvance, renderT, phys, toWorld, camera.quaternion, phys.wind, env.night, frameDt);
+    effects.update(simAdvance, renderT, phys, toWorld, camera, phys.wind, env.night, frameDt);
     sinkingFx.update(simAdvance, renderT);
     // Rain stops when paused, but never falls faster than real time (streaks at 60× would be noise).
     if (simAdvance > 0) weatherClock += frameDt;

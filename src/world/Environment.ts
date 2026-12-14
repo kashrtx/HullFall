@@ -144,7 +144,12 @@ export class Environment {
     const overcast = this.settings.cloudCover;
     this.sun.intensity = 3.2 * smoothstep(-2, 8, elevDeg) * (1 - 0.75 * overcast * overcast);
     // No sun shadows under heavy overcast or once the sun is down (the map would render for nothing).
-    this.sun.castShadow = this.shadowsEnabled && overcast < 0.85 && elevDeg > -2;
+    // The light keeps its shadow in the shaders: taking it out rebuilds every lit material (a freeze of
+    // up to a second at each dusk).
+    this.sun.castShadow = this.shadowsEnabled;
+    const shadows = overcast < 0.85 && elevDeg > -2;
+    this.sun.shadow.autoUpdate = shadows;
+    this.sun.shadow.intensity = shadows ? 1 : 0;
     // Night: starlight only (the night of the sinking was moonless).
     this.hemi.intensity = 0.04 + (0.6 + 0.5 * overcast) * day;
     this.hemi.color.setRGB(0.55 + 0.2 * day, 0.65 + 0.2 * day, 0.85 + 0.15 * day);

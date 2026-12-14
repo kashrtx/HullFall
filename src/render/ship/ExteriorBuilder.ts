@@ -21,11 +21,24 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   const s = (x: number) => prof.sheer(x);
 
   // ---------- Weather decks: planked strips following sheer and hull outline ----------
+  /** Where the hull's outline comes to its after end (or fore end) at height y. */
+  const tip = (y: number, aft: boolean) => {
+    let out = aft ? xStern - 3 : L + 4, inn = aft ? 5 : L - 10;
+    for (let k = 0; k < 40; k++) { const m = (out + inn) / 2; if (prof.hb(m, y) > 1e-3) inn = m; else out = m; }
+    return inn;
+  };
+  /** Stations from x0 to x1, closing up round the ends of the ship so what is built on them follows the curve. */
+  const stations = (x0: number, x1: number, n: number, yAt: (x: number) => number) => {
+    const xa = tip(yAt(xStern), true), xf = tip(yAt(L), false), a = Math.max(x0, xa), b = Math.min(x1, xf), out: number[] = [];
+    for (let i = 0; i <= n; i++) out.push(a + ((b - a) * i) / n);
+    if (a < xa + 14) for (let k = 1; k < 30; k++) out.push(xa + 16 * (k / 30) ** 2);
+    if (b > xf - 10) for (let k = 1; k < 10; k++) out.push(xf - 10 * (k / 10) ** 2);
+    return out.filter((x) => x >= a && x <= b).sort((p, q) => p - q).filter((x, i, l) => i === 0 || x - l[i - 1] > 1e-3);
+  };
   const deckStrip = (x0: number, x1: number, yAt: (x: number) => number, inset = 0.05, n = 40) => {
     const pos: number[] = [];
     let prev: number[] | null = null;
-    for (let i = 0; i <= n; i++) {
-      const x = x0 + ((x1 - x0) * i) / n;
+    for (const x of stations(x0, x1, n, yAt)) {
       const y = yAt(x);
       const w = Math.max(0, prof.hb(x, y) - inset);
       const cur = [x, y, w];
@@ -75,12 +88,17 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
 
   // ---------- Railings along every open deck edge ----------
   const railRun = (x0: number, x1: number, yAt: (x: number) => number, h = 1.07, seg = 6, inset = 0.08) => {
-    const n = Math.max(1, Math.ceil(Math.abs(x1 - x0) / seg));
+    const xs = stations(x0, x1, Math.max(1, Math.ceil(Math.abs(x1 - x0) / seg)), yAt).filter((x) => prof.hb(x, yAt(x)) >= inset);
+    // Round the stern and at the stem the two sides meet.
+    const zAt = (x: number, i: number) => ((i === 0 && x < xStern + 2) || (i === xs.length - 1 && x > L - 2) ? 0 : prof.hb(x, yAt(x)) - inset);
     for (const side of [1, -1]) {
-      for (let i = 0; i < n; i++) {
-        const xa = x0 + ((x1 - x0) * i) / n, xb = x0 + ((x1 - x0) * (i + 1)) / n;
+      let run = Infinity;
+      for (let i = 0; i + 1 < xs.length; i++) {
+        const xa = xs[i], xb = xs[i + 1];
         const ya = yAt(xa), yb = yAt(xb);
-        const za = side * (prof.hb(xa, ya) - inset), zb = side * (prof.hb(xb, yb) - inset);
+        const za = side * zAt(xa, i), zb = side * zAt(xb, i + 1);
+        // Lengths of a few metres are one part each (for the tools), however finely they are bent.
+        if ((run += Math.hypot(xb - xa, zb - za)) > 3) { run = 0; B.begin('Railing', 'thin'); }
         const slope = (yb - ya) / (xb - xa || 1);
         const win: Win = [0, slope, ya - slope * xa, h];
         const g = new THREE.BufferGeometry();
@@ -89,10 +107,11 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         g.computeVertexNormals();
         B.add('rail', g, win);
       }
+      B.end();
     }
   };
-  railRun(e.forecastle.xAft, L - 0.5, (x) => e.deck.B + s(x));
-  railRun(xStern + 0.6, e.poop.xFwd, (x) => e.deck.B + s(x));
+  railRun(e.forecastle.xAft, L + 2, (x) => e.deck.B + s(x));
+  railRun(xStern - 2, e.poop.xFwd, (x) => e.deck.B + s(x));
   // The forward well has a plain plated bulwark (no rail on top); the after well keeps its rail.
   railRun(e.poop.xFwd + 0.3, e.bridgeDeck.xAft - 0.3, (x) => e.deck.C + e.bulwark + s(x));
   // Forecastle / poop front rails across the ship (break of the forecastle, break of the poop).
@@ -134,10 +153,12 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     B.prism('whiteShade', houseOutline(x0 + 1, x1 - e.bridgeDeck.aInset, e.deck.A, promWidth, 30), yA, boatY((x0 + x1) / 2) - 0.02,
       [1.9, 0.9, yA + 0.95, 1.2], false);
     // Boat deck slab (roof over the promenade), full width.
+    B.begin('Boat deck', 'deck');
     const slab = houseOutline(x0, x1 - e.bridge.plateBack, e.deck.A, 0.12, 30);   // the bridge plate carries on forward
     const yb = boatY((x0 + x1) / 2);
     B.prism('white', slab, yb - 0.35, yb, undefined, false);
     B.add('deck', B.cap(slab, yb + 0.002, true));
+    B.end();
     // Promenade: open after part with stanchions at their measured places; the forward part enclosed
     // by Titanic's screen, a white wall with windows on an even pitch [D].
     const xs = e.aDeck.enclosedTo;
@@ -175,6 +196,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const yC = e.deck.C + s(xC), yBc = e.deck.B + s(xC), yB = e.deck.B + s(xE), yA = prof.aDeckY(xE);
     // C-deck front at the well: doors, buff dado and round sidelights; capped at B deck.
     const wC = prof.hb(xC, yC) - 0.02;
+    B.begin('C deck house front');
     B.panel('white', xC, -wC, xC, wC, yC, yBc, [7.4, 0.95, yC + 0.05, 1.95]);
     B.box('buff', xC - 0.02, xC + 0.03, yC, yC + 1.45, -wC, wC);                                   // buff dado (photographs)
     for (const z of [-9.6, -6.2, -2.0, 2.0, 6.2, 9.6]) {
@@ -187,6 +209,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // windows with a round sidelight between the 2nd/3rd and 4th/5th; at the corners the open
     // promenades come round behind waist-high bulwarks, the storey's side walls inset.
     const wI = prof.hb(xE - ins, yB) - ins;
+    B.begin('B deck house front');
     B.panel('white', xE, -wI, xE, wI, yB, yA - 0.25);
     for (const z of [-9.6, -6.0, -1.7, 1.7, 6.0, 9.6]) {
       if (Math.abs(z) > wI - 0.5) continue;
@@ -197,6 +220,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.add('brass', new THREE.CircleGeometry(0.34, 16).rotateY(Math.PI / 2).translate(xE + 0.035, yB + 1.0, z));
       B.add('glass', new THREE.CircleGeometry(0.27, 16).rotateY(Math.PI / 2).translate(xE + 0.04, yB + 1.0, z));
     }
+    B.end();
     for (const side of [1, -1]) {
       // Storey side wall, inset and in shade behind the opening, so the opening reads as open.
       B.panel('whiteShade', xO, side * wI, xE, side * wI, yB, yA - 0.25, [2.6, 0.82, yB + 0.95, 0.9]);
@@ -219,16 +243,20 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     {
       const xa = xE - bd.aInset + 0.03, wa = prof.hb(xa, e.deck.A) - promWidth;
       const yBt = boatLevel;
+      B.begin('A deck house front');
       B.panel('whiteShade', xa, -wa, xa, wa, yA, yBt - 0.36);
       for (let i = 0; i < 9; i++) {
         const z = -wa + ((i + 0.5) * 2 * wa) / 9;
         B.box('varnish', xa, xa + 0.05, yA + 0.45, yA + 1.45, z - 0.5, z + 0.5);
         B.box('glass', xa + 0.05, xa + 0.07, yA + 0.52, yA + 1.38, z - 0.43, z + 0.43);
       }
+      B.end();
     }
     // A deck overhead of that promenade (a slab, seen from below) out to the front.
     const slab = houseOutline(xO, xE, e.deck.A, 0.02, 6);
+    B.begin('A deck', 'deck');
     B.prism('white', slab, yA - 0.28, yA, undefined, false);
+    B.end();
     // A deck: open across the front, the storey's window wall inset behind it (reference render).
     // Stanchions under the bridge: across the front where it is straight, and at the side under the
     // boat deck and the wing cabs (elevation).
@@ -255,6 +283,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const xc = xC + 1.8, yJ = yC + 3.5;
     for (const side of [1, -1]) {
       const z = side * 6.0;
+      B.begin('Electric crane');
       B.cylinder('buff', xc, z, yC, yC + 1.5, 1.55, 1.55, 24);
       B.cylinder('white', xc, z, yC + 1.5, yC + 2.7, 1.55, 1.55, 24);
       B.box('white', xc - 0.5, xc + 0.5, yC + 2.7, yC + 6.0, z - 0.45, z + 0.45);
@@ -264,8 +293,10 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.box('white', xc - 0.18, xc + 0.18, yJ - 0.2, yJ + 0.2, Math.min(z0, z1), Math.max(z0, z1));     // jib, stowed
       B.box('white', xc - 0.18, xc + 0.18, yJ - 0.75, yJ - 0.5, Math.min(z0, z1), Math.max(z0, z1));  // lower chord
     }
+    B.begin('Crane trestle');
     for (const dx of [-0.6, 0.6]) B.box('white', xc + dx - 0.05, xc + dx + 0.05, yC, yJ - 0.75, -0.05, 0.05);
     B.box('white', xc - 0.7, xc + 0.7, yJ - 0.95, yJ - 0.75, -0.25, 0.25);
+    B.end();
   }
 
   // ---------- Boat-deck houses ----------
@@ -286,6 +317,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       outline.push([h.x0, -hw + h.zOff], [h.x1, -hw + h.zOff], [h.x1, hw + h.zOff], [h.x0, hw + h.zOff]);
     }
     const win: Win = [h.win[0], h.win[1], y0 + h.win[2], h.win[3]];
+    B.begin(`Deckhouse (${h.name})`);
     B.prism('white', outline, y0, y1, win, true, 'roof');
     if (h.dome) {
       // Glass dome over the grand staircase: a shallow ellipsoid on a raised curb.
@@ -296,6 +328,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.add('glass', g);
     }
   }
+  B.end();
 
   // Navigating bridge (photographs of the bridge front, Brady elevation [D]): a solid front straight
   // across the full width at boat-deck level, flush with the house front below and plated down over
@@ -326,6 +359,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       capP.push(xa - 0.12, top, za, xb2 - 0.12, top, zb, xb2 + 0.06, top + 0.06, zb, xa - 0.12, top, za, xb2 + 0.06, top + 0.06, zb, xa + 0.06, top + 0.06, za);
     }
     for (let k = 0, n = capP.length; k < n; k += 9) capP.push(capP[k], capP[k + 1], capP[k + 2], capP[k + 6], capP[k + 7], capP[k + 8], capP[k + 3], capP[k + 4], capP[k + 5]);
+    B.begin('Navigating bridge front');
     for (const [P, key] of [[wallP, 'whitePlain'], [capP, 'varnish']] as const) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
@@ -335,6 +369,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // Bridge deck: from just inside the boat deck's end out to the bulwark.
     const xBack = xE - br.plateBack - 0.3;
     const plate: [number, number][] = [[xBack, -zIn], ...front, [xBack, zIn]];
+    B.begin('Bridge deck', 'deck');
     B.add('deck', B.cap(plate, y0 + 0.003, true));
     B.prism('white', plate, y0 - 0.35, y0, undefined, false);
     // Wing cabs at the ends, behind the front, out past the ship's side: windows forward and
@@ -342,12 +377,14 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const xc0 = xE - br.cab.back, xc1 = xE - br.cab.front;
     for (const side of [1, -1]) {
       const za = side * zIn, zb = side * W;
+      B.begin(`${side > 0 ? 'Starboard' : 'Port'} wing cab`);
       B.prism('white', [[xc0 - 0.3, za], [xc1, za], [xc1, zb], [xc0 - 0.3, zb]], y0 - br.fascia, y0, undefined, false);
       B.box('white', xc0, xc1, y0, y0 + br.height, Math.min(za, zb), Math.max(za, zb), [0.95, 0.62, y0 + 1.2, 0.85]);
       B.box('roof', xc0 - 0.05, xc1 + 0.05, y0 + br.height, y0 + br.height + 0.08, Math.min(za, zb) - 0.05, Math.max(za, zb) + 0.05);
       B.box('black', xc0 + 0.35, xc0 + 1.5, y0 + 0.2, y0 + 1.0, zb - side * 0.02, zb + side * 0.12);
       B.box(side > 0 ? 'lampGreen' : 'lampRed', xc0 + 0.75, xc0 + 1.1, y0 + 0.45, y0 + 0.8, zb + side * 0.1, zb + side * 0.16);
     }
+    B.end();
     // Wind screens across the open bridge either side of the wheelhouse.
     for (const side of [1, -1]) {
       const z = side * br.screens.z, xf = bx(z) - 0.05;
@@ -356,6 +393,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // Wheelhouse: nine wood-framed windows across its front, three down each side.
     // Its front stands flush against the bridge front (just behind the bulwark at its outer corners).
     const wh = br.wheelhouse, hw = wh.halfWidth, wx1 = bx(hw) - wh.front, wx0 = xE - wh.back;
+    B.begin('Wheelhouse');
     B.box('white', wx0, wx1, y0, y0 + br.height, -hw, hw);
     B.box('roof', wx0 - 0.1, wx1 + 0.1, y0 + br.height, y0 + br.height + 0.1, -hw - 0.1, hw + 0.1);
     for (let i = 0; i < 9; i++) {
@@ -371,17 +409,22 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // (brass on white pedestals).
     for (const z of [-11.2, -3.7, 3.7, 11.2]) {
       const x = bx(z) - 0.9;
+      B.begin('Engine telegraph');
       B.cylinder('white', x, z, y0, y0 + 0.95, 0.13);
       B.cylinder('brass', x, z, y0 + 0.95, y0 + 1.25, 0.22, 0.22, 12);
     }
   }
 
+  B.end();
+
   // ---------- Poop: steering-gear house and the docking bridge spanning the ship ----------
   {
     const xd = e.dockingBridge.x, yP = e.deck.B + s(xd);
+    B.begin('Poop deckhouse');
     B.box('white', xd - 5.5, xd - 0.5, yP, yP + 2.5, -3.2, 3.2, [1.8, 0.7, yP + 1.0, 0.8]);    // house [E]
     B.box('roof', xd - 5.5, xd - 0.5, yP + 2.5, yP + 2.6, -3.2, 3.2);
     const w = prof.hb(xd, e.deck.B) + 0.3;
+    B.begin('Docking bridge');
     B.box('white', xd - 0.6, xd + 0.9, yP + 3.4, yP + 3.6, -w, w);                          // walkway
     B.box('white', xd + 0.8, xd + 0.9, yP + 3.6, yP + 4.6, -w, w);                          // front screen
     for (const z of [-w + 0.4, -3, 3, w - 0.4]) B.box('white', xd - 0.1, xd + 0.15, yP, yP + 3.4, z - 0.12, z + 0.12);
@@ -392,6 +435,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   {
     const xc = e.compassPlatform.x, lounge = (e.houses as readonly House[]).find((h) => h.name === 'lounge');
     const y0 = yBoat + (lounge ? lounge.height : 0);
+    B.begin('Compass platform');
     B.box('white', xc - 1.2, xc + 1.2, y0, y0 + 2.2, -1.2, 1.2);
     B.cylinder('brass', xc, 0, y0 + 2.2, y0 + 3.1, 0.35, 0.3, 10);
   }
@@ -399,26 +443,29 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // Centre-anchor crane on the forecastle head: a post and a raked jib [Photos].
   {
     const xa = L - 6, ya = e.deck.B + s(xa);
+    B.begin('Anchor crane');
     B.cylinder('white', xa, 0, ya, ya + 3.2, 0.35, 0.3, 10);
     const jib = new THREE.CylinderGeometry(0.12, 0.18, 7, 6).translate(0, 3.5, 0);
     jib.rotateZ(-1.05);
     jib.translate(xa, ya + 2.6, 0);
     B.add('white', jib);
+    B.end();
   }
 
   // ---------- Funnels (elliptical, raked; black tops; 4th a dummy with no smoke) ----------
   const f = e.funnel;
   const rake = f.rakeDeg * D2R;
   const funnelBase = yBoat;
+  // Rings every 0.6 m or so: a funnel is dented and folded when it is hit (render/FunnelShape.ts).
   const funnelGeo = (y0: number, y1: number, open: boolean) => {
-    const g = new THREE.CylinderGeometry(1, 1, y1 - y0, 40, 1, open);
+    const g = new THREE.CylinderGeometry(1, 1, y1 - y0, 40, Math.ceil((y1 - y0) / 0.6), open);
     g.translate(0, (y0 + y1) / 2, 0);
     return g;
   };
   const tops: { x: number; y: number }[] = [];
   // Each funnel is built on its own (its own meshes, its own guy wires and whistles) so that it can
   // come down on its own when it is torn off (render/FunnelFall.ts); only the casing stays on the deck.
-  const FB = f.xs.map(() => new GeoBuilder());
+  const FB = f.xs.map((_, i) => { const b = new GeoBuilder(); b.begin(`Funnel No. ${i + 1}`); return b; });
   const funnelRig: number[][] = f.xs.map(() => []);
   f.xs.forEach((fx, fi) => {
     const H = f.top - funnelBase;
@@ -444,7 +491,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // Steam pipes up the after face.
     for (const z of [-1.1, 0, 1.1]) {
       const x0p = fx - f.a * 0.92 - 0.25;
-      const gp = new THREE.CylinderGeometry(0.18, 0.18, H - 1.0, 6);
+      const gp = new THREE.CylinderGeometry(0.18, 0.18, H - 1.0, 6, Math.ceil(H / 0.6));
       gp.translate(0, (H - 1.0) / 2, 0);
       const mp = new THREE.Matrix4().makeTranslation(x0p, funnelBase, z).multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0));
       B2.add('buff', gp, undefined, mp);
@@ -454,7 +501,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
 
   // ---------- Masts (raked like the funnels) ----------
   // The masts, like the funnels, are built on their own so they can be shot or cut down.
-  const MB = [new GeoBuilder(), new GeoBuilder()];
+  const MB = ['Foremast', 'Mainmast'].map((n) => { const b = new GeoBuilder(); b.begin(n); return b; });
   const mastRig: number[][] = [[], []];
   const aerialRig: number[] = [];
   const mastAt = (MBk: GeoBuilder, mx: number, top: number, r0: number, r1: number) => {
@@ -528,6 +575,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const z = side * (prof.hb(lb.x, e.deck.A) - 1.6) + (lb.cutter ? side * 1.4 : 0);
       const y = yBoat + (lb.cutter ? 1.9 : 1.55);
       const m = new THREE.Matrix4().makeTranslation(lb.x, y, z);
+      B.begin(lb.cutter ? 'Emergency cutter' : 'Lifeboat');
       B.add('whitePlain', parts.hull.clone(), undefined, m);
       B.add('varnish', parts.gunwale.clone(), undefined, m);
       B.add('canvas', parts.cover.clone(), undefined, m);
@@ -541,6 +589,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const zp = side * (prof.hb(lb.x, e.deck.A) - 0.45);                 // pivot near the deck edge
       for (const dx of [-half, half]) {
         const xd = lb.x + dx, yp = yBoat + 0.62;
+        B.begin('Davit');
         B.box('machinery', xd - 0.22, xd + 0.22, yBoat, yp - 0.05, zp - side * 0.75 - 0.22, zp + 0.25);   // frame
         B.box('machinery', xd - 0.32, xd + 0.32, yBoat, yBoat + 0.12, zp - side * 0.95, zp + side * 0.35); // foot plate
         const quad = new THREE.CylinderGeometry(0.78, 0.78, 0.07, 10, 1, false, side > 0 ? Math.PI : Math.PI * 1.5, Math.PI / 2)
@@ -568,6 +617,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // Engelhardt collapsibles: C and D on deck inboard of the cutters, A and B on the officers' house roof [P].
   {
     const cl = (x: number, y: number, z: number) => {
+      B.begin('Collapsible boat');
       B.box('whitePlain', x - 4.18, x + 4.18, y, y + 0.42, z - 1.22, z + 1.22);
       B.box('canvas', x - 4.0, x + 4.0, y + 0.42, y + 0.47, z - 1.1, z + 1.1);
     };
@@ -577,12 +627,15 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     if (off) for (const side of [1, -1]) cl(off.x0 + 3.5, yBoat + off.height + 0.02, side * 5.2);
   }
 
+  B.end();
+
   // ---------- Ventilator cowls: a vertical trunk, a 90° bend and a bell mouth (white outside, black throat) ----------
   for (const v of e.vents) {
     const y0 = v.deck === 'boat' ? yBoat : prof.deckY(v.x);
     const dir = v.facing === 'fwd' ? 1 : -1;
     for (const side of [1, -1]) {
       const z = side * v.z;
+      B.begin('Ventilator');
       const yTop = y0 + v.h;
       B.cylinder('white', v.x, z, y0, yTop, v.r, v.r, 12);
       const R = v.r * 1.3; // bend radius
@@ -605,6 +658,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const y0 = prof.deckY(c.x);
     for (const side of [1, -1]) {
       const z = side * c.z;
+      B.begin('Cargo crane');
       B.cylinder('white', c.x, z, y0, y0 + 2.4, 0.9, 0.9, 12);          // crane house / pedestal
       B.box('white', c.x - 1.1, c.x + 1.1, y0 + 2.4, y0 + 3.3, z - 0.9, z + 0.9);
       const jib = new THREE.CylinderGeometry(0.1, 0.18, 7.5, 6).translate(0, 3.75, 0);
@@ -619,6 +673,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     // Cargo hatches: black coamings with tarred tarpaulins (No. 1 forecastle, No. 2 forward well,
     // No. 5 after well, No. 6 poop) [P layout; E sizes].
     const hatch = (x: number, lx: number, lz: number) => {
+      B.begin('Cargo hatch');
       const y0 = prof.deckY(x);
       B.box('ironwork', x - lx / 2, x + lx / 2, y0, y0 + 0.75, -lz / 2, lz / 2);
       const top = new THREE.BoxGeometry(lx - 0.1, 0.12, lz - 0.1).translate(x, y0 + 0.81, 0);
@@ -633,6 +688,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const xh = (e.forecastle.xAft + e.bridgeDeck.xFwd) / 2;
       for (const x of [xh - 4.6, xh + 4.6]) for (const side of [1, -1]) {
         const z = side * 3.2, y0 = prof.deckY(x);
+        B.begin('Cargo winch');
         B.box('machinery', x - 0.7, x + 0.7, y0, y0 + 0.35, z - 1.1, z + 1.1);
         B.add('machinery', new THREE.CylinderGeometry(0.42, 0.42, 1.2, 16).rotateX(Math.PI / 2).translate(x, y0 + 0.85, z));
         for (const dz of [-0.75, 0.75]) B.add('machinery', new THREE.CylinderGeometry(0.62, 0.62, 0.08, 18).rotateX(Math.PI / 2).translate(x, y0 + 0.85, z + dz));
@@ -648,6 +704,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const y0 = prof.deckY(x);
       for (const side of [1, -1]) {
         const z = side * (prof.hb(x, y0) - 1.0);
+        B.begin('Bollards');
         B.box('ironwork', x - 0.6, x + 0.6, y0, y0 + 0.06, z - 0.3, z + 0.3);
         for (const dx of [-0.35, 0.35]) B.cylinder('ironwork', x + dx, z, y0, y0 + 0.6, 0.19, 0.17, 10);
       }
@@ -655,17 +712,75 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     for (const x of [L - 8, L - 17, L - 33, (e.forecastle.xAft + e.bridgeDeck.xFwd) / 2 + 4, e.poop.xFwd + 6, e.poop.xFwd - 4, e.poop.xFwd - 16, xStern + 4]) bollards(x);
     // Anchor gear on the forecastle head: windlass and its gypsies, capstans, three cables to the
     // deck pipes (two bower anchors and the centre anchor) [Photos].
-    const yf = e.deck.B + s(L - 12);
-    B.box('machinery', L - 14.5, L - 12.5, yf, yf + 0.9, -2.6, 2.6);
-    for (const z of [-2.2, 0, 2.2]) {
-      B.cylinder('machinery', L - 13.5, z, yf + 0.2, yf + 1.1, 0.55, 0.55, 12);
-      B.box('ironwork', L - 12.5, L - 3, yf + 0.01, yf + 0.1, z - 0.17, z + 0.17);
-      B.cylinder('ironwork', L - 3, z * 1.25, yf, yf + 0.25, 0.4, 0.45, 12);   // deck pipe
+    const yf = e.deck.B + s(L - 17);
+    B.begin('Windlass');
+    B.box('machinery', L - 17.5, L - 15.5, yf, yf + 0.9, -2.4, 2.4);
+    for (const [z, xp] of [[-1.7, L - 9.5], [0, L - 4.5], [1.7, L - 9.5]]) {
+      // Cable from the gypsy to its deck pipe, well inside the rails, following the rise of the deck.
+      const yp = e.deck.B + s(xp), len = xp - (L - 15.5);
+      B.cylinder('machinery', L - 16.5, z, yf + 0.2, yf + 1.1, 0.55, 0.55, 12);
+      B.add('ironwork', new THREE.BoxGeometry(Math.hypot(len, yp - yf), 0.12, 0.3).rotateZ(Math.atan2(yp - yf, len)).translate(xp - len / 2, (yp + yf) / 2 + 0.06, z));
+      B.cylinder('ironwork', xp, z, yp - 0.05, yp + 0.25, 0.4, 0.45, 12);   // deck pipe
+    }
+    B.end();
+    // Bower anchors, housed: the shank up the hawse pipe, the head and flukes lying against the plating.
+    for (const hp of e.hawse) for (const side of [1, -1]) {
+      const h = (x: number, y: number) => prof.hb(x, y), d = 0.5;
+      const zAx = new THREE.Vector3(-(h(hp.x + d, hp.y) - h(hp.x - d, hp.y)) / (2 * d), -(h(hp.x, hp.y) - h(hp.x, hp.y - d)) / d, 1).normalize();
+      const xAx = new THREE.Vector3(1, 0, 0).addScaledVector(zAx, -zAx.x).normalize(), yAx = new THREE.Vector3().crossVectors(zAx, xAx);
+      const M = new THREE.Matrix4().makeBasis(xAx, yAx, zAx).setPosition(hp.x, hp.y, h(hp.x, hp.y));
+      B.begin('Bower anchor');
+      const put = (key: string, g: THREE.BufferGeometry) => {
+        g.applyMatrix4(M);
+        if (side < 0) {
+          // Port: the mirror image, with its faces turned back the right way round.
+          const m = (g.index ? g.toNonIndexed() : g), p = m.attributes.position.array as Float32Array;
+          for (let i = 0; i < p.length; i += 9) for (let c = 0; c < 3; c++) { const t = p[i + 3 + c]; p[i + 3 + c] = p[i + 6 + c]; p[i + 6 + c] = t; }
+          for (let i = 2; i < p.length; i += 3) p[i] = -p[i];
+          m.deleteAttribute('normal');
+          m.computeVertexNormals();
+          g = m;
+        }
+        B.add(key, g);
+      };
+      put('ironwork', new THREE.TorusGeometry(1, 0.15, 8, 28).scale(hp.rx * 1.12, hp.ry * 1.18, 1.1));        // bolster round the pipe
+      put('ironwork', new THREE.CylinderGeometry(0.2, 0.26, 1.1, 10).rotateX(0.95).translate(0, -0.25, 0.1));  // shank
+      put('anchor', new THREE.CylinderGeometry(0.34, 0.34, 2.1, 12).rotateZ(Math.PI / 2).translate(0, -0.62, 0.36));   // head
+      put('anchor', new THREE.BoxGeometry(0.9, 0.7, 0.5).translate(0, -0.66, 0.36));
+      for (const f of [-1, 1]) {
+        const fl = new THREE.CylinderGeometry(0.05, 0.42, 1.75, 4).rotateY(Math.PI / 4).scale(1, 1, 0.42).translate(f * 0.74, 0.3, 0.34);   // flukes
+        put('anchor', fl);
+      }
+      B.end();
+    }
+    // Stem bar up the cutwater, with the hawse for the centre anchor at its head.
+    {
+      const yLo = 8.5, yHi = e.deck.B + s(L), yPaint = prof.blackTopY(L), N = 26;
+      B.begin('Stem bar');
+      const bar = (key: string, a: number, b: number, n: number) => {
+        for (let i = 0; i < n; i++) {
+          const y0 = a + ((b - a) * i) / n, y1 = a + ((b - a) * (i + 1)) / n, x0 = tip(y0, false), x1 = tip(y1, false);
+          const g = new THREE.CylinderGeometry(0.16, 0.16, Math.hypot(x1 - x0, y1 - y0) + 0.02, 10, 1, i + 1 < n).rotateZ(-Math.atan2(x1 - x0, y1 - y0));
+          B.add(key, g.translate((x0 + x1) / 2 - 0.02, (y0 + y1) / 2, 0));
+        }
+      };
+      bar('antifouling', yLo, e.livery.bootTop, 4);
+      bar('black', e.livery.bootTop, yPaint - e.livery.giltWidth, N);
+      bar('gilt', yPaint - e.livery.giltWidth, yPaint, 1);
+      bar('whitePlain', yPaint, yHi, 4);
+      const ya = yPaint - 1.35, xa = tip(ya, false);
+      B.begin('Centre anchor hawse');
+      B.add('ironwork', new THREE.SphereGeometry(0.62, 18, 12).scale(0.6, 1.1, 0.75).translate(xa - 0.1, ya, 0));
+      B.add('ironwork', new THREE.TorusGeometry(0.34, 0.1, 8, 22).rotateY(Math.PI / 2).scale(1, 1.25, 1).translate(xa + 0.24, ya, 0));
+      B.add('black', new THREE.CircleGeometry(0.33, 20).rotateY(Math.PI / 2).scale(1, 1.25, 1).translate(xa + 0.29, ya, 0));
+      B.end();
     }
     for (const z of [-4.2, 4.2]) {
-      B.cylinder('machinery', L - 19, z, yf, yf + 0.55, 0.6, 0.6, 12);
-      B.cylinder('machinery', L - 19, z, yf + 0.55, yf + 0.95, 0.45, 0.5, 12);
+      B.begin('Capstan');
+      B.cylinder('machinery', L - 20, z, yf, yf + 0.55, 0.6, 0.6, 12);
+      B.cylinder('machinery', L - 20, z, yf + 0.55, yf + 0.95, 0.45, 0.5, 12);
     }
+    B.end();
     // Steam whistles on the forward face of funnels 1–3 (the fourth was a dummy) [P].
     const Hf = f.top - funnelBase;
     f.xs.slice(0, 3).forEach((fx, fi) => {
@@ -687,9 +802,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   }
 
   const materials: Record<string, THREE.Material> = {
-    deck: mats.deck, white: mats.white, whiteShade: mats.whiteShade, whitePlain: mats.whitePlain, rail: mats.rail, buff: mats.buff, black: mats.black,
-    varnish: mats.varnish, ironwork: mats.ironwork, glass: mats.glass, roof: mats.roof, canvas: mats.canvas, brass: mats.brass,
-    machinery: mats.machinery, tarp: mats.tarp, lampWhite: mats.lampWhite, lampRed: mats.lampRed, lampGreen: mats.lampGreen,
+    deck: mats.deck, white: mats.white, whiteShade: mats.whiteShade, rail: mats.rail, paint: mats.paint, paintBoth: mats.paintBoth,
   };
   const castShadow = new Set(['white', 'buff', 'black', 'whitePlain', 'roof', 'canvas', 'machinery', 'ironwork', 'tarp', 'varnish']);
   const group = B.build(materials, { castShadow });
@@ -711,7 +824,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const gl = new THREE.LineSegments(guys, rigMat);
     gl.name = 'guys';
     g.add(gl);
-    g.userData = { kind: 'funnel', index: fi, label: `Funnel No. ${fi + 1}`, x: f.xs[fi], baseY: funnelBase, height: f.top - funnelBase, rake, radius: f.b, strength: 1 };
+    g.userData = { kind: 'funnel', index: fi, label: `Funnel No. ${fi + 1}`, x: f.xs[fi], baseY: funnelBase, height: f.top - funnelBase, rake, radius: f.b, long: f.a, strength: 1 };
     group.add(g);
     return g;
   });

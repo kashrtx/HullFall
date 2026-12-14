@@ -100,7 +100,7 @@ export function createSandboxPanel(opts: {
   ff.addButton({ title: '1912 iceberg damage (starboard)' }).on('click', () => phys.applyIcebergDamage1912(sim.simTime));
   // Reads the real door state, so the bridge switch and the keyboard keep this box in step.
   const doors = {
-    get open() { return phys.flooding.doors.some((d) => d.open); },
+    get open() { return phys.flooding.doors.some((d) => d.open && !d.rupture); },
     set open(v: boolean) { if (v !== this.open) opts.onDoors(v); },
   };
   ff.addBinding(doors, 'open', { label: 'WT doors open' });

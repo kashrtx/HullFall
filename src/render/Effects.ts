@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { instancedBufferAttribute, texture, uv, float, uniform } from 'three/tsl';
+import { cos, instancedBufferAttribute, positionGeometry, sin, texture, uniform, uv, varying, vec3 } from 'three/tsl';
 import type { WaveField } from '../world/Waves';
+import { staticWater } from '../world/ShipWater';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import { machinery } from '../ship/titanic/machinery';
 import { clamp, rng } from '../core/math';
@@ -39,110 +40,193 @@ function softTexture(kind: 'foam' | 'smoke'): THREE.Texture {
   return t;
 }
 
-/** Pool of camera-facing or sea-lying quads with per-instance opacity. */
+/** Camera axes the sprites face (shared by every pool; set once a frame). */
+const camRight = uniform(new THREE.Vector3(1, 0, 0)), camUp = uniform(new THREE.Vector3(0, 1, 0));
+
+/** The camera, as the pools need it to see how much of the screen their sprites cover. */
+interface Eye { p: THREE.Vector3; right: THREE.Vector3; up: THREE.Vector3; fwd: THREE.Vector3; /** 1 / tan(half the field of view) */ f: number; aspect: number }
+
+/**
+ * Most that one pool's sprites may cover, in whole screens. What a puff costs is the pixels it blends:
+ * inside the funnels' plume two thousand of them used to lie a hundred deep over every pixel (two thirds of
+ * the frame rate), though all but the first few layers add nothing to be seen.
+ */
+const MAX_COVER = 9;
+const smooth = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+/**
+ * Pool of camera-facing or sea-lying quads with per-instance opacity. Only live particles are kept
+ * (packed at the front), integrated, uploaded and drawn, so an idle pool costs nothing.
+ */
 class ParticlePool {
-  readonly mesh: THREE.InstancedMesh;
-  readonly alpha: Float32Array;
-  private alphaAttr: THREE.InstancedBufferAttribute;
+  readonly mesh: THREE.Mesh;
   readonly px: Float32Array; readonly py: Float32Array; readonly pz: Float32Array;
   readonly vx: Float32Array; readonly vy: Float32Array; readonly vz: Float32Array;
   readonly age: Float32Array; readonly life: Float32Array; readonly size0: Float32Array; readonly grow: Float32Array;
   readonly a0: Float32Array; readonly spin: Float32Array;
   readonly flat: boolean;
+  /** Live particles: slots 0 … count − 1. */
+  count = 0;
   private next = 0;
+  /** Sprites drawn (fewer than live when they would cover the screen many times over). */
+  private drawn = 0;
+  /** Opacity just now; share of it left close to the eye; screens covered, and by the whole sprite. */
+  private readonly alpha: Float32Array; private readonly near: Float32Array; private readonly area: Float32Array;
+  /** How many screens all its sprites cover (before thinning). */
+  cover = 0;
+  private readonly all: Float32Array[];
+  private readonly geo: THREE.InstancedBufferGeometry;
+  /** Per instance: centre and size; opacity and angle. */
+  private readonly place: THREE.InstancedBufferAttribute;
+  private readonly look: THREE.InstancedBufferAttribute;
   private base: THREE.Color;
   /** Unlit particles: colour is scaled by the scene's light level each frame. */
   readonly tint = uniform(new THREE.Color());
   setLight(l: number) { (this.tint.value as THREE.Color).copy(this.base).multiplyScalar(l); }
-  private m = new THREE.Matrix4();
-  private q = new THREE.Quaternion();
-  private s = new THREE.Vector3();
-  private p = new THREE.Vector3();
-  private flatQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-  private zq = new THREE.Quaternion();
-  private Z = new THREE.Vector3(0, 0, 1);
 
   /** Height kept above the sea surface by flat particles (m): clears the shader's fine ripples. */
   readonly lift: number;
 
-  constructor(readonly n: number, tex: THREE.Texture, color: THREE.Color, opts: { flat: boolean; blending?: THREE.Blending; lift?: number }) {
-    const geo = new THREE.PlaneGeometry(1, 1);
-    this.alpha = new Float32Array(n);
-    this.alphaAttr = new THREE.InstancedBufferAttribute(this.alpha, 1);
-    this.alphaAttr.setUsage(THREE.DynamicDrawUsage);
+  constructor(readonly n: number, tex: THREE.Texture, color: THREE.Color, opts: { flat: boolean; blending?: THREE.Blending; lift?: number; shaded?: boolean }) {
+    // Eight-sided round the sprite's circle: the quad's empty corners were a sixth of the pixels blended.
+    const disc = new THREE.CircleGeometry(0.5 / Math.cos(Math.PI / 8), 8, Math.PI / 8);
+    const dp = disc.attributes.position, du = disc.attributes.uv;
+    for (let i = 0; i < dp.count; i++) du.setXY(i, dp.getX(i) + 0.5, dp.getY(i) + 0.5);
+    this.geo = new THREE.InstancedBufferGeometry();
+    this.geo.setIndex(disc.index);
+    for (const k of ['position', 'normal', 'uv']) this.geo.setAttribute(k, disc.attributes[k] as THREE.BufferAttribute);
+    this.place = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
+    this.look = new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2);
     const mat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: true });
-    const tx = texture(tex, uv());
-    const a = instancedBufferAttribute(this.alphaAttr, 'float') as unknown as ReturnType<typeof float>;
+    /* eslint-disable @typescript-eslint/no-explicit-any */
+    const place: any = instancedBufferAttribute(this.place, 'vec4'), look: any = instancedBufferAttribute(this.look, 'vec2');
+    const c = cos(look.y), s = sin(look.y), q: any = positionGeometry;
+    const x = q.x.mul(c).sub(q.y.mul(s)).mul(place.w), y = q.x.mul(s).add(q.y.mul(c)).mul(place.w);
+    const off: any = opts.flat ? vec3(x, 0, (y as any).negate()) : (camRight as any).mul(x).add((camUp as any).mul(y));
+    mat.positionNode = place.xyz.add(off);
     this.base = color.clone();
-    mat.colorNode = this.tint;
-    mat.opacityNode = tx.a.mul(a);
+    // Smoke and steam: lighter on top than underneath, so the puffs show in the plume.
+    mat.colorNode = opts.shaded ? (this.tint as any).mul((varying(q.x.mul(s).add(q.y.mul(c))) as any).mul(0.7).add(1)) : this.tint;
+    mat.opacityNode = texture(tex, uv()).a.mul(varying(look.x));
+    /* eslint-enable @typescript-eslint/no-explicit-any */
     if (opts.blending !== undefined) mat.blending = opts.blending;
-    this.mesh = new THREE.InstancedMesh(geo, mat, n);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh = new THREE.Mesh(this.geo, mat);
     this.mesh.frustumCulled = false;
+    // One invisible sprite until the first update, so the shader is built behind the loading screen.
+    this.geo.instanceCount = 1;
     this.flat = opts.flat;
     this.lift = opts.lift ?? 0.12;
     const f = () => new Float32Array(n);
     this.px = f(); this.py = f(); this.pz = f(); this.vx = f(); this.vy = f(); this.vz = f();
-    this.age = f().fill(1); this.life = f(); this.size0 = f(); this.grow = f(); this.a0 = f(); this.spin = f();
-    this.m.makeScale(0, 0, 0);
-    for (let i = 0; i < n; i++) this.mesh.setMatrixAt(i, this.m);
+    this.age = f(); this.life = f(); this.size0 = f(); this.grow = f(); this.a0 = f(); this.spin = f();
+    this.alpha = f(); this.near = f(); this.area = f();
+    this.all = [this.px, this.py, this.pz, this.vx, this.vy, this.vz, this.age, this.life, this.size0, this.grow, this.a0, this.spin];
   }
 
-  get material() { return this.mesh.material as THREE.MeshBasicNodeMaterial; }
-
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, grow: number, a0: number) {
-    const i = this.next;
-    this.next = (this.next + 1) % this.n;
+    let i = this.count;
+    if (i < this.n) this.count++;
+    else { i = this.next % this.n; this.next = i + 1; }   // full: replace one of the older ones
     this.px[i] = x; this.py[i] = y; this.pz[i] = z;
     this.vx[i] = vx; this.vy[i] = vy; this.vz[i] = vz;
     this.age[i] = 0; this.life[i] = life; this.size0[i] = size; this.grow[i] = grow; this.a0[i] = a0;
     this.spin[i] = Math.random() * Math.PI * 2;
+    this.alpha[i] = 0;
   }
 
   shift(dx: number, dz: number) {
-    for (let i = 0; i < this.n; i++) { this.px[i] -= dx; this.pz[i] -= dz; }
+    const d = this.place.array as Float32Array;
+    for (let i = 0; i < this.count; i++) { this.px[i] -= dx; this.pz[i] -= dz; }
+    for (let i = 0; i < this.drawn; i++) { d[i * 4] -= dx; d[i * 4 + 2] -= dz; }
+    this.upload();
   }
 
   /** Remove every live particle at once. */
-  clear() {
-    this.age.fill(1); this.life.fill(0); this.alpha.fill(0);
-    this.alphaAttr.needsUpdate = true;
+  clear() { this.count = this.drawn = 0; this.upload(); }
+
+  private upload() {
+    const n = this.drawn;
+    this.mesh.visible = n > 0;
+    this.geo.instanceCount = n;
+    if (!n) return;
+    for (const a of [this.place, this.look]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
   }
 
   /**
-   * Integrate and write instance data. `surface(x,z)` pins flat particles to the sea; `force` is a
-   * per-particle acceleration hook (drag, buoyancy, wind).
+   * Integrate and write instance data. `surface(x,z)` pins flat particles to the sea; drag relaxes
+   * the velocity toward the ambient flow.
    */
-  update(dt: number, camQ: THREE.Quaternion, alphaCurve: (t: number) => number,
+  update(dt: number, alphaCurve: (t: number) => number,
     surface: ((x: number, z: number) => number) | null, drag: number, wind: { x: number; z: number }, rise = 0) {
     const k = Math.exp(-drag * dt);
-    for (let i = 0; i < this.n; i++) {
-      if (this.age[i] >= this.life[i]) { this.alpha[i] = 0; continue; }
-      this.age[i] += dt;
-      const t = this.age[i] / this.life[i];
-      // Velocity relaxes toward the ambient flow (still water / wind) — particles stay in the world frame.
-      this.vx[i] = wind.x + (this.vx[i] - wind.x) * k;
-      this.vz[i] = wind.z + (this.vz[i] - wind.z) * k;
-      this.vy[i] = rise + (this.vy[i] - rise) * k;
-      this.px[i] += this.vx[i] * dt; this.pz[i] += this.vz[i] * dt;
-      this.py[i] = surface ? surface(this.px[i], this.pz[i]) + this.lift + (i % 7) * 0.012 : this.py[i] + this.vy[i] * dt;
-      const size = this.size0[i] + this.grow[i] * this.age[i];
-      this.alpha[i] = this.a0[i] * alphaCurve(t);
-      this.p.set(this.px[i], this.py[i], this.pz[i]);
-      this.s.set(size, size, size);
-      if (this.flat) {
-        this.zq.setFromAxisAngle(this.Z, this.spin[i]);
-        this.q.copy(this.flatQ).multiply(this.zq);
-      } else {
-        this.zq.setFromAxisAngle(this.Z, this.spin[i] + this.age[i] * 0.05);
-        this.q.copy(camQ).multiply(this.zq);
+    const { px, py, pz, vx, vy, vz, age, life, a0, spin, alpha, all } = this;
+    for (let i = 0; i < this.count;) {
+      age[i] += dt;
+      if (age[i] >= life[i]) {
+        // Gone: the last live one takes its place (every sprite of a pool has one colour, so order is free).
+        const last = --this.count;
+        if (i < last) for (const a of all) a[i] = a[last];
+        continue;
       }
-      this.m.compose(this.p, this.q, this.s);
-      this.mesh.setMatrixAt(i, this.m);
+      // Velocity relaxes toward the ambient flow (still water / wind) — particles stay in the world frame.
+      vx[i] = wind.x + (vx[i] - wind.x) * k;
+      vz[i] = wind.z + (vz[i] - wind.z) * k;
+      vy[i] = rise + (vy[i] - rise) * k;
+      px[i] += vx[i] * dt; pz[i] += vz[i] * dt;
+      py[i] = surface ? surface(px[i], pz[i]) + this.lift + spin[i] * 0.012 : py[i] + vy[i] * dt;
+      alpha[i] = a0[i] * alphaCurve(age[i] / life[i]);
+      i++;
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.alphaAttr.needsUpdate = true;
+  }
+
+  /** Write what is to be drawn this frame (every frame, paused too: what is too much depends on the view). */
+  present(eye: Eye) {
+    const { px, py, pz, age, size0, grow, spin, alpha, near, area } = this;
+    const place = this.place.array as Float32Array, look = this.look.array as Float32Array;
+    const turn = this.flat ? 0 : 0.05;
+    let keep = 1;
+    if (!this.flat) {
+      const { p, right, up, fwd, f, aspect } = eye;
+      let cover = 0;
+      for (let i = 0; i < this.count; i++) {
+        const dx = px[i] - p.x, dy = py[i] - p.y, dz = pz[i] - p.z, s = size0[i] + grow[i] * age[i];
+        // A puff fades as the eye comes up to it, rather than filling the screen and then popping.
+        const d2 = dx * dx + dy * dy + dz * dz;
+        near[i] = s > 2 && d2 < s * s ? smooth(0.15, 0.8, Math.sqrt(d2) / s) : 1;
+        area[i] = 0;
+        const z = dx * fwd.x + dy * fwd.y + dz * fwd.z;
+        if (z < 0.2 || near[i] * alpha[i] < 0.004) continue;
+        const k = f / z, hy = 0.5 * s * k, hx = hy / aspect;
+        const x = ((dx * right.x + dy * right.y + dz * right.z) * k) / aspect, y = (dx * up.x + dy * up.y + dz * up.z) * k;
+        const ox = Math.min(1, x + hx) - Math.max(-1, x - hx), oy = Math.min(1, y + hy) - Math.max(-1, y - hy);
+        area[i] = Math.min(1, hx * hy);
+        if (ox > 0 && oy > 0) cover += ox * oy * 0.2;   // of the screen's 2 × 2, and the sprite is round
+      }
+      this.cover = cover;
+      keep = clamp(MAX_COVER / Math.max(cover, 1e-3), 0.06, 1);
+    }
+    let n = 0;
+    for (let i = 0; i < this.count; i++) {
+      let a = alpha[i];
+      if (!this.flat) {
+        a *= near[i];
+        if (keep < 1) {
+          // Thin out the big ones; each that stays (always the same ones, by their spin) stands for those left out.
+          const share = 1 + (keep - 1) * smooth(0.0004, 0.006, area[i]), rank = spin[i] / (Math.PI * 2);
+          const w = clamp((share * 1.1 - rank) / 0.1, 0, 1);
+          if (w <= 0) continue;
+          a = (1 - Math.pow(1 - Math.min(a, 0.98), Math.min(4, 1 / share))) * w;
+        }
+      }
+      if (a < 0.004) continue;
+      const q = n * 4, l = n * 2;
+      place[q] = px[i]; place[q + 1] = py[i]; place[q + 2] = pz[i]; place[q + 3] = size0[i] + grow[i] * age[i];
+      look[l] = a;
+      look[l + 1] = spin[i] + age[i] * turn;
+      n++;
+    }
+    this.drawn = n;
+    this.upload();
   }
 }
 
@@ -178,8 +262,8 @@ export class Effects {
 
   constructor(private waves: WaveField) {
     this.foam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.92, 0.96, 0.97), { flat: true });
-    this.smoke = new ParticlePool(3000, softTexture('smoke'), new THREE.Color(0.3, 0.28, 0.26), { flat: false });
-    this.steam = new ParticlePool(1500, softTexture('smoke'), new THREE.Color(0.95, 0.95, 0.95), { flat: false });
+    this.smoke = new ParticlePool(3000, softTexture('smoke'), new THREE.Color(0.3, 0.28, 0.26), { flat: false, shaded: true });
+    this.steam = new ParticlePool(1500, softTexture('smoke'), new THREE.Color(0.95, 0.95, 0.95), { flat: false, shaded: true });
     this.fire = new ParticlePool(400, softTexture('smoke'), new THREE.Color(1.0, 0.55, 0.18), { flat: false, blending: THREE.AdditiveBlending });
     this.spray = new ParticlePool(2500, softTexture('smoke'), new THREE.Color(0.9, 0.93, 0.95), { flat: false });
     this.bowFoam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.97, 0.99, 1.0), { flat: true, lift: 0.4 });
@@ -286,6 +370,19 @@ export class Effects {
     }
   }
 
+  /** Something falling into the sea: a crown of spray and a patch of foam of its own size, soon gone. */
+  splash(p: THREE.Vector3, strength: number) {
+    const R = () => Math.random() - 0.5, s = strength, n = this.particleScale;
+    for (let i = (5 + 14 * s) * n; i > 0; i--) {
+      this.spray.emit(p.x + R() * 2 * s, p.y + 0.2, p.z + R() * 2 * s, R() * 4 * s, (3 + 7 * Math.random()) * Math.sqrt(s), R() * 4 * s,
+        0.9 + Math.random() * 1.2, 0.35 + s * 0.5, 0.5 + s * 0.4, 0.7);
+    }
+    for (let i = (2 + 5 * s) * n; i > 0; i--) {
+      const a = Math.random() * Math.PI * 2, v = (0.5 + Math.random() * 1.5) * Math.sqrt(s);
+      this.foam.emit(p.x + R() * s, 0, p.z + R() * s, Math.cos(a) * v, 0, Math.sin(a) * v, 5 + Math.random() * 10, 0.8 + s * 1.2, 0.2, 0.7);
+    }
+  }
+
   /**
    * Air driven out of a flooding compartment. Water coming in at q m³/s pushes the same volume of
    * air out through the hatches, companionways and ventilators at the top of the space.
@@ -336,20 +433,40 @@ export class Effects {
     return n;
   }
 
+  private readonly eye: Eye = { p: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(), fwd: new THREE.Vector3(), f: 1, aspect: 1 };
+
   update(dt: number, simTime: number, phys: ShipPhysics, toWorld: (x: number, y: number, z: number) => THREE.Vector3,
-    camQ: THREE.Quaternion, wind: { speed: number; fromDeg: number }, night: number, frameDt = dt) {
+    camera: THREE.PerspectiveCamera, wind: { speed: number; fromDeg: number }, night: number, frameDt = dt) {
+    this.simulate(dt, simTime, phys, toWorld, camera, wind, night, frameDt);
+    const e = this.eye, q = camera.quaternion;
+    e.p.copy(camera.position);
+    e.right.set(1, 0, 0).applyQuaternion(q); e.up.set(0, 1, 0).applyQuaternion(q); e.fwd.set(0, 0, -1).applyQuaternion(q);
+    e.f = 1 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360); e.aspect = camera.aspect || 1;
+    for (const p of [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray]) p.present(e);
+  }
+
+  private simulate(dt: number, simTime: number, phys: ShipPhysics, toWorld: (x: number, y: number, z: number) => THREE.Vector3,
+    camera: THREE.PerspectiveCamera, wind: { speed: number; fromDeg: number }, night: number, frameDt = dt) {
     const light = 1 - 0.94 * night;
     this.foam.setLight(light); this.bowFoam.setLight(light); this.smoke.setLight(light); this.steam.setLight(light);
     // The flash fades in real time, so a blast set off while paused doesn't stay lit.
     this.flash.intensity *= Math.exp(-frameDt * 9);
+    camRight.value.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    camUp.value.set(0, 1, 0).applyQuaternion(camera.quaternion);
     if (dt <= 0) return;
     const pr = phys.propulsion;
+    // Once she has broken, the screws and the stem are on different pieces, each with its own motion.
+    const aft = phys.segments[phys.segments.length - 1].body, ar = aft.rotation(), av = aft.linvel();
+    const aftFwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(ar.x, ar.y, ar.z, ar.w));
     const v = phys.body.linvel();
     const rot = phys.body.rotation();
     const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w));
     const extra = this.surfaceExtra;
     const surf = extra ? (x: number, z: number) => this.waves.height(x, z, simTime) + extra(x, z) : (x: number, z: number) => this.waves.height(x, z, simTime);
     const P = machinery.propellers;
+    /** Velocity of the piece holding ship-frame x. */
+    const velAt = (x: number) => phys.segmentAt(x).body.linvel();
+    const keelUp = 1 - 2 * (rot.x * rot.x + rot.z * rot.z);   // 1 upright, −1 bottom up
 
     // ---- Propeller wash ----
     const screws = [
@@ -357,22 +474,23 @@ export class Effects {
       { key: 'stbd', rpm: pr.engines.starboard.rpm, p: P.starboard },
       { key: 'centre', rpm: pr.turbineRpm, p: P.centre },
     ];
-    for (const s of screws) {
+    if (staticWater.on) for (const s of screws) {
       const load = Math.abs(s.rpm) / machinery.maxRpm;
       if (load < 0.02) continue;
       const hub = toWorld(s.p.x, s.p.y, s.p.z);
       const depth = surf(hub.x, hub.z) - hub.y;
-      if (depth > 18) continue;                       // too deep to break the surface (sinking stern)
+      if (depth > 18 || depth < -s.p.diameter / 2) continue;   // too deep to break the surface (sinking stern), or out of the water
       const vis = clamp(1.2 - depth / 14, 0, 1);      // shallower → whiter
       const dir = Math.sign(s.rpm);
       const jet = (2 + 6 * load) * dir;               // slipstream speed relative to the ship
-      const n = this.rate(s.key, 70 * load * vis, dt);
+      const n = this.rate(s.key, 45 * load * vis, dt);
       for (let i = 0; i < n; i++) {
         const back = dir > 0 ? -(4 + Math.random() * 10) : 6 + Math.random() * 14;
-        const lat = (Math.random() - 0.5) * s.p.diameter * 0.9;
+        // The races of the three screws run together and spread: white water about as wide as the ship.
+        const lat = (Math.random() - 0.5) * s.p.diameter * 1.8, out = (Math.random() - 0.5) * (2 + 5 * load) + Math.sign(s.p.z) * load;
         const w = toWorld(s.p.x + back, 0, s.p.z + lat);
-        const jx = -fwd.x * jet * 0.6 + (Math.random() - 0.5) * 1.5, jz = -fwd.z * jet * 0.6 + (Math.random() - 0.5) * 1.5;
-        this.foam.emit(w.x, 0, w.z, v.x * 0.2 + jx, 0, v.z * 0.2 + jz, 40 + Math.random() * 70, 3 + Math.random() * 3 * load + s.p.diameter * 0.25, 0.12 + 0.08 * Math.random(), 0.75 * vis);
+        const jx = -aftFwd.x * jet * 0.6 - aftFwd.z * out, jz = -aftFwd.z * jet * 0.6 + aftFwd.x * out;
+        this.foam.emit(w.x, 0, w.z, av.x * 0.2 + jx, 0, av.z * 0.2 + jz, 25 + Math.random() * 35, 4 + Math.random() * 4 * load + s.p.diameter * 0.3, 0.25 + 0.2 * Math.random(), 0.75 * vis);
       }
     }
     // ---- Bow wave ----
@@ -384,7 +502,7 @@ export class Effects {
     const L = phys.p.lengthBP;
     const stem = toWorld(L - 1, 10.5, 0);
     const stemDepth = surf(stem.x, stem.z) - stem.y;   // the stem's waterline still at the surface?
-    if (sp > 0 && Math.abs(stemDepth) < 4) {
+    if (staticWater.on && sp > 0 && Math.abs(stemDepth) < 4 && keelUp > 0.7) {
       const latX = -fwd.z, latZ = fwd.x;               // starboard in the world (ship +z)
       const crestN = this.rate('bow', 260 * sp * sp, dt);
       for (let i = 0; i < crestN; i++) {
@@ -437,7 +555,7 @@ export class Effects {
     // ---- Waves slapping the hull ----
     // Water rising fast against the side (a crest meeting the hull, or the hull pitching and rolling
     // into the sea) is thrown up as spray, ∝ the excess relative speed. Sampled along the waterline.
-    if (dt > 1e-4) {                                       // paused: no time has passed, nothing rises
+    if (staticWater.on && dt > 1e-4) {                                       // paused: no time has passed, nothing rises
       const N = 22, xa = -phys.hull.counterLength + 6, xb = phys.hull.LBP - 4, wl = 10.5;
       for (let i = 0; i < N; i++) {
         const x = xa + ((i + 0.5) / N) * (xb - xa);
@@ -457,19 +575,20 @@ export class Effects {
           if (prev === undefined || Math.abs(rel - m) > 5 || rel > 8) continue;
           const rise = Math.min(8, (rel - prev) / dt);    // m/s, water climbing the side (capped: a sea-state change is not a slap)
           const n = this.rate(`slap${k}`, Math.max(0, rise - 0.7) * 55, dt);
+          const pv = n > 0 ? velAt(x) : v;
           for (let j = 0; j < n; j++) {
             const up = 3 + rise * (1.6 + Math.random() * 1.8);   // sheet runs up the plating, then breaks
             const out = 0.6 + Math.random() * 1.6;
             const dx = (Math.random() - 0.5) * 6;
             const fx = fwd.x * dx, fz = fwd.z * dx;
-            this.spray.emit(px + fx + ox * 0.3, surf(px, pz) + 0.2, pz + fz + oz * 0.3, v.x + ox * out, up, v.z + oz * out,
+            this.spray.emit(px + fx + ox * 0.3, surf(px, pz) + 0.2, pz + fz + oz * 0.3, pv.x + ox * out, up, pv.z + oz * out,
               1.2 + Math.random() * 1.4, 1.0 + Math.random() * 1.5, 2.2, 0.7);
           }
         }
       }
     }
-    this.bowFoam.update(dt, camQ, (t) => (t < 0.03 ? t / 0.03 : Math.pow(1 - t, 0.9)), surf, 0.35, { x: 0, z: 0 });
-    this.foam.update(dt, camQ, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.6)), surf, 0.25, { x: 0, z: 0 });
+    this.bowFoam.update(dt, (t) => (t < 0.03 ? t / 0.03 : Math.pow(1 - t, 0.9)), surf, 0.35, { x: 0, z: 0 });
+    this.foam.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.6)), surf, 0.25, { x: 0, z: 0 });
 
     // ---- Funnel smoke (funnels 1–3) ----
     const wd = (wind.fromDeg * Math.PI) / 180;
@@ -478,15 +597,16 @@ export class Effects {
     phys.p.funnels.forEach((f, idx) => {
       if (!f.smoke || firing < 0.02 || this.funnelGone[idx]) return;
       const top = phys.p.funnelTopHeight;
-      const w = toWorld(f.x, top + 1, 0); // funnels[].x is already the raked top centre
+      const w = toWorld(f.x, top - 2, 0); // funnels[].x is already the raked top centre
       const n = this.rate(`funnel${idx}`, 16 * firing, dt);
+      const fv = velAt(f.x);
       for (let i = 0; i < n; i++) {
         this.smoke.emit(w.x + (Math.random() - 0.5) * 3, w.y, w.z + (Math.random() - 0.5) * 3,
-          v.x * 0.9, 3 + 2 * firing, v.z * 0.9, 30 + Math.random() * 25, 8 + Math.random() * 3, 1.0 + Math.random() * 0.6,
+          fv.x * 0.9, 3 + 2 * firing, fv.z * 0.9, 30 + Math.random() * 25, 8 + Math.random() * 3, 1.0 + Math.random() * 0.6,
           0.35 + 0.3 * firing);
       }
     });
-    this.smoke.update(dt, camQ, (t) => (t < 0.008 ? t / 0.008 : Math.pow(1 - t, 1.3)), null, 0.35, windV, 0.6);
+    this.smoke.update(dt, (t) => (t < 0.008 ? t / 0.008 : Math.pow(1 - t, 1.3)), null, 0.35, windV, 0.6);
 
     // ---- Whistle steam (white plume while the valve is open) ----
     if (this.whistleOn && !this.funnelGone[0]) {
@@ -495,18 +615,22 @@ export class Effects {
       const n = this.rate('whistle', 40, dt);
       for (let i = 0; i < n; i++) this.steam.emit(w.x, w.y, w.z, v.x + (Math.random() - 0.5) * 2, 6 + Math.random() * 3, v.z + (Math.random() - 0.5) * 2, 3 + Math.random() * 2, 1, 2.2, 0.8);
     }
-    this.steam.update(dt, camQ, (t) => Math.pow(1 - t, 1.5), null, 1.2, windV, 1);
+    this.steam.update(dt, (t) => Math.pow(1 - t, 1.5), null, 1.2, windV, 1);
     this.fire.setLight(1);
-    this.fire.update(dt, camQ, (t) => Math.pow(1 - t, 2), null, 2.5, windV, 3);
+    this.fire.update(dt, (t) => Math.pow(1 - t, 2), null, 2.5, windV, 3);
     this.spray.setLight(light);
-    this.sprayGravity(dt);
-    this.spray.update(dt, camQ, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.2)), null, 0.4, windV, -6);
+    this.sprayGravity(dt, simTime);
+    this.spray.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.2)), null, 0.4, windV, -6);
   }
 
   /** Water thrown up falls back (the pool's 'rise' handles terminal velocity; this adds gravity). */
-  private sprayGravity(dt: number) {
+  private sprayGravity(dt: number, t: number) {
     const s = this.spray;
-    for (let i = 0; i < s.n; i++) if (s.age[i] < s.life[i]) s.vy[i] -= 9.81 * dt * 0.6;
+    for (let i = 0; i < s.count; i++) {
+      s.vy[i] -= 9.81 * dt * 0.6;
+      // Back in the sea: gone (it used to go on falling as white puffs under water).
+      if (s.vy[i] < 0 && s.py[i] < 4 && s.py[i] < this.waves.height(s.px[i], s.pz[i], t) - 0.4) s.age[i] = s.life[i];
+    }
   }
 
   set visible(v: boolean) { this.group.visible = v; }

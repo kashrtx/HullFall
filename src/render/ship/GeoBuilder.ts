@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { PAINTS, type Paint } from './ShipMaterials';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
@@ -17,8 +18,27 @@ export const NO_WIN: Win = [0, 0, 0, 0];
 
 type R = number | [number, number];
 
+/**
+ * What a part of the ship is to the damage tools (render/cut/Fittings.ts): decks are held by the hull all
+ * round, fittings stand on their base, and thin things (railings) are cut through on the way to what is behind.
+ */
+export type PartKind = 'fitting' | 'deck' | 'thin';
+export interface PartSpan { id: number; label: string; kind: PartKind; start: number; count: number }
+/** The parts in each merged geometry, as runs of vertices. */
+export const PART_SPANS = new WeakMap<THREE.BufferGeometry, PartSpan[]>();
+let nextPart = 1;
+const LABELS: Record<string, string> = {
+  deck: 'Deck', rail: 'Railing', glass: 'Window', varnish: 'Woodwork', lampWhite: 'Lamp', lampRed: 'Port sidelight', lampGreen: 'Starboard sidelight',
+  machinery: 'Deck machinery', ironwork: 'Ironwork', brass: 'Brasswork',
+};
+
 export class GeoBuilder {
   private buckets = new Map<string, THREE.BufferGeometry[]>();
+  private part: { id: number; label: string; kind: PartKind } | null = null;
+
+  /** Everything added until the next `begin` or `end` is one part of the ship (else each shape is its own). */
+  begin(label: string, kind: PartKind = 'fitting') { this.part = { id: nextPart++, label, kind }; }
+  end() { this.part = null; }
 
   add(key: string, geo: THREE.BufferGeometry, win: Win = NO_WIN, matrix?: THREE.Matrix4) {
     let g = geo.index ? geo.toNonIndexed() : geo;
@@ -30,6 +50,8 @@ export class GeoBuilder {
     for (let i = 0; i < n; i++) w.set(win, i * 4);
     g.setAttribute('win', new THREE.BufferAttribute(w, 4));
     g.morphAttributes = {};
+    g.userData = {};   // a clone shares this object with what it was copied from
+    g.userData.part = this.part ?? { id: nextPart++, label: LABELS[key] ?? 'Superstructure', kind: key === 'rail' ? 'thin' : key === 'deck' ? 'deck' : 'fitting' };
     let list = this.buckets.get(key);
     if (!list) this.buckets.set(key, (list = []));
     list.push(g);
@@ -169,20 +191,54 @@ export class GeoBuilder {
 
   build(materials: Record<string, THREE.Material>, opts: { castShadow?: Set<string> } = {}): THREE.Group {
     const group = new THREE.Group();
-    for (const [key, list] of this.buckets) {
+    // Plain paints become vertex data and share a mesh (see PAINTS).
+    const buckets = new Map<string, { list: THREE.BufferGeometry[]; cast: boolean }>();
+    for (const [key, parts] of this.buckets) {
+      const paint = PAINTS[key];
+      const to = paint ? (paint.both ? 'paintBoth' : 'paint') : key;
+      if (paint) for (const g of parts) bakePaint(g, paint);
+      let b = buckets.get(to);
+      if (!b) buckets.set(to, (b = { list: [], cast: false }));
+      b.list.push(...parts);
+      b.cast ||= opts.castShadow ? opts.castShadow.has(key) : true;
+    }
+    for (const [key, { list, cast }] of buckets) {
       const mat = materials[key];
       if (!mat) throw new Error(`GeoBuilder: no material for "${key}"`);
       const merged = mergeGeometries(list, false);
       if (!merged) throw new Error(`GeoBuilder: merge failed for "${key}"`);
-      for (const g of list) g.dispose();
+      const spans: PartSpan[] = [];
+      let start = 0;
+      for (const g of list) {
+        const p = g.userData.part as Omit<PartSpan, 'start' | 'count'>, count = g.attributes.position.count, last = spans[spans.length - 1];
+        if (last?.id === p.id) last.count += count; else spans.push({ ...p, start, count });
+        start += count;
+        g.dispose();
+      }
+      merged.userData = {};
+      PART_SPANS.set(merged, spans);
       merged.computeBoundingSphere();
       const mesh = new THREE.Mesh(merged, mat);
       mesh.name = key;
-      mesh.castShadow = opts.castShadow ? opts.castShadow.has(key) : true;
+      mesh.castShadow = cast;
       mesh.receiveShadow = true;
       group.add(mesh);
     }
     this.buckets.clear();
     return group;
   }
+}
+
+/** Write a plain paint into a part's vertices (read by the shared paint material). */
+function bakePaint(g: THREE.BufferGeometry, p: Paint) {
+  const n = g.attributes.position.count, c = new THREE.Color(p.color), e = new THREE.Color(p.glow ?? 0);
+  const fill = (v: number[]) => {
+    const a = new Float32Array(n * v.length);
+    for (let i = 0; i < n; i++) a.set(v, i * v.length);
+    return new THREE.BufferAttribute(a, v.length);
+  };
+  g.deleteAttribute('win');
+  g.setAttribute('tint', fill([c.r, c.g, c.b, p.soot ?? 0]));
+  g.setAttribute('finish', fill([p.rough, p.metal ?? 0, p.day ?? 0, p.night ?? 0]));
+  g.setAttribute('glow', fill([e.r, e.g, e.b]));
 }

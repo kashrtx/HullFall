@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { bentPosition } from './ShipBend';
+import { bentNormal, bentPosition } from './ShipBend';
 import * as TSL from 'three/tsl';
 import type { HullProfile } from '../../ship/HullProfile';
 import type { Exterior } from '../../ship/titanic/exterior';
@@ -9,7 +9,7 @@ import { hullOpenings } from '../../ship/titanic/openings';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const {
   abs, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
-  normalLocal, normalize, positionLocal, select, smoothstep, sqrt, step, texture, transformNormalToView, vec2, vec3,
+  normalLocal, normalize, positionGeometry, select, smoothstep, sqrt, step, texture, vec2, vec3,
 } = TSL as any;
 
 /** Damage texture layout (see render/HullDamageView.ts). */
@@ -49,7 +49,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   profTex.minFilter = THREE.LinearFilter;
   profTex.needsUpdate = true;
 
-  const x = positionLocal.x, y = positionLocal.y, z = positionLocal.z;
+  const x = positionGeometry.x, y = positionGeometry.y, z = positionGeometry.z;
   const u = x.sub(xMin).div(xMax - xMin);
   const pr = texture(profTex, vec2(u, 0.5));
   const deckY = pr.x, sheer = pr.z, blackTop = pr.w;
@@ -167,13 +167,18 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const od = new Float32Array(NB * NS * 4);
   hullOpenings.forEach((row, sIdx) => {
     let j = 0;
+    // Each row runs true: measured one by one off the drawing, the openings wandered a few inches up and
+    // down. The few that really are on another level (more than a foot off the row's own) stay there. The
+    // B-deck windows keep their distance from A deck above them, which rises less than the gilt line.
+    const ys = row.at.map((o) => o[1]).sort((a, b) => a - b), level = ys[ys.length >> 1];
+    const heightOf = (o: readonly [number, number]) => row.name === 'B' ? prof.aDeckY(o[0]) - 1.28 - prof.blackTopY(o[0]) : Math.abs(o[1] - level) < 0.32 ? level : o[1];
     for (let i = 0; i < NB; i++) {
       const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
       while (j + 1 < row.at.length && Math.abs(row.at[j + 1][0] - xb) <= Math.abs(row.at[j][0] - xb)) j++;
       const o = row.at[j];
       if (!o || Math.abs(o[0] - xb) > 1.5) continue;
       const k = (sIdx * NB + i) * 4;
-      od[k] = o[0]; od[k + 1] = o[1]; od[k + 2] = row.hw; od[k + 3] = row.hh;
+      od[k] = o[0]; od[k + 1] = heightOf(o); od[k + 2] = row.hw; od[k + 3] = row.hh;
     }
   });
   const openTex = new THREE.DataTexture(od, NB, NS, THREE.RGBAFormat, THREE.FloatType);
@@ -214,7 +219,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     // Damage texture: R hole, G scorch, B scraped paint, A sprung seam / crack. Only below its top row.
     const inRange = step(y, dmg.yMax);
     const yRel = clamp(y.div(dmg.yMax), 0, 0.999).mul(0.5);
-    const v = select(positionLocal.z.greaterThan(0), yRel.add(0.5), yRel);
+    const v = select(positionGeometry.z.greaterThan(0), yRel.add(0.5), yRel);
     const du = x.sub(dmg.xMin).div(dmg.xMax - dmg.xMin);
     const d = texture(dmg.texture, vec2(du, v)).mul(inRange);
     livery = mix(livery, color(0x56524c), d.b.mul(0.85));
@@ -236,7 +241,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const tx = normalize(vec3(1, 0, 0).sub(n0.mul(n0.x)).add(vec3(0, 1e-4, 0)));
   const ty = normalize(vec3(0, 1, 0).sub(n0.mul(n0.y)).add(vec3(1e-4, 0, 0)));
   const nP = normalize(n0.sub(tx.mul(dhdx)).sub(ty.mul(dhdy)));
-  hullMat.normalNode = transformNormalToView(nP.mul(faceDirection));
+  hullMat.normalNode = bentNormal(nP.mul(faceDirection));
 
   // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
   const paintRough = mix(float(0.5), float(0.85), isRed);

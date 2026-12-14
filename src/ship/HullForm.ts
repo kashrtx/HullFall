@@ -30,6 +30,9 @@ export interface FormHydrostatics {
  * round bilge and flat bottom. A single "fullness" factor is solved so the published displacement
  * is reproduced exactly at the published draft.
  */
+/** Flare of the bow: most extra half-breadth at the deck (m), the height it starts at, and how far aft of the stem it runs. */
+const FLARE = 1.7, FLARE_FROM = 12.5, FLARE_LENGTH = 62;
+
 export class ParametricHull {
   readonly LBP: number;
   readonly B: number;
@@ -146,8 +149,11 @@ export class ParametricHull {
       const xe = this.xFwdEnd(y);
       if (x >= xe) return 0;
       const t = (x - this.xf0) / (xe - this.xf0);
-      const pE = f * (1.45 + 1.7 * eta);
-      return b * (1 - t ** pE);
+      const pE = f * (1.45 + 1.7 * eta), hb = b * (1 - t ** pE);
+      if (y <= FLARE_FROM) return hb;
+      // The topsides flare out to the forecastle deck (all above the waterline: her displacement is unchanged).
+      const u = (xe - x) / FLARE_LENGTH, up = (Math.min(y, this.p.hullSideTop) - FLARE_FROM) / (this.p.hullSideTop - FLARE_FROM);
+      return u < 1 ? Math.min(b, hb + FLARE * 6.75 * u * (1 - u) ** 2 * up * up) : hb;
     }
     if (x < this.xa0) {
       const xe = this.xAftEnd(y);

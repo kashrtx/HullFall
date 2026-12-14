@@ -44,6 +44,7 @@ export interface HydroResult {
 export class HydrostaticSolver {
   private head: Float64Array;
   private world: Float64Array;
+  private px = new Float64Array(4); private py = new Float64Array(4); private pz = new Float64Array(4); private ph = new Float64Array(4);
   rho = RHO_SEA;
   g = G;
 
@@ -57,12 +58,12 @@ export class HydrostaticSolver {
     const P = this.mesh.positions, idx = this.mesh.indices;
     const n = P.length / 3;
     const W = this.world, H = this.head;
-    const tmp = v3(), loc = v3();
-    for (let i = 0; i < n; i++) {
-      loc.x = P[i * 3]; loc.y = P[i * 3 + 1]; loc.z = P[i * 3 + 2];
-      rotate(pose.rot, loc, tmp);
-      const x = tmp.x + pose.pos.x, y = tmp.y + pose.pos.y, z = tmp.z + pose.pos.z;
-      W[i * 3] = x - ref.x; W[i * 3 + 1] = y - ref.y; W[i * 3 + 2] = z - ref.z; // relative to ref
+    const X = rotate(pose.rot, v3(1, 0, 0)), Y = rotate(pose.rot, v3(0, 1, 0)), Z = rotate(pose.rot, v3(0, 0, 1));
+    const { x: ox_, y: oy_, z: oz_ } = pose.pos, rx = ref.x, ry = ref.y, rz = ref.z;
+    for (let i = 0, j = 0; i < n; i++, j += 3) {
+      const a = P[j], b = P[j + 1], c = P[j + 2];
+      const x = X.x * a + Y.x * b + Z.x * c + ox_, y = X.y * a + Y.y * b + Z.y * c + oy_, z = X.z * a + Y.z * b + Z.z * c + oz_;
+      W[j] = x - rx; W[j + 1] = y - ry; W[j + 2] = z - rz; // relative to ref
       H[i] = field.head(x, y, z);
     }
 
@@ -77,12 +78,34 @@ export class HydrostaticSolver {
       ox = pose.pos.x - ref.x; oy = pose.pos.y - ref.y; oz = pose.pos.z - ref.z;
     }
     // Clipped polygon buffers (max 4 vertices after clipping a triangle by one plane).
-    const px = new Float64Array(4), py = new Float64Array(4), pz = new Float64Array(4), ph = new Float64Array(4);
+    const { px, py, pz, ph } = this;
+    const out = bins?.out ?? this.ph, binX0 = bins?.x0 ?? 0, binInv = 1 / (bins?.dx ?? 1);
 
     for (let t = 0; t < idx.length; t += 3) {
       const ia = idx[t], ib = idx[t + 1], ic = idx[t + 2];
       const ha = H[ia], hb = H[ib], hc = H[ic];
       if (ha <= 0 && hb <= 0 && hc <= 0) continue;
+      if (ha > 0 && hb > 0 && hc > 0) {
+        // Wholly under water (most of a floating hull's wetted shell, all of a sunk one's): no clipping.
+        const a = ia * 3, b = ib * 3, c = ic * 3;
+        const x0 = W[a], y0 = W[a + 1], z0 = W[a + 2], x1 = W[b], y1 = W[b + 1], z1 = W[b + 2], x2 = W[c], y2 = W[c + 1], z2 = W[c + 2];
+        const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0, wx = x2 - x0, wy = y2 - y0, wz = z2 - z0;
+        const ax = 0.5 * (uy * wz - uz * wy), ay = 0.5 * (uz * wx - ux * wz), az = 0.5 * (ux * wy - uy * wx);
+        wet += Math.sqrt(ax * ax + ay * ay + az * az);
+        const sd = ha + hb + hc, pf = sd / 3, sx = x0 + x1 + x2, sy = y0 + y1 + y2, sz = z0 + z1 + z2;
+        fx -= pf * ax; fy -= pf * ay; fz -= pf * az;
+        if (nb) {
+          const lx = (sx / 3 - ox) * ex + (sy / 3 - oy) * ey + (sz / 3 - oz) * ez;
+          out[Math.min(nb - 1, Math.max(0, Math.floor((lx - binX0) * binInv)))] -= pf * (ax * ux_ + ay * uy_ + az * uz_);
+        }
+        const qx = (sd * sx + ha * x0 + hb * x1 + hc * x2) / 12;
+        const qy = (sd * sy + ha * y0 + hb * y1 + hc * y2) / 12;
+        const qz = (sd * sz + ha * z0 + hb * z1 + hc * z2) / 12;
+        tx -= qy * az - qz * ay;
+        ty -= qz * ax - qx * az;
+        tz -= qx * ay - qy * ax;
+        continue;
+      }
 
       // Sutherland–Hodgman clip of (a,b,c) against head >= 0, preserving winding.
       let m = 0;

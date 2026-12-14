@@ -5,18 +5,26 @@ import { ShipPhysics } from './ShipPhysics';
 import { buildShipVisuals, toGeometry } from '../render/ShipVisuals';
 import { CutawayView } from '../render/CutawayView';
 import { HullDamageView } from '../render/HullDamageView';
-import { setBend } from '../render/ship/ShipBend';
+import { setBend, setCrumple } from '../render/ship/ShipBend';
+import { CrumpleField } from '../sim/CrumpleField';
 import { TornEdge } from '../render/ship/TornEdge';
+import { SortedMesh } from '../render/ship/PieceGeometry';
 import { FunnelFall, type PieceRef } from '../render/FunnelFall';
+import { Fittings } from '../render/cut/Fittings';
+import { cutMaterials } from '../render/ship/ShipMaterials';
 export type { PieceRef };
 
 interface Pose { pos: THREE.Vector3; rot: THREE.Quaternion }
 const pose = (): Pose => ({ pos: new THREE.Vector3(), rot: new THREE.Quaternion() });
 
+/** Physics states kept for interpolation. */
+const HISTORY = 5;
 /** Layer for parts of a piece's copy that lie wholly outside that piece (not drawn, not shadowed). */
 const HIDDEN_LAYER = 31;
-/** Piece copies made and warmed at load (more are made as she breaks further). */
-const WARM_PIECES = 5;
+/** Piece copies made and warmed at load (more are made if she breaks further, at ≈ 0.1 s each). */
+const WARM_PIECES = 12;
+/** Meshes longer than this are drawn by range (see PieceGeometry). */
+const LONG_MESH = 20;
 
 /** One hull piece as drawn: a clipped copy of the ship that follows that piece's rigid body. */
 interface PieceView {
@@ -26,6 +34,8 @@ interface PieceView {
   fore: THREE.Plane; aft: THREE.Plane;
   /** Meshes of this copy with their ship-frame x extent (for hiding what lies outside the piece). */
   parts: { o: THREE.Object3D; x0: number; x1: number }[];
+  /** Meshes that run along the ship, each with a draw range of its own over the shared buffers. */
+  long: { sorted: SortedMesh; geo: THREE.BufferGeometry }[];
   movers: [THREE.Object3D, THREE.Object3D][];
   /** This copy's hull shell (for picking: rays ignore clipping, so each piece is picked in its range). */
   hull: THREE.Mesh;
@@ -57,12 +67,21 @@ export class ShipEntity {
   readonly damageView: HullDamageView;
   /** The funnels coming down (add `funnels.debris` to the scene). */
   readonly funnels: FunnelFall;
+  /** How she has been crushed out of shape. */
+  readonly crumple = new CrumpleField();
+  /** Everything on her that can be cut, blown or knocked off (add `fittings.debris.group` to the scene). */
+  readonly fittings: Fittings;
   /** Visual exaggeration of the hull bending (1 = true scale; the permanent bend near failure shows at 1). */
   bendScale = 1;
   private readonly content: THREE.Group;
   private readonly views: PieceView[] = [];
-  /** Render interpolation per rigid body (pieces keep their body when the hull splits again). */
-  private poses = new Map<number, { prev: Pose; curr: Pose }>();
+  private readonly sharedOf = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
+  private readonly sorted = new Map<THREE.BufferGeometry, SortedMesh>();
+  /**
+   * The last few physics states by sim time, oldest first: the pose of every rigid body (pieces keep
+   * their body when the hull splits again). The drawn pose lies between two of them.
+   */
+  private readonly history: { t: number; poses: Map<number, Pose> }[] = [];
   /** Torn plating round each fracture: one fringe for each side. */
   private readonly torn = new TornEdge();
   private tornMeshes: { x: number; fore: THREE.Mesh; aft: THREE.Mesh }[] = [];
@@ -88,6 +107,25 @@ export class ShipEntity {
     this.rudder = vis.rudder;
     this.partRoots = vis.funnels;
     this.damageView.attach(this.hullMesh);
+    const prof = this.phys.profile, ex = prof.ex, bd = ex.boatDeck;
+    const boatTop = ex.deck.boat + prof.sheer((bd.xFwd + bd.xAft) / 2);
+    this.funnels = new FunnelFall(vis.funnels, {
+      // Over the superstructure the boat deck is the top (full width); elsewhere the weather deck.
+      deckTop: (x) => (x >= bd.xAft && x <= bd.xFwd ? boatTop : Math.max(prof.deckY(x), prof.topY(x) - 1)),
+      halfBreadth: (x, y) => prof.hb(x, y),
+      xMin: this.shipX0, xMax: p.lengthBP,
+    });
+    { const a = this.content.getObjectByName('aerial'); if (a) this.funnels.betweenMasts.push(a); }
+    this.fittings = new Fittings(this.content, this.funnels, (x, y) => prof.hb(x, y), cutMaterials(vis.mats));
+    this.funnels.crumple = this.fittings.crumple = this.crumple;
+    const own = new Set<THREE.Object3D>();
+    for (const o of vis.own) {
+      own.add(o.mesh);
+      this.fittings.addOwn(o.mesh, o.label, o.anchor, o.what ? (share) => this.phys.propulsion.wreck(o.what!, share) : undefined);
+    }
+    this.fittings.velocityAt = (q, x) => this.velocityAt(q, x);
+    this.sortLongMeshes(own);
+    this.fittings.build();
     // Clipping stays on for good, with the planes parked far outside the ship until she breaks:
     // switching it on at the break made every ship shader recompile (a ≈ 0.4–0.75 s freeze). Every
     // copy uses the same two planes, so they all share the compiled variants.
@@ -99,23 +137,34 @@ export class ShipEntity {
     this.debugHydroMesh.visible = false;
     this.group.add(this.debugHydroMesh);
     this.group.add(this.torn.warmMesh());
-    const prof = this.phys.profile, ex = prof.ex, bd = ex.boatDeck;
-    const boatTop = ex.deck.boat + prof.sheer((bd.xFwd + bd.xAft) / 2);
-    this.funnels = new FunnelFall(vis.funnels, {
-      // Over the superstructure the boat deck is the top (full width); elsewhere the weather deck.
-      deckTop: (x) => (x >= bd.xAft && x <= bd.xFwd ? boatTop : Math.max(prof.deckY(x), prof.topY(x) - 1)),
-      halfBreadth: (x, y) => prof.hb(x, y),
-      xMin: this.shipX0, xMax: p.lengthBP,
-    });
-    { const a = this.content.getObjectByName('aerial'); if (a) this.funnels.betweenMasts.push(a); }
     // The second piece's copy is made once, here (warmed with the rest), and only shown when she breaks.
     this.sternGroup = this.addView().group;
     // A few more, warmed with it behind the loading screen: the first draw of a fresh copy sets up
     // its GPU state (≈ 0.5–1 s for the whole ship), which would otherwise land on each new break.
     for (let i = 0; i < WARM_PIECES - 2; i++) this.addView();
     this.cutaway = new CutawayView(this.phys, this.group, () => this.pieceRefs(), () => this.views.map((v) => v.group));
-    this.snapshot();
-    this.snapshot();
+    this.snapshot(-1);
+    this.syncBreak();
+    // Her hull made good again: so is everything on it.
+    this.phys.damage.onVisual.push((v) => {
+      if (v.type === 'reset') { this.funnels.reset(); this.fittings.restore(); this.crumple.reset(); }
+      else if (v.type === 'crush') this.crumple.crush(v.c);
+    });
+  }
+
+  /** Sort the triangles of every mesh that runs along the ship by x (see PieceGeometry). */
+  private sortLongMeshes(skip: Set<THREE.Object3D>) {
+    this.content.updateMatrixWorld(true);
+    const inv = this.content.matrixWorld.clone().invert(), m = new THREE.Matrix4(), one = new THREE.Matrix4();
+    this.content.traverse((o) => {
+      const mesh = o as THREE.Mesh, g = mesh.geometry;
+      const lines = (o as THREE.LineSegments).isLineSegments;
+      if ((!mesh.isMesh && !lines) || !g || Array.isArray(mesh.material) || this.sorted.has(g) || skip.has(o)) return;
+      if (!m.multiplyMatrices(inv, o.matrixWorld).equals(one)) return;   // not built in the ship's frame
+      if (!g.boundingBox) g.computeBoundingBox();
+      if (g.boundingBox!.max.x - g.boundingBox!.min.x < LONG_MESH) return;
+      this.sorted.set(g, new SortedMesh(g, lines ? 2 : 3));
+    });
   }
 
   /** A clipped copy for one piece, under `g`. */
@@ -128,7 +177,7 @@ export class ShipEntity {
     clip.add(content);
     g.add(clip);
     // Ship-frame x extent of every mesh, to skip drawing what lies wholly outside the piece.
-    const parts: PieceView['parts'] = [];
+    const parts: PieceView['parts'] = [], long: PieceView['long'] = [];
     const inv = new THREE.Matrix4();
     content.updateMatrixWorld(true);
     inv.copy(content.matrixWorld).invert();
@@ -141,8 +190,10 @@ export class ShipEntity {
       if (!geo.boundingBox) geo.computeBoundingBox();
       box.copy(geo.boundingBox!).applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
       parts.push({ o, x0: box.min.x, x1: box.max.x });
+      const sorted = this.sorted.get(geo);
+      if (sorted) { const own = sorted.share(); (o as THREE.Mesh).geometry = own; this.sharedOf.set(own, geo); long.push({ sorted, geo: own }); }
     });
-    const v: PieceView = { group: g, clip, fore, aft, parts, movers, hull, xa: this.shipX0, xb: this.shipX1 };
+    const v: PieceView = { group: g, clip, fore, aft, parts, long, movers, hull, xa: this.shipX0, xb: this.shipX1 };
     this.park(v);
     return v;
   }
@@ -150,6 +201,8 @@ export class ShipEntity {
   /** A new piece copy (a clone of the ship), registered with the falling parts. */
   private addView(): PieceView {
     const copy = this.content.clone(true);
+    // Back to the shared geometry, so makeView can give this copy ranges of its own.
+    copy.traverse((o) => { const s = this.sharedOf.get((o as THREE.Mesh).geometry); if (s) (o as THREE.Mesh).geometry = s; });
     const orig: THREE.Object3D[] = [], dup: THREE.Object3D[] = [];
     this.content.traverse((o) => orig.push(o));
     copy.traverse((o) => dup.push(o));
@@ -163,6 +216,7 @@ export class ShipEntity {
     this.funnels.addCopies(this.partRoots.map((fg) => dup[orig.indexOf(fg)]));
     const a = copy.getObjectByName('aerial');
     if (a) { this.funnels.betweenMasts.push(a); a.visible = this.funnels.allMastsUp(); }
+    this.fittings.registerView(copy);
     const v = this.makeView(g, copy, dup[orig.indexOf(this.hullMesh)] as THREE.Mesh, pairs);
     this.views.push(v);
     return v;
@@ -179,7 +233,7 @@ export class ShipEntity {
   /** Each piece's hull shell, group and range (bow first), for picking. */
   hullPicks() {
     const n = this.phys.segments.length;
-    return this.views.slice(0, n).map((v) => ({ mesh: v.hull, g: v.group, xa: n === 1 ? -Infinity : v.xa, xb: n === 1 ? Infinity : v.xb }));
+    return this.views.slice(0, n).map((v) => ({ mesh: v.hull, sorted: this.sorted.get(this.sharedOf.get(v.hull.geometry) ?? v.hull.geometry)!, g: v.group, xa: n === 1 ? -Infinity : v.xa, xb: n === 1 ? Infinity : v.xb }));
   }
 
   /** The group drawing ship-frame x. */
@@ -195,36 +249,60 @@ export class ShipEntity {
   reset() {
     this.phys.reset();
     this.funnels.reset();
-    this.snapshot();
-    this.snapshot();
+    this.fittings.restore();
+    this.history.length = 0;
+    this.snapshot(-1);
+    this.syncBreak();
     for (const f of this.onReset) f();
   }
 
   /** Floating origin: move the interpolation history with the bodies. */
   shiftOrigin(dx: number, dz: number) {
-    for (const { prev, curr } of this.poses.values()) for (const p of [prev, curr]) { p.pos.x -= dx; p.pos.z -= dz; }
+    for (const h of this.history) for (const p of h.poses.values()) { p.pos.x -= dx; p.pos.z -= dz; }
     this.funnels.shiftOrigin(dx, dz);
+    this.fittings.shiftOrigin(dx, dz);
   }
 
-  snapshot() {
-    const segs = this.phys.segments;
+  /** Velocity (m/s, sim time) of the ship's structure at world point q, on the piece holding ship-frame x. */
+  velocityAt(q: THREE.Vector3, x: number): THREE.Vector3 {
+    const segs = this.phys.segments, sg = segs.find((s) => x >= s.xa) ?? segs[segs.length - 1], n = this.history.length;
+    const b = this.history[n - 1], a = this.history[n - 2], pb = b?.poses.get(sg.body.handle), pa = a?.poses.get(sg.body.handle);
+    if (!pa || !pb || b.t - a.t < 1e-6) return new THREE.Vector3();
+    const local = q.clone().sub(pb.pos).applyQuaternion(pb.rot.clone().conjugate());
+    return q.clone().sub(local.applyQuaternion(pa.rot).add(pa.pos)).divideScalar(b.t - a.t).clampLength(0, 60);
+  }
+
+  /** Keep the bodies' poses as they are at sim time t (called after every physics state). */
+  snapshot(t: number) {
+    const hist = this.history, last = hist[hist.length - 1];
+    if (last && t < last.t) hist.length = 0;
+    const h = last && last.t === t ? last : hist.length >= HISTORY ? hist.shift()! : { t, poses: new Map<number, Pose>() };
+    h.t = t;
+    if (h !== hist[hist.length - 1]) hist.push(h);
     const seen = new Set<number>();
-    for (const sg of segs) {
-      const b = sg.body, h = b.handle;
-      seen.add(h);
-      const t = b.translation(), r = b.rotation();
-      let e = this.poses.get(h);
-      if (!e) {
-        // A new piece starts from where it was on the piece it came off (both poses the same).
-        e = { prev: pose(), curr: pose() };
-        e.curr.pos.set(t.x, t.y, t.z); e.curr.rot.set(r.x, r.y, r.z, r.w);
-        this.poses.set(h, e);
-      }
-      e.prev.pos.copy(e.curr.pos); e.prev.rot.copy(e.curr.rot);
-      e.curr.pos.set(t.x, t.y, t.z); e.curr.rot.set(r.x, r.y, r.z, r.w);
+    for (const sg of this.phys.segments) {
+      const b = sg.body, q = b.translation(), r = b.rotation();
+      let p = h.poses.get(b.handle);
+      if (!p) h.poses.set(b.handle, (p = pose()));
+      p.pos.set(q.x, q.y, q.z);
+      p.rot.set(r.x, r.y, r.z, r.w);
+      seen.add(b.handle);
     }
-    for (const h of [...this.poses.keys()]) if (!seen.has(h)) this.poses.delete(h);
-    this.syncBreak();
+    for (const k of h.poses.keys()) if (!seen.has(k)) h.poses.delete(k);
+  }
+
+  /** Pose of a body at sim time t (from the states either side of it). */
+  private poseAt(handle: number, t: number, g: THREE.Group): boolean {
+    const hist = this.history;
+    let i = hist.length - 1;
+    while (i > 0 && hist[i - 1].t >= t) i--;
+    const b = hist[i]?.poses.get(handle), a = i > 0 ? hist[i - 1].poses.get(handle) : undefined;
+    if (!b) return false;
+    if (!a) { g.position.copy(b.pos); g.quaternion.copy(b.rot); return true; }
+    const k = Math.min(1, Math.max(0, (t - hist[i - 1].t) / Math.max(1e-9, hist[i].t - hist[i - 1].t)));
+    g.position.lerpVectors(a.pos, b.pos, k);
+    g.quaternion.slerpQuaternions(a.rot, b.rot, k);
+    return true;
   }
 
   /**
@@ -233,7 +311,7 @@ export class ShipEntity {
    * they froze the frame for ≈ 0.4–0.75 s. Everything stays alive afterwards (only hidden), so the
    * renderer keeps the compiled variants (and later copies reuse them).
    */
-  async warmBreak(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, draw: () => void) {
+  warm(draw: () => void) {
     if (this.phys.broken) return;
     const spare = this.views.slice(1).map((v) => v.group);
     for (const g of spare) {
@@ -244,15 +322,17 @@ export class ShipEntity {
     }
     const g = this.sternGroup;
     this.funnels.warm(true, this.group);
+    this.fittings.warm(true, this.group);
     const edge = this.torn.build(this.phys.hull, this.p.lengthBP / 2, 1, 1);
     g.add(edge);
     try {
-      await renderer.compileAsync(scene, camera);
       draw();   // a real frame: shadow, reflection and post-processing passes build their variants too
+      this.cutaway.warmUp(draw);
     } finally {
       edge.visible = false;   // kept (hidden): its geometry layout is the one the break's fringes use
       for (const sg of spare) sg.visible = false;
       this.funnels.warm(false, this.group);
+      this.fittings.warm(false, this.group);
     }
   }
 
@@ -262,6 +342,7 @@ export class ShipEntity {
     v.aft.set(new THREE.Vector3(1, 0, 0), 1e6);
     v.xa = this.shipX0; v.xb = this.shipX1;
     for (const p of v.parts) p.o.layers.set(0);
+    for (const l of v.long) l.sorted.setRange(l.geo, -Infinity, Infinity);
   }
 
   /** Match the drawn pieces to the physics: one copy per piece, torn plating at every fracture. */
@@ -281,6 +362,8 @@ export class ShipEntity {
       // Hide what lies wholly outside this piece (keeps the cost of many pieces near one ship).
       const whole = segs.length === 1;
       for (const p of v.parts) p.o.layers.set(whole || (p.x1 >= sg.xa - 1 && p.x0 <= sg.xb + 1) ? 0 : HIDDEN_LAYER);
+      for (const l of v.long) l.sorted.setRange(l.geo, whole ? -Infinity : sg.xa, whole ? Infinity : sg.xb);
+      if (whole) this.park(v);
     });
     // Torn plating: a fringe either side of each fracture, on whichever piece now holds that side.
     const breaks = this.phys.breaks;
@@ -315,16 +398,43 @@ export class ShipEntity {
     for (const v of this.views) for (const [o, c] of v.movers) c.rotation.copy(o.rotation);
   }
 
-  syncVisual(alpha: number) {
+  /**
+   * Skip drawing (and shadowing, and mirroring) pieces that can't be seen: sunk far below the
+   * surface when looking from above, or beyond the visibility under water.
+   * @param below the camera is under water; `visibility` how far one sees through water from there
+   * @param clarity depth (m) at which the sea hides what is under it, seen from above
+   */
+  cull(cam: THREE.Vector3, below: boolean, visibility: number, clarity: number) {
+    const n = this.phys.segments.length, mid = this.cullV;
+    for (let i = 0; i < n; i++) {
+      const v = this.views[i];
+      if (!v) continue;
+      let show = true;
+      if (n > 1 || below || v.group.position.y < -60) {
+        const r = Math.hypot((v.xb - v.xa) / 2, 35) + 5;
+        mid.set((v.xa + v.xb) / 2, 20, 0).applyMatrix4(v.group.matrixWorld);
+        show = below ? mid.distanceTo(cam) - r < visibility : this.cutaway.enabled || mid.y + r > -4 * clarity;
+      }
+      v.group.visible = show;
+    }
+  }
+  private readonly cullV = new THREE.Vector3();
+
+  /** Place every piece as it was at sim time t. */
+  syncVisual(t: number) {
+    this.syncBreak();
     const segs = this.phys.segments;
     const n = new THREE.Vector3(), pt = new THREE.Vector3();
     segs.forEach((sg, i) => {
       const v = this.views[i];
-      const e = this.poses.get(sg.body.handle);
-      if (!v || !e) return;
+      if (!v) return;
       const g = v.group;
-      g.position.lerpVectors(e.prev.pos, e.curr.pos, alpha);
-      g.quaternion.slerpQuaternions(e.prev.rot, e.curr.rot, alpha);
+      if (!this.poseAt(sg.body.handle, t, g)) {
+        // Broken off this very moment, before any state with it: where its body is now.
+        const q = sg.body.translation(), r = sg.body.rotation();
+        g.position.set(q.x, q.y, q.z);
+        g.quaternion.set(r.x, r.y, r.z, r.w);
+      }
       g.updateMatrixWorld();
       if (segs.length === 1) return;
       // World-space clip planes at the fractures: keep x < fore end and x ≥ after end of this piece.
@@ -340,5 +450,6 @@ export class ShipEntity {
     // Bending of the girder: elastic + permanent while whole; once broken, each piece keeps its permanent bend.
     const g = this.phys.girder;
     setBend(g.deflection, g.p.x0, g.p.x1, this.bendScale);
+    setCrumple(this.crumple);
   }
 }

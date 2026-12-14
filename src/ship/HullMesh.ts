@@ -112,13 +112,18 @@ export function buildSegmentMesh(table: OffsetTable): TriMesh {
     cy /= ring.length;
     pos.push(s.x, cy, 0);
     for (const [y, z] of ring) pos.push(s.x, y, z);
+    // One winding for the whole cap, from the outline's own sense of rotation. Deciding triangle by
+    // triangle folds the cap over where the centre does not see all of the outline (the wineglass
+    // sections aft): the hull is then not closed, and the net force on it grows with depth.
+    let twice = 0;
+    for (let k = 0; k < ring.length; k++) {
+      const [ya, za] = ring[k], [yb, zb] = ring[(k + 1) % ring.length];
+      twice += ya * zb - za * yb;
+    }
+    const ccw = Math.sign(twice) === outward;
     for (let k = 0; k < ring.length; k++) {
       const a = base + 1 + k, b = base + 1 + ((k + 1) % ring.length);
-      // Normal of (centre, a, b) along x: sign of (ya−yc)(zb−zc) − (za−zc)(yb−yc)
-      const [ya, za] = ring[k], [yb, zb] = ring[(k + 1) % ring.length];
-      const nx = (ya - cy) * zb - za * (yb - cy);
-      if (Math.abs(nx) < 1e-9) continue;
-      if (Math.sign(nx) === outward) idx.push(base, a, b); else idx.push(base, b, a);
+      if (ccw) idx.push(base, a, b); else idx.push(base, b, a);
     }
   });
   return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };

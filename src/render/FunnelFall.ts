@@ -1,4 +1,7 @@
 import * as THREE from 'three/webgpu';
+import type { CrumpleField } from '../sim/CrumpleField';
+import { baked } from './ship/ShipBend';
+import { AXIS, FunnelShape } from './FunnelShape';
 
 /**
  * The funnels (and masts) coming down: as she sinks, or knocked off with the damage tools.
@@ -21,9 +24,13 @@ import * as THREE from 'three/webgpu';
  *
  * The masts work the same way (stayed by heavier shrouds, so they hold on to steeper angles). Any
  * part can also be knocked off by a tool (`knock`): thrown with the blast's or blow's velocity.
+ *
+ * A funnel is a thin tube, and gives way like one (FunnelShape): what hits it dents it (`press`), and where it
+ * has lost its section the top folds over (`collapse`) and hangs there. Hit hard enough to be torn off, it goes
+ * bent double (`wrap`), and it is stove in again where it lands.
  */
 
-type Phase = 'up' | 'hinge' | 'free' | 'rest';
+type Phase = 'up' | 'hinge' | 'free' | 'rest' | 'gone';
 interface Funnel {
   index: number;
   orig: THREE.Object3D;          // on the ship (the bow-most piece once she has broken)
@@ -39,6 +46,16 @@ interface Funnel {
   C: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3;   // centre of mass, velocity, spin (world)
   pivot: THREE.Vector3; prevBase: THREE.Vector3 | null;
   cause: string;
+  /** Half its length fore and aft (its radius is athwart). */
+  long: number;
+  /** Its shape, once anything has bent it. */
+  shape: FunnelShape | null;
+  /** Folding now: how fast (rad/s), how far so far and at most, and whether its own weight does it. */
+  fold: { w: number; angle: number; max: number; above: number; weight: boolean } | null;
+  /** It has folded over where it stands. */
+  folded: boolean;
+  /** No fresh dents from landing for this long (s). */
+  slam: number;
 }
 
 const G = 9.81;
@@ -60,10 +77,12 @@ export interface ShipShape {
   xMin: number; xMax: number;
 }
 /** Points tested along a part's axis for contacts (its radius is in userData). */
-const SAMPLES = [0, 0.2, 0.4, 0.6, 0.8, 1];
+const SAMPLES = AXIS;
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class FunnelFall {
+  /** How she has been crushed. */
+  crumple: CrumpleField | null = null;
   /** World-space home of the funnels once they are off (add to the scene). */
   readonly debris = new THREE.Group();
   /** Which funnels are down (smoke stops, etc.). */
@@ -72,6 +91,9 @@ export class FunnelFall {
   onSplash: ((p: THREE.Vector3, strength: number) => void) | null = null;
   /** Called when a part is torn off (its name, the reason). */
   onFall: ((label: string, cause: string) => void) | null = null;
+  /** Part i has changed shape (for picking and cutting); its stays have parted as it folded. */
+  onShape: ((i: number) => void) | null = null;
+  onStays: ((i: number) => void) | null = null;
   /** Objects shown only while every mast stands (the wireless aerial strung between them). */
   readonly betweenMasts: THREE.Object3D[] = [];
   private readonly f: Funnel[];
@@ -87,12 +109,13 @@ export class FunnelFall {
     this.f = funnels.map((orig, i) => {
       const fallen = orig.clone(true);
       fallen.visible = false;
+      fallen.traverse((o) => { o.userData = { ...o.userData, loose: true, asBuilt: (o as THREE.Mesh).geometry }; });
       // Its guy wires part as it goes: the fallen funnel carries none.
       const guys = fallen.getObjectByName('guys');
       if (guys) guys.visible = false;
       fallen.matrixAutoUpdate = false;
       this.debris.add(fallen);
-      const u = orig.userData as { x: number; baseY: number; height: number; radius: number; label: string; kind: string; strength?: number };
+      const u = orig.userData as { x: number; baseY: number; height: number; radius: number; long?: number; label: string; kind: string; strength?: number };
       return {
         index: i, orig, copies: [], fallen, x: u.x, baseY: u.baseY, height: u.height,
         radius: u.radius, label: u.label, kind: u.kind, battered: 0,
@@ -100,6 +123,7 @@ export class FunnelFall {
         phase: 'up' as Phase,
         R: new THREE.Quaternion(), t: new THREE.Vector3(), C: new THREE.Vector3(), v: new THREE.Vector3(), w: new THREE.Vector3(),
         pivot: new THREE.Vector3(), prevBase: null, cause: '',
+        long: u.long ?? u.radius, shape: null, fold: null, folded: false, slam: 0,
       };
     });
     this.down = this.f.map(() => false);
@@ -107,14 +131,15 @@ export class FunnelFall {
 
   /** Another piece's copy of every part (in part order): shown only while that part stands. */
   addCopies(copies: THREE.Object3D[]) {
-    this.f.forEach((k, i) => { const c = copies[i]; if (!c) return; k.copies.push(c); c.visible = k.phase === 'up'; });
+    this.f.forEach((k, i) => { const c = copies[i]; if (!c) return; k.copies.push(c); c.visible = k.orig.visible; });
   }
 
   /** Every mast still standing (the aerial between them is up). */
-  allMastsUp() { return this.f.every((k) => k.kind !== 'mast' || k.phase === 'up'); }
+  allMastsUp() { return this.f.every((k) => k.kind !== 'mast' || k.orig.visible); }
 
   /** The ship's-frame centre of mass of funnel k (half way up its raked axis). */
   private comLocal(k: Funnel, out: THREE.Vector3) {
+    if (k.shape) return out.copy(k.shape.com);
     const rake = (k.orig.userData.rake as number) ?? 0;
     return out.set(k.x - Math.tan(rake) * k.height * 0.5, k.baseY + k.height * 0.5, 0);
   }
@@ -135,6 +160,11 @@ export class FunnelFall {
       k.fallen.visible = false;
       k.prevBase = null;
       k.battered = 0;
+      k.fold = null;
+      k.folded = false;
+      k.slam = 0;
+      if (k.shape) { k.shape.reset(); k.shape = null; this.onShape?.(k.index); }
+      k.fallen.traverse((o) => { if ((o as THREE.Mesh).isMesh) this.wear(o as THREE.Mesh, o.userData.asBuilt); });
       this.down[k.index] = false;
     }
     for (const o of this.betweenMasts) o.visible = true;
@@ -153,6 +183,25 @@ export class FunnelFall {
     return -1;
   }
 
+  /**
+   * Part i has been cut up by the tools, and is drawn and moved by render/cut/Fittings.ts from now on.
+   * Cut while standing, its group stays shown (for the stays that still hold).
+   */
+  remove(i: number) {
+    const k = this.f[i];
+    if (!k || k.phase === 'gone') return;
+    if (k.phase === 'up') { k.cause = 'cut down'; this.onFall?.(k.label, k.cause); }
+    k.phase = 'gone';
+    k.fallen.visible = false;
+    this.down[i] = true;
+  }
+  /** Its own group (and so its stays) is drawn on the ship. */
+  shown(i: number) { return this.f[i]?.orig.visible ?? false; }
+  /** Where a fallen part lies (ship's frame → world), and how it moves. */
+  fallenMatrix(i: number) { const k = this.f[i]; return k && k.fallen.visible && k.phase !== 'up' ? k.fallen.matrix : null; }
+  motion(i: number) { const k = this.f[i]; return k ? { v: k.v.clone(), w: k.w.clone() } : null; }
+
+  xOf(i: number) { return this.f[i]?.x ?? 0; }
   label(i: number) { return this.f[i]?.label ?? ''; }
   isUp(i: number) { return this.f[i]?.phase === 'up'; }
   strengthOf(i: number) { return this.f[i]?.strength ?? 1; }
@@ -173,15 +222,111 @@ export class FunnelFall {
     return out;
   }
 
+  // ---------- Bending it ----------
+
+  /** A funnel that can still be bent (masts are knocked over whole). */
+  canBend(i: number) { const k = this.f[i]; return !!k && k.kind === 'funnel' && k.phase !== 'gone'; }
+  isFolded(i: number) { return this.f[i]?.folded ?? false; }
+  heightOf(i: number) { return this.f[i].height; }
+  /** How thick it is along a direction (ship's frame), m. */
+  widthAlong(i: number, dir: THREE.Vector3) { const k = this.f[i]; return 2 * Math.max(k.radius, Math.hypot(k.long * dir.x, k.radius * dir.z)); }
+  private shapeOf(k: Funnel) {
+    if (k.shape) return k.shape;
+    const geos: THREE.BufferGeometry[] = [];
+    k.fallen.traverse((o) => { if ((o as THREE.Mesh).isMesh) geos.push(o.userData.asBuilt); });
+    return (k.shape = new FunnelShape(geos, k.baseY, k.height));
+  }
+  /** Something `R` in radius starts pressing on it at `at`, along `dir` (both in the ship's frame); then `deepen`. */
+  press(i: number, at: THREE.Vector3, dir: THREE.Vector3, R: number) { if (this.canBend(i)) this.shapeOf(this.f[i]).press(at, dir, R, this.widthAlong(i, dir)); }
+  deepen(i: number, depth: number) { this.f[i].shape?.deepen(depth); }
+  /** A dent made at once. */
+  dent(i: number, at: THREE.Vector3, dir: THREE.Vector3, R: number, depth: number) {
+    if (!this.canBend(i)) return;
+    this.press(i, at, dir, R);
+    this.deepen(i, Math.min(depth, 0.9 * this.widthAlong(i, dir)));
+  }
+
+  /** It gives way at the height of `at`, and the part above comes down towards `lean` (ship's frame) and hangs there. */
+  collapse(i: number, at: THREE.Vector3, lean: THREE.Vector3, cause: string) {
+    const k = this.f[i];
+    if (!this.canBend(i) || k.phase !== 'up' || k.folded) return false;
+    const s = this.shapeOf(k), H = k.height, h = THREE.MathUtils.clamp(s.heightAt(at), 0.16 * H, 0.78 * H), above = H - h;
+    s.fold(h, lean.clone().setY(0).normalize());
+    // Until it hangs against its own foot, or its top lies on the deck.
+    k.fold = { w: 0.3, angle: 0, max: Math.min(2.6, Math.acos(THREE.MathUtils.clamp(-(h - 0.9 * k.radius) / above, -1, 1))), above, weight: true };
+    k.folded = true;
+    k.battered = 0;
+    k.cause = cause;
+    this.down[i] = true;
+    this.onStays?.(i);
+    this.onFall?.(k.label, cause);
+    return true;
+  }
+
+  /** Bent double about what has struck it there, at `rate` rad/s: its ends lag behind. */
+  wrap(i: number, at: THREE.Vector3, lean: THREE.Vector3, rate: number, max = 2) {
+    if (!this.canBend(i)) return;
+    const k = this.f[i], s = this.shapeOf(k), h = THREE.MathUtils.clamp(s.heightAt(at), 0.25 * k.height, 0.75 * k.height);
+    s.fold(h, lean);
+    k.fold = { w: rate, angle: 0, max, above: k.height - h, weight: false };
+  }
+
+  private folding(k: Funnel, dt: number) {
+    const f = k.fold;
+    if (f) {
+      const n = Math.ceil(dt * 120), h = dt / n, was = f.angle, wet = this.comWorld(k).y < 0;
+      for (let s = 0; s < n; s++) {
+        // Its own weight against what the flattened plating still holds; without that, it just stiffens.
+        f.w += (f.weight ? ((1.5 * G) / f.above) * (Math.sin(Math.min(f.angle, 2)) - 0.1) * (wet ? 0.4 : 1) : -1.6 * f.w) * h;
+        if (wet) f.w *= Math.exp(-1.2 * h);
+        f.angle += Math.max(0, f.w) * h;
+      }
+      if (f.angle >= f.max) f.angle = f.max;
+      k.shape!.bend(f.angle - was);
+      if (f.angle >= f.max || f.w < 0.02) k.fold = null;
+    }
+    k.slam -= dt;
+    if (!k.shape?.changed) return;
+    k.shape.apply();
+    if (k.phase !== 'up') this.dress(k);
+    if (k.phase === 'free') k.C.copy(k.shape.com).applyQuaternion(k.R).add(k.t);
+    this.onShape?.(k.index);
+  }
+  private comWorld(k: Funnel) { return k.phase === 'up' ? this.comLocal(k, this.tmp).applyMatrix4(k.orig.matrixWorld) : k.C; }
+
+  private wear(o: THREE.Mesh, g: THREE.BufferGeometry) {
+    if (o.geometry === g) return;
+    if (o.geometry !== o.userData.asBuilt) o.geometry.dispose();
+    o.geometry = g;
+  }
+  /** The fallen one as it is now: bent, and as the hull was crushed where it stood. */
+  private dress(k: Funnel) {
+    k.fallen.traverse((o) => { if ((o as THREE.Mesh).isMesh && this.crumple) this.wear(o as THREE.Mesh, baked(this.crumple, o.userData.asBuilt)); });
+  }
+
+  /** Landing on something (normal n and where, both world, at `speed`): stove in there, and bent over it. */
+  private land(k: Funnel, at: THREE.Vector3, n: THREE.Vector3, speed: number, s: number) {
+    if (k.kind !== 'funnel' || k.slam > 0 || speed < 4) return;
+    k.slam = 0.35;
+    const inv = k.R.clone().invert(), dir = n.clone().applyQuaternion(inv).normalize(), p = at.clone().sub(k.t).applyQuaternion(inv);
+    // (F = 2.5 MN over a third of its weight.)
+    this.dent(k.index, p.addScaledVector(dir, -k.radius), dir, 0.8 * k.radius, Math.min(1.3 * k.radius, (0.5 * 2e4 * speed * speed) / 2.5e6));
+    if (speed > 7 && !k.fold) this.wrap(k.index, k.shape!.centre(THREE.MathUtils.clamp(s, 0.3, 0.7) * k.height, new THREE.Vector3()), dir.clone().negate(), Math.min(2, speed / 8), 0.6);
+  }
+
   /**
    * A hammer blow on part i: it takes the energy; past what its base and stays can stand (≈ 4 MJ a
    * funnel, more for a mast) it is knocked off, moving along `dir` (world) at what the blow gives it.
    */
-  batter(i: number, energy: number, dir: THREE.Vector3, piece: THREE.Object3D) {
+  batter(i: number, energy: number, dir: THREE.Vector3, piece: THREE.Object3D, at: THREE.Vector3, R: number) {
     const k = this.f[i];
     if (!k || k.phase !== 'up') return false;
     k.battered += energy;
+    const dl = dir.clone().transformDirection(this.inv.copy(piece.matrixWorld).invert());
+    this.dent(i, at, dl, R + 0.5, energy / (1.5e6 * (1 + R)));
     if (k.battered < 4e6 * k.strength) return false;
+    // A funnel first buckles where it has been beaten in; only what is left of it is knocked off.
+    if (energy < 4e7 && this.collapse(i, at, dl.clone().negate(), 'beaten in with the hammer')) return true;
     const mass = k.kind === 'mast' ? 2.5e4 : 6e4;
     this.knock(i, piece, dir.clone().normalize().multiplyScalar(Math.min(12, Math.sqrt((2 * energy) / mass) + 1)), 'knocked off with the hammer');
     return true;
@@ -205,6 +350,7 @@ export class FunnelFall {
 
   shiftOrigin(dx: number, dz: number) {
     for (const k of this.f) {
+      if (k.phase === 'gone') continue;
       k.t.x -= dx; k.t.z -= dz; k.C.x -= dx; k.C.z -= dz; k.pivot.x -= dx; k.pivot.z -= dz;
       if (k.prevBase) { k.prevBase.x -= dx; k.prevBase.z -= dz; }
       this.place(k);
@@ -228,7 +374,9 @@ export class FunnelFall {
     const n = pieces.length;
     this.pieces = pieces.map((pc, i) => [pc.g, i === n - 1 ? -1e9 : pc.xa, i === 0 ? 1e9 : pc.xb]);
     for (const k of this.f) {
+      if (k.phase === 'gone') continue;
       if (k.phase === 'up') this.check(k, dt, pieceAt(pieces, k.x), breaks);
+      this.folding(k, dt);
       if (k.phase === 'hinge' || k.phase === 'free') {
         const piece = pieceAt(pieces, k.x);
         const n = Math.min(240, Math.ceil(dt / (1 / 120)));
@@ -277,6 +425,9 @@ export class FunnelFall {
     k.orig.visible = false;
     for (const c of k.copies) c.visible = false;
     k.fallen.visible = true;
+    // It comes down in the shape it had been crushed to.
+    this.dress(k);
+    if (k.fold?.weight) k.fold = null;
     if (k.kind === 'mast') for (const o of this.betweenMasts) o.visible = false;
     this.place(k);
     this.onFall?.(k.label, cause);
@@ -347,7 +498,8 @@ export class FunnelFall {
       const ey = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.y * axisL.y));   // capsule's reach down
       const ez = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.z * axisL.z));   // and sideways
       for (const s of SAMPLES) {
-        pw.copy(base).addScaledVector(axisW, H * s);
+        if (k.shape) pw.copy(k.shape.axis[SAMPLES.indexOf(s)]).applyQuaternion(k.R).add(k.t);
+        else pw.copy(base).addScaledVector(axisW, H * s);
         pl.copy(pw).applyMatrix4(this.inv);
         if (pl.x < Math.max(x0, sh.xMin) || pl.x > Math.min(x1, sh.xMax)) continue;
         const top = sh.deckTop(pl.x);
@@ -368,6 +520,7 @@ export class FunnelFall {
         // Push out (most of the way), then stop it going in.
         k.C.addScaledVector(n, pen * 0.6); k.t.addScaledVector(n, pen * 0.6);
         if (vn >= 0) continue;
+        this.land(k, pw, n, -vn, s);
         rn.crossVectors(r, n);
         const j = (-(1.15) * vn) / (1 + rn.lengthSq() * invI);
         k.v.addScaledVector(n, j);
@@ -397,7 +550,7 @@ export class FunnelFall {
   }
 
   private place(k: Funnel) {
-    if (k.phase === 'up') return;
+    if (k.phase === 'up' || k.phase === 'gone') return;
     k.fallen.matrix.compose(k.t, k.R, this.tmp.set(1, 1, 1));
     k.fallen.matrixWorld.copy(k.fallen.matrix);
     k.fallen.updateMatrixWorld(true);
@@ -405,6 +558,6 @@ export class FunnelFall {
 
   /** For the HUD: funnels down and why. */
   status(): string[] {
-    return this.f.filter((k) => k.phase !== 'up').map((k) => `${k.label}: ${k.cause}`);
+    return this.f.filter((k) => k.phase !== 'up' || k.folded).map((k) => `${k.label}: ${k.cause}`);
   }
 }

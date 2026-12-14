@@ -82,7 +82,7 @@ export class HullProfile {
     return out;
   }
 
-  /** Half-breadth of the hull at x, height y (≥ the deck edge it is clamped to the top). */
-  hb(x: number, y: number) { return this.hull.halfBreadth(x, Math.min(y, this.hull.p.hullSideTop - 0.01)); }
+  /** Half-breadth of the hull at x, height y (the same outline as the shell mesh, so decks and rails meet its edge). */
+  hb(x: number, y: number) { return this.hull.halfBreadth(x, y); }
 }
 

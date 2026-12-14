@@ -12,7 +12,7 @@ import { WaveField } from '../world/Waves';
 import type { PressureField } from './Hydrostatics';
 import type { DamageVisual } from './HullDamage';
 import {
-  applyControls, captureState, damagePrint, resolvePath,
+  applyControls, captureState, damagePrint, openingsPrint, resolvePath,
   type Controls, type FromWorker, type ShipStateMsg, type ToWorker,
 } from './ShipState';
 
@@ -56,7 +56,7 @@ async function start() {
 
   let busy = 0, busyAcc = 0, wallAcc = 0, lastBusyT = performance.now(), capMs = 0;
   let diag: ShipStateMsg['diag'];
-  let lastPrint = NaN, stepMs = 0, acc = 0, last = performance.now();
+  let lastPrint = NaN, lastOpen = NaN, stepMs = 0, acc = 0, last = performance.now();
 
   const tick = () => {
     if (failed) return;
@@ -70,7 +70,9 @@ async function start() {
     const t0 = performance.now();
     const wall = Math.min((t0 - last) / 1000, 0.25);
     last = t0;
-    let dirty = false;
+    // A state goes out when there is something new in it: steps taken, or commands carried out.
+    let dirty = false, commanded = false;
+    const told = inbox.length > 0;
 
     for (const m of inbox.splice(0)) {
       for (const c of m.cmds) {
@@ -81,11 +83,11 @@ async function start() {
         finally { inCommand = false; }
         if (c.path === 'reset') { torn.clear(); }
       }
+      if (m.cmds.length || m.seq !== ack) dirty = commanded = true;
       ack = m.seq;
       controls = m.controls;
-      dirty = true;
     }
-    if (controls) {
+    if (controls && told) {
       applyControls(phys, controls, torn);
       const key = JSON.stringify(controls.sea) + `|${controls.origin.x}|${controls.origin.z}`;
       if (key !== seaKey) {
@@ -119,10 +121,11 @@ async function start() {
 
     if (dirty) {
       const tc = performance.now();
-      const print = damagePrint(phys);
-      const withCells = print !== lastPrint;
-      lastPrint = print;
-      const msg: ShipStateMsg = { type: 'state', ack, simTime, stepMs, diag, ...captureState(phys, withCells), events: { visuals: ev.visuals.splice(0), impacts: ev.impacts.splice(0), tears: ev.tears.splice(0) } };
+      // After a command always in full: the main thread ran it too and may have come out differently.
+      const print = damagePrint(phys), open = openingsPrint(phys);
+      const withCells = commanded || print !== lastPrint, withOpenings = commanded || open !== lastOpen;
+      lastPrint = print; lastOpen = open;
+      const msg: ShipStateMsg = { type: 'state', ack, simTime, stepMs, diag, ...captureState(phys, withCells, withOpenings), events: { visuals: ev.visuals.splice(0), impacts: ev.impacts.splice(0), tears: ev.tears.splice(0) } };
       post(msg, [msg.flood.vol.buffer, msg.flood.net.buffer, msg.flood.sol.buffer]);
       capMs = capMs * 0.9 + (performance.now() - tc) * 0.1;
       msg.diag = undefined;

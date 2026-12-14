@@ -37,6 +37,7 @@ export function buildInterior(hull: ParametricHull, comps: CompartmentGeom[], bu
       if (y1 > hull.top(x) - 0.3 || y2 > hull.top(x2) - 0.3) continue;
       const h1 = hull.halfBreadth(x, y1) * inset, h2 = hull.halfBreadth(x2, y2) * inset;
       if (h1 < 0.3 || h2 < 0.3) continue;   // both edges inside the shell
+      if (x < 4.7 && Math.min(y1, y2) < 6.9) continue;   // not across the opening the centre screw turns in
       pos.push(x, y1, -h1, x, y1, h1, x2, y2, -h2, x2, y2, -h2, x, y1, h1, x2, y2, h2);
     }
     if (!pos.length) continue;

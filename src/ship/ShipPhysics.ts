@@ -13,6 +13,7 @@ import { FloodingSystem, type Opening } from '../sim/Flooding';
 import { HullGirder, TITANIC_GIRDER } from '../sim/HullGirder';
 import { Propulsion } from '../sim/Propulsion';
 import { HullDamage } from '../sim/HullDamage';
+import { crushDepth } from '../sim/CrumpleField';
 
 /** A rope/crane pull on a hull point (the Pull tool). */
 export interface Pull {
@@ -47,6 +48,11 @@ const SIDELIGHT_OPEN_FRACTION = 0.0015;
 
 /** Slowest approach (m/s) of a hull piece into the seabed that counts as a strike. */
 const STRIKE_MIN_SPEED = 0.5;
+/**
+ * The same for a piece already lying on the bottom (in contact within the last LYING seconds): the solver can
+ * lose a contact for a step, and the weight falling free for that step is not the wreck being dropped again.
+ */
+const STRIKE_LYING_SPEED = 1.5, LYING = 2;
 
 export interface HullSegment {
   name: 'ship' | 'bow' | 'stern' | 'piece';
@@ -60,6 +66,11 @@ export interface HullSegment {
   last: HydroResult | null;
   /** Ship-frame x range of the piece. */
   xa: number; xb: number;
+  /**
+   * A slice too short to hold any compartment of its own (both cuts in one compartment) is open at both
+   * ends: the sea runs straight in. Water it holds (m³) and the most it can.
+   */
+  ends: { volume: number; capacity: number; water: WeightItem } | null;
 }
 
 /** The hull failure: a plastic hinge that tears open until the two halves come apart. */
@@ -103,6 +114,12 @@ const CRACK_TEAR_STEP = 1.8;
 
 /** Seconds for the Pull tool's winch to take up its full force. */
 const WINCH_RAMP = 2;
+/** Fastest the Pull tool's winch reels in (m/s). */
+const WINCH_SPEED = 20;
+/** Seconds for a slice open at both ends to fill to the sea around it (estimate). */
+const OPEN_END_FILL = 4;
+/** Share of an open slice's volume the sea can fill (the rest is steel and fittings). */
+const OPEN_END_PERMEABILITY = 0.95;
 /** Most pieces the hull can be in (each is a rigid body with its own buoyancy and drawing). */
 export const MAX_PIECES = 24;
 /** Shortest piece (m) a break can leave. */
@@ -115,8 +132,12 @@ const LATERAL_CAPACITY = 1.6;
 
 /** Opening (m²) in each compartment wrecked around a full break (≈ 30 m either side). */
 const BREAK_ZONE_AREA = 30;
-/** A clean cut by the tools parts the hull without wrecking the structure around it. */
-const hb0Clean = (sev: number) => sev >= SEVER_BREAK;
+/** How far (m) either side a full structural break wrecks the hull. */
+const BREAK_ZONE = 30;
+/** With this much of the section cut by the tools, the break follows the cut and wrecks nothing around it. */
+const CLEAN_CUT = 0.5;
+/** A break this close (m) to a bulkhead goes at the bulkhead; one made by a cut only if it is right on it. */
+const BULKHEAD_SNAP = 2, BULKHEAD_SNAP_CUT = 0.6;
 
 /** Hinge angle at which the decks and sides have torn right through (estimate). */
 const SEPARATION_ANGLE = 16;
@@ -219,6 +240,8 @@ export class ShipPhysics {
   /** Fired when a hull piece strikes the seabed hard: world point, energy absorbed (J). */
   onSeabedImpact: ((worldPos: Vec3, energy: number) => void)[] = [];
   /** Velocity of each hull piece at the end of preStep (before the rigid-body step). */
+  /** When each piece last pressed on the sea floor. */
+  private readonly touched = new WeakMap<HullSegment, number>();
   private preStepVel = new WeakMap<HullSegment, { lin: Vec3; ang: Vec3 }>();
   /** User weights (ship frame), shared out between the pieces after a break. */
   items: WeightItem[] = [];
@@ -230,6 +253,8 @@ export class ShipPhysics {
   private strengthDirty = false;
   /** Share of each girder station's section cut away by tools (holes, cuts, deck damage), 0–1. */
   private toolSev = new Float64Array(0);   // filled by updateStrengthFromDamage
+  /** The same from the tools alone, without what working back and forth has cracked. */
+  private cutSev = new Float64Array(0);
   readonly damage: HullDamage;
   pulls: Pull[] = [];
   private pullSeq = 0;
@@ -275,6 +300,9 @@ export class ShipPhysics {
     const sub = titanicSubdivision(p.lengthBP, -this.hull.counterLength, p.lengthBP);
     const geom = buildCompartments(this.hull, sub.compartments, sub.bulkheads);
     this.flooding = new FloodingSystem(geom.compartments, geom.bulkheads);
+    const at = (name: string) => geom.compartments.find((c) => c.name === name)!;
+    const er = at('Reciprocating engine room'), dy = at('Electric engine room');
+    this.plant = { boilersFwd: at('Boiler room 6').xFwd, engineX: (er.xAft + er.xFwd) / 2, dynamoX: (dy.xAft + dy.xFwd) / 2 };
     this.addSidelightOpenings();
     this.damage = new HullDamage(this.hull, this.flooding, geom.compartments);
     this.damage.onVisual.push(() => { this.strengthDirty = true; });
@@ -323,7 +351,7 @@ export class ShipPhysics {
     cd.setDensity(0).setFriction(0.6).setRestitution(0)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(1e6);
     const collider = this.world.createCollider(cd, body);
-    return { name, body, collider, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, xa, xb };
+    return { name, body, collider, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, xa, xb, ends: null };
   }
 
   get compartments() { return this.flooding.comps; }
@@ -396,6 +424,7 @@ export class ShipPhysics {
     this.segments.forEach((sg, k) => {
       sg.mass.items = this.items.filter((it) => this.segmentAt(it.pos.x) === sg);
       sg.mass.dynamic = fw.filter((_, i) => seg[i] === k);
+      if (sg.ends) { sg.ends.water.massKg = sg.ends.volume * RHO_SEA; sg.mass.dynamic.push(sg.ends.water); }
     });
   }
 
@@ -436,6 +465,7 @@ export class ShipPhysics {
   reset() {
     const T = this.p.designDraft;
     this.mend();
+    this.clearWear();
     this.underSince = null;
     this.boilerPressure = 1;
     this.lights = 1;
@@ -461,9 +491,20 @@ export class ShipPhysics {
   repairHull() {
     this.flooding.reset(this.hullBreak?.openings ?? []);
     this.damage.reset();
+    this.clearWear();
+    if (!this.broken) this.girder.resetStrength();
     this.pulls = [];
     this.underSince = null;
     this.founderedAt = null;
+  }
+
+  /** Forget the crack, the fatigue and what the tools had cut away (the plating is new again). */
+  private clearWear() {
+    this.crack = null;
+    this.toolSev.fill(0);
+    this.cutSev.fill(0);
+    this.girder.fatigue.fill(0);
+    this.strengthDirty = true;
   }
 
   /** Opens the 1912 iceberg damage on the starboard side. */
@@ -502,6 +543,12 @@ export class ShipPhysics {
     }
     const poses = this.segments.map((sg) => this.poseOf(sg));
     this.flooding.step(dt, poses[0], field, simTime, poses);
+    for (const sg of this.segments) {
+      if (!sg.ends) continue;
+      // Open-ended: it fills as fast as it is under, and drains when lifted clear.
+      const under = Math.max(0, Math.min(1, (sg.last?.volume ?? 0) / sg.ends.capacity));
+      sg.ends.volume += (sg.ends.capacity * under - sg.ends.volume) * Math.min(1, dt / OPEN_END_FILL);
+    }
     this.distributeWeights();
     this.applyMassProps();
 
@@ -511,7 +558,7 @@ export class ShipPhysics {
       const com = this.worldCom(sg);
       const r = (sg.last = sg.solver.compute(pose, field, com, whole ? this.bins : undefined));
       const mp = sg.massProps;
-      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume);
+      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume, dt);
       sg.body.resetForces(false);
       sg.body.resetTorques(false);
       sg.body.addForce({ x: r.force.x + d.force.x, y: r.force.y + d.force.y, z: r.force.z + d.force.z }, true);
@@ -525,20 +572,21 @@ export class ShipPhysics {
       // Ropes bend her like any other load (the inertia relief is in the girder's own balance).
       const rot0 = poses[0].rot;
       const ext = this.pulls.filter((p) => p.F).map((p) => ({ x: p.local.x, fy: rotateInv(rot0, p.F!).y }));
-      this.girder.update(G * up.y, this.items, this.compartments, this.flooding.state, ext);
+      this.girder.update(G * up.y, this.items, this.compartments, this.flooding.state, ext, dt);
     }
     // Cut (almost) right through by the tools, anywhere, whole or already in pieces: nothing holds
     // her together there any more.
     if (this.breakable && this.segments.length < MAX_PIECES) {
       const g = this.girder;
-      let ks = -1;
+      let ks = -1, xs = 0;
       for (let k = 0; k <= g.n; k++) {
         const sv = this.toolSev[k] ?? 0;
         if (!(sv >= SEVER_BREAK) || (ks >= 0 && sv <= this.toolSev[ks])) continue;
-        const x = g.p.x0 + k * g.dx, sg = this.segmentAt(x);
-        if (x - sg.xa >= MIN_PIECE && sg.xb - x >= MIN_PIECE) ks = k;
+        // Where the blade went, not the nearest station (a cut already parted is not parted again).
+        const x = this.cutCentre(g.p.x0 + k * g.dx), sg = this.segmentAt(x);
+        if (x - sg.xa >= MIN_PIECE && sg.xb - x >= MIN_PIECE) { ks = k; xs = x; }
       }
-      if (ks >= 0) this.breakHull(simTime, g.p.x0 + ks * g.dx, whole ? g.moment[ks] >= 0 : true, this.toolSev[ks]);
+      if (ks >= 0) this.breakHull(simTime, xs, whole ? g.moment[ks] >= 0 : true, this.toolSev[ks]);
     }
     if (whole && !this.broken) {
       // Overload bends the hull for good, then a crack starts where the load peaks and runs through
@@ -589,11 +637,23 @@ export class ShipPhysics {
       const k = pl.maxForce / 20;
       const c = 2 * Math.sqrt(k * sg.massProps.mass) * 0.3;
       let F = v3(k * (pl.target.x - wp.x) - c * vp.x, k * (pl.target.y - wp.y) - c * vp.y, k * (pl.target.z - wp.z) - c * vp.z);
-      const mag = Math.hypot(F.x, F.y, F.z);
+      let mag = Math.hypot(F.x, F.y, F.z);
       // The winch takes up load over ≈ 2 s (no instant jerk to full force), and lets go as fast.
       const lim = Math.min(pl.maxForce, pl.force + (pl.maxForce * dt) / WINCH_RAMP);
-      if (mag > lim) { const f = lim / mag; F = v3(F.x * f, F.y * f, F.z * f); }
-      pl.force = Math.min(mag, lim);
+      if (mag > lim) { const f = lim / mag; F = v3(F.x * f, F.y * f, F.z * f); mag = lim; }
+      // A winch reels in only so fast, and a light piece answers a big one within the step: never pull
+      // it past the line speed, nor past where the rope is hauled to.
+      if (mag > 1) {
+        const ux = F.x / mag, uy = F.y / mag, uz = F.z / mag;
+        const ax = ry * uz - rz * uy, ay = rz * ux - rx * uz, az = rx * uy - ry * ux;     // r × u
+        const al = rotateInv(sr, v3(ax, ay, az)), I = sg.massProps.inertia;
+        const mEff = 1 / (1 / sg.massProps.mass + (al.x * al.x) / I.x + (al.y * al.y) / I.y + (al.z * al.z) / I.z);
+        const along = vp.x * ux + vp.y * uy + vp.z * uz;
+        const gap = Math.max(0, (pl.target.x - wp.x) * ux + (pl.target.y - wp.y) * uy + (pl.target.z - wp.z) * uz);
+        const most = (mEff * Math.max(0, Math.min(WINCH_SPEED, (0.5 * gap) / dt) - along)) / dt + sg.massProps.mass * G;
+        if (mag > most) { const f = most / mag; F = v3(F.x * f, F.y * f, F.z * f); mag = most; }
+      }
+      pl.force = mag;
       pl.F = F;
       hauls.push({ pl, F, wp });
     }
@@ -615,7 +675,8 @@ export class ShipPhysics {
     this.updateSteam(dt);
     pr.steamAvailable = this.boilerPressure;
     pr.step(dt, simTime);
-    {
+    // The shafts run from the engine room aft to the screws: cut her between them and nothing turns them.
+    if (this.segmentAt(0) === this.segmentAt(this.plant.engineX)) {
       const sg = this.segmentAt(0), b = sg.body;
       const sr = b.rotation() as Quat, sp = b.translation();
       const lv = rotateInv(sr, b.linvel()), av = rotateInv(sr, b.angvel());
@@ -633,9 +694,11 @@ export class ShipPhysics {
       let highest = -Infinity;
       for (const sg of this.segments) {
         const r = sg.body.rotation() as Quat, t = sg.body.translation();
+        // Keel and bilges too: a capsized hull floats bottom up.
         for (const x of [sg.xa, (sg.xa + sg.xb) / 2, sg.xb]) {
-          const y = rotate(r, v3(x, this.hull.top(Math.max(-this.hull.counterLength, Math.min(this.p.lengthBP, x))), 0)).y + t.y;
-          highest = Math.max(highest, y);
+          const xc = Math.max(-this.hull.counterLength, Math.min(this.p.lengthBP, x)), top = this.hull.top(xc), mid = (top + this.hull.bottom(xc)) / 2;
+          const hb = this.hull.halfBreadth(xc, mid);
+          for (const [y, z] of [[top, 0], [this.hull.bottom(xc), 0], [mid, hb], [mid, -hb]]) highest = Math.max(highest, rotate(r, v3(x, y, z)).y + t.y);
         }
       }
       // Must stay under (a stern dragged under by the bow can bob back up when it tears free).
@@ -666,6 +729,8 @@ export class ShipPhysics {
       if (h1 !== this.seabed.handle && h2 !== this.seabed.handle) return;
       const sg = this.segments.find((g) => g.collider.handle === h1 || g.collider.handle === h2);
       if (!sg) return;
+      const since = simTime - (this.touched.get(sg) ?? Infinity), lying = since >= 0 && since < LYING;
+      this.touched.set(sg, simTime);
       const J = e.totalForceMagnitude() * dt;
       const mass = sg.massProps.mass;
       const rot = sg.body.rotation() as Quat, pos = sg.body.translation();
@@ -693,7 +758,7 @@ export class ShipPhysics {
       const E = Math.min((J * J) / (2 * mass), 0.5 * mass * vDown * vDown);
       // Settling, rocking or sliding on the bottom is not a strike (a wreck at rest still moves a
       // few cm/s at large time steps, which for 50,000 t is megajoules spread over the whole bottom).
-      if (E < 5e5 || vDown < STRIKE_MIN_SPEED) return;
+      if (E < 5e5 || vDown < (lying ? STRIKE_LYING_SPEED : STRIKE_MIN_SPEED)) return;
       for (const p of pts) {
         const local = rotateInv(rot, v3(p.x - pos.x, p.y - pos.y, p.z - pos.z));
         // Contact points on the convex hull: pull them onto the shell (inside the plating cells' range).
@@ -703,6 +768,16 @@ export class ShipPhysics {
         local.z = Math.sign(local.z || 1) * hbw;
         this.damage.impact(local, E / pts.length, 3, simTime);
       }
+      // The structure behind the contact is driven in, along the push of the sea floor.
+      let x0 = Infinity, x1 = -Infinity;
+      const mid = v3(0, 0, 0);
+      for (const p of pts) {
+        const l = rotateInv(rot, v3(p.x - pos.x, p.y - pos.y, p.z - pos.z));
+        mid.x += l.x / pts.length; mid.y += l.y / pts.length; mid.z += l.z / pts.length;
+        x0 = Math.min(x0, l.x); x1 = Math.max(x1, l.x);
+      }
+      const into = rotateInv(rot, v3(0, 1, 0)), depth = crushDepth(E, x1 - x0);
+      if (depth > 0.1) this.damage.crush({ x: mid.x, y: mid.y, z: mid.z, dx: into.x, dy: into.y, dz: into.z, depth: Math.min(depth, 12), radius: 5 + (x1 - x0) / 2 });
       for (const f of this.onSeabedImpact) f(pts[0], E);
     });
   }
@@ -795,6 +870,33 @@ export class ShipPhysics {
     return k >= 0 && k < this.toolSev.length ? this.toolSev[k] : 0;
   }
 
+  /** Share of the section cut away near x by the tools (not by a crack or by fatigue). */
+  private cutShare(x: number) {
+    const g = this.girder, k = Math.round((x - g.p.x0) / g.dx);
+    let s = 0;
+    for (let i = k - 1; i <= k + 1; i++) s = Math.max(s, this.cutSev[i] ?? 0);
+    return s;
+  }
+
+  /** Middle of the cuts through the side shell around x (x itself if there are none). */
+  private cutCentre(x: number) {
+    let w = 0, wx = 0;
+    for (const c of this.damage.sectionCuts) {
+      if (Math.abs(c.x - x) > 1.5 * this.girder.dx) continue;
+      w += c.dy; wx += c.dy * c.x;
+    }
+    if (w < 3) return x;   // a nick: nothing to follow
+    // Two cuts near each other: the one that has gone further, not the plating between them.
+    const m = wx / w;
+    let best = m, bw = 0;
+    for (const x0 of [m, x]) {
+      let v = 0, vx = 0;
+      for (const c of this.damage.sectionCuts) if (Math.abs(c.x - x0) <= 2.5) { v += c.dy; vx += c.dy * c.x; }
+      if (v > bw) { bw = v; best = vx / v; }
+    }
+    return best;
+  }
+
   /**
    * Pull tool as pliers: the rope's pull bends the hull girder (a point load on a free beam, held by
    * the ship's own inertia). Where that, on top of the sea's bending, beats what the section can
@@ -885,10 +987,14 @@ export class ShipPhysics {
         if (f > 0) g.strength[k] = Math.max(0.08, g.strength[k] * (1 - h.loss * Math.min(1, f * 1.5)));
       }
     }
+    if (this.cutSev.length !== g.n + 1) this.cutSev = new Float64Array(g.n + 1);
+    for (let k = 0; k <= g.n; k++) this.cutSev[k] = Math.max(0, Math.min(1, (1 - g.strength[k]) / 0.9));
     // Worked back and forth past yield, the plating and rivets crack (low-cycle fatigue).
     for (let k = 0; k <= g.n; k++) g.strength[k] *= g.fatigueFactor(k);
     if (this.toolSev.length !== g.n + 1) this.toolSev = new Float64Array(g.n + 1);
     for (let k = 0; k <= g.n; k++) this.toolSev[k] = Math.max(0, Math.min(1, (1 - g.strength[k]) / 0.9));
+    // Sawing on through what still holds a fracture together.
+    for (const hb of this.breaks) if (hb.joint) hb.sev = Math.max(hb.sev, this.cutSev[Math.round((hb.x - g.p.x0) / g.dx)] ?? 0);
     this.applyCrackStrength();
   }
 
@@ -906,12 +1012,15 @@ export class ShipPhysics {
     // Where the load broke her: at the crack if one has run, else at the critical section. Not snapped
     // to a bulkhead (Titanic parted between them, near the after expansion joint). A place picked by
     // the tools (a cut, a pull) may be anywhere along her.
-    const want = atX !== undefined
+    let want = atX !== undefined
       ? Math.max(-hull.counterLength + MIN_PIECE, Math.min(L - MIN_PIECE, atX))
       : Math.max(0.2 * L, Math.min(0.8 * L, this.crack?.x ?? g.criticalX));
+    // Sawn most of the way through, what is left tears along the cut.
+    const cut = this.cutShare(want);
+    if (atX === undefined && cut >= CLEAN_CUT) want = Math.max(-hull.counterLength + MIN_PIECE, Math.min(L - MIN_PIECE, this.cutCentre(want)));
     const bh = this.flooding.bulkheads.reduce((a, b) => (Math.abs(b.x - want) < Math.abs(a.x - want) ? b : a));
     // Within a couple of metres of a bulkhead it goes at the bulkhead (keeps compartments whole).
-    const xb = Math.abs(bh.x - want) < 2 ? bh.x : want;
+    const xb = Math.abs(bh.x - want) < (cut >= CLEAN_CUT ? BULKHEAD_SNAP_CUT : BULKHEAD_SNAP) ? bh.x : want;
     const S = this.segmentAt(xb);
     if (xb - S.xa < MIN_PIECE || S.xb - xb < MIN_PIECE) return;
     const hog = hogging ?? (atX !== undefined ? true : this.crack?.hog ?? g.hogging);
@@ -978,8 +1087,10 @@ export class ShipPhysics {
     };
     this.breaks.push(hb);
     // The structure around the fracture starts tearing as soon as she breaks (opened further as the
-    // hinge folds, below): no waiting for the hinge to reach full separation.
-    if (!hb0Clean(hb.sev)) this.tearOpenBreakZone(hb, simTime);
+    // hinge folds, below): no waiting for the hinge to reach full separation. A cut leaves it whole: only
+    // the compartment the blade went through is open, and the bulkheads either side of it hold.
+    const torn = BREAK_ZONE * Math.max(0, 1 - Math.max(cut / CLEAN_CUT, hb.sev >= SEVER_BREAK ? 1 : 0));
+    if (torn > 1) this.tearOpenBreakZone(hb, torn, simTime);
     for (const f of this.onBreak) f(hb, 'hinge');
   }
 
@@ -997,18 +1108,51 @@ export class ShipPhysics {
     }
     if (hi - lo < 3) { lo = xa; hi = xb; }
     const s = g.segmentOf(xa, xb);
-    const mass = new MassModel({ mass: s.mass, com: v3(s.lcg, this.baseMass.com.y, 0), gyration: v3(this.baseMass.gyration.x, s.kyy, s.kyy) }, this.addedInertia);
+    const mass = new MassModel({ mass: s.mass, com: v3(s.lcg, this.baseMass.com.y, 0), gyration: v3(
+      this.baseMass.gyration.x,
+      // kyy counts the length alone. Breadth and depth add to the yaw and pitch inertia: little for half
+      // a ship, but nearly all of it for a slice a few metres long (which spun like a top without it).
+      Math.hypot(s.kyy, this.p.beam / Math.sqrt(12)), Math.hypot(s.kyy, this.p.hullSideTop / Math.sqrt(12)),
+    ) }, this.addedInertia);
     const f = (xb - xa) / (L + hull.counterLength);
     const P = this.dynParams;
     const dyn = new Hydrodynamics({
-      ...P, xMin: Math.max(xa, P.xMin), xMax: Math.min(xb, P.xMax),
-      wettedSurface: P.wettedSurface * f, designVolume: P.designVolume * f,
+      // Its whole length: the counter hangs clear of the sea on a floating ship, not on a broken-off stern.
+      ...P, xMin: xa, xMax: xb,
+      wettedSurface: P.wettedSurface * f,
+      // What this piece displaces at the design draft, and its own breadth: the ends are far finer than
+      // the middle, and judged by an average slice a severed bow would count as barely wet when right under.
+      designVolume: Math.max(0.4 * this.enclosed(lo, hi).volume, this.enclosed(lo, hi, P.draft).volume, 1), breadth: this.enclosed(xa, xb).breadth,
       stiffness: { heave: P.stiffness.heave * f, roll: P.stiffness.roll * f, pitch: P.stiffness.pitch * f ** 3 },
       clarkeScale: 0, swayAddedMass: 0,
     });
     const mesh = buildSegmentMesh(hull.toOffsets(Math.max(10, Math.round((90 * (hi - lo)) / (L + hull.counterLength))), 22, undefined, [], [lo, hi]));
     const name: HullSegment['name'] = i === 0 ? 'bow' : xa <= -hull.counterLength + 0.01 ? 'stern' : 'piece';
-    return this.makeSegment(name, body, mesh, xa, xb, mass, dyn);
+    const sg = this.makeSegment(name, body, mesh, xa, xb, mass, dyn);
+    if (!segOf.includes(i)) {
+      // Keeps what it has already shipped when a neighbour is cut again.
+      const inside = this.enclosed(lo, hi), was = this.segments[i].ends;
+      const capacity = inside.volume * OPEN_END_PERMEABILITY;
+      sg.ends = { capacity, volume: Math.min(capacity, was?.volume ?? 0), water: { id: 'open-ends', label: 'Water in an open slice', massKg: 0, pos: inside.centre } };
+    }
+    return sg;
+  }
+
+  /** Volume (m³), centre and mean breadth of the hull between two stations, up to `yMax` (else the hull top). */
+  private enclosed(xa: number, xb: number, yMax = Infinity) {
+    const N = 12, M = 12;
+    let V = 0, vx = 0, vy = 0, breadth = 0;
+    for (let i = 0; i < N; i++) {
+      const x = xa + ((i + 0.5) * (xb - xa)) / N, y0 = this.hull.bottom(x), dy = Math.max(0, Math.min(yMax, this.hull.top(x)) - y0) / M;
+      let widest = 0;
+      for (let k = 0; k < M; k++) {
+        const y = y0 + (k + 0.5) * dy, hb = this.hull.halfBreadth(x, y), dV = 2 * hb * dy * ((xb - xa) / N);
+        widest = Math.max(widest, hb);
+        V += dV; vx += dV * x; vy += dV * y;
+      }
+      breadth += (2 * widest) / N;
+    }
+    return { volume: V, centre: v3(vx / Math.max(1e-6, V), vy / Math.max(1e-6, V), 0), breadth };
   }
 
   /** Hinge between the pieces either side of x (their frames are both the ship's frame). */
@@ -1055,7 +1199,11 @@ export class ShipPhysics {
       hb.residual = mu * 0.6 * Math.max(0, 1 - open) ** 1.5;
       const wb = bow.body.angvel(), ws = stern.body.angvel();
       const wrel = (ws.x - wb.x) * axis.x + (ws.y - wb.y) * axis.y + (ws.z - wb.z) * axis.z;
-      const tq = -Math.sign(wrel) * Math.min(hb.residual, (Math.abs(wrel) / 0.03) * hb.residual);
+      // Tearing steel soaks up motion, it can't throw the pieces back: at most it stops them this step
+      // (a short slice is light enough for the damper to overshoot otherwise).
+      const Ib = bow.massProps.inertia.z, Is = stern.massProps.inertia.z;
+      const stop = (0.9 * Math.abs(wrel) * ((Ib * Is) / (Ib + Is))) / dt;
+      const tq = -Math.sign(wrel) * Math.min(hb.residual, (Math.abs(wrel) / 0.03) * hb.residual, stop);
       stern.body.addTorque({ x: axis.x * tq, y: axis.y * tq, z: axis.z * tq }, true);
       bow.body.addTorque({ x: -axis.x * tq, y: -axis.y * tq, z: -axis.z * tq }, true);
       if (Math.abs(hb.angle) >= SEPARATION_ANGLE || hb.sev >= SEVER_BREAK) {
@@ -1091,10 +1239,9 @@ export class ShipPhysics {
 
   /**
    * The parting wrecks the structure either side of the break (the wreck's stern section is
-   * collapsed for ≈ 30 m aft of the fracture): every compartment reaching into that zone is torn open.
+   * collapsed for ≈ 30 m aft of the fracture): every compartment reaching within `torn` metres is torn open.
    */
-  private tearOpenBreakZone(hb: HullBreak, simTime: number) {
-    const torn = 30;
+  private tearOpenBreakZone(hb: HullBreak, torn: number, simTime: number) {
     this.compartments.forEach((c, i) => {
       if (hb.openings.some((o) => o.compartment === i)) return;
       if (c.xFwd < hb.x - torn || c.xAft > hb.x + torn) return;
@@ -1114,23 +1261,38 @@ export class ShipPhysics {
   mend() {
     if (!this.broken) return;
     for (const hb of this.breaks) if (hb.joint) this.world.removeImpulseJoint(hb.joint, true);
-    const bow = this.segments[0];
     for (const sg of this.segments.slice(1)) this.world.removeRigidBody(sg.body);
+    const bow = this.segments[0];
     this.world.removeCollider(bow.collider, false);
     const mass = new MassModel(this.baseMass, this.addedInertia);
     this.segments = [this.makeSegment('ship', bow.body, this.closedMesh, -this.hull.counterLength, this.p.lengthBP, mass, new Hydrodynamics(this.dynParams))];
     this.breaks = [];
-    this.crack = null;
-    this.toolSev.fill(0);
-    this.strengthDirty = true;
+    this.clearWear();
     this.girder.elastic = true;
     this.flooding.segOf = null;
     this.distributeWeights();
   }
 
+  /** Where the machinery is (ship-frame x): boilers forward, engines, dynamos aft. */
+  private readonly plant: { boilersFwd: number; engineX: number; dynamoX: number };
+
+  /** A break between the foremost boiler room and the dynamos parts the steam pipes; one clear of them doesn't. */
+  private steamCut() {
+    const m = this.plant;
+    return this.breaks.some((b) => b.x < m.boilersFwd - 0.5 && b.x > m.dynamoX);
+  }
+
+  /** Ship-frame range still joined to the dynamos: only lamps in it can burn. */
+  poweredRange(): { xa: number; xb: number } {
+    if (!this.broken) return { xa: -Infinity, xb: Infinity };
+    const sg = this.segmentAt(this.plant.dynamoX);
+    return { xa: sg.xa, xb: sg.xb };
+  }
+
   private updateSteam(dt: number) {
-    const firing = this.broken ? 0 : this.steamAvailable();
-    const tau = this.broken ? 15 : firing < this.boilerPressure ? 900 : 1800;
+    const cut = this.steamCut();
+    const firing = cut ? 0 : this.steamAvailable();
+    const tau = cut ? 15 : firing < this.boilerPressure ? 900 : 1800;
     this.boilerPressure += (firing - this.boilerPressure) * Math.min(1, dt / tau);
     const er = this.compartments.find((c) => c.name === 'Electric engine room');
     let dry = 1;
@@ -1140,7 +1302,7 @@ export class ShipPhysics {
       dry = Math.max(0, Math.min(1, 1 - (depth - 1.5) / 1.0));
     }
     // Lights hold full brightness down to ≈ 25 % pressure, then dim and fail.
-    const want = this.hullBreak?.separated ? 0 : Math.min(dry, Math.max(0, Math.min(1, (this.boilerPressure - 0.08) / 0.17)));
+    const want = cut && this.breaks.some((b) => b.separated) ? 0 : Math.min(dry, Math.max(0, Math.min(1, (this.boilerPressure - 0.08) / 0.17)));
     this.lights += (want - this.lights) * Math.min(1, dt / 2);
   }
 

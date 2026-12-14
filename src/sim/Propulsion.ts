@@ -54,6 +54,10 @@ export class Propulsion {
   /** Share of the local cross-flow at the rudder (drift + yaw) that reaches it after hull straightening. */
   rudderFlowFactor = 1.0;
 
+  /** Share left of each screw's blades and of the rudder (the tools can cut them off). */
+  readonly intact = { port: 1, starboard: 1, centre: 1, rudder: 1 };
+  wreck(what: 'port' | 'starboard' | 'centre' | 'rudder', share: number) { this.intact[what] = clamp(share, 0, 1); }
+
   constructor() {
     const e = (): EngineState => ({ order: 'STOP', answered: 'STOP', rungAt: 0, rpm: 0, reversalTimer: 0, lastDir: 0 });
     this.engines = { port: e(), starboard: e() };
@@ -132,9 +136,9 @@ export class Propulsion {
     const sub = clamp(submergence, 0, 1);
     const va = u * (1 - m.wakeFraction);
     const P = m.propellers;
-    this.thrust.port = this.propThrust(this.engines.port.rpm, P.port.diameter, P.port.pitch, va) * sub;
-    this.thrust.starboard = this.propThrust(this.engines.starboard.rpm, P.starboard.diameter, P.starboard.pitch, va) * sub;
-    this.thrust.centre = this.propThrust(this.turbineRpm, P.centre.diameter, P.centre.pitch, va) * sub;
+    this.thrust.port = this.propThrust(this.engines.port.rpm, P.port.diameter, P.port.pitch, va) * sub * this.intact.port;
+    this.thrust.starboard = this.propThrust(this.engines.starboard.rpm, P.starboard.diameter, P.starboard.pitch, va) * sub * this.intact.starboard;
+    this.thrust.centre = this.propThrust(this.turbineRpm, P.centre.diameter, P.centre.pitch, va) * sub * this.intact.centre;
     forces.push({ fx: this.thrust.port, fy: 0, fz: 0, px: P.port.x, py: P.port.y, pz: P.port.z });
     forces.push({ fx: this.thrust.starboard, fy: 0, fz: 0, px: P.starboard.x, py: P.starboard.y, pz: P.starboard.z });
     forces.push({ fx: this.thrust.centre, fy: 0, fz: 0, px: P.centre.x, py: P.centre.y, pz: P.centre.z });
@@ -153,7 +157,7 @@ export class Propulsion {
     if (uR < 0) alpha = -alpha; // going astern the rudder works backwards
     const stall = (45 * Math.PI) / 180; // in the screw race a ship rudder holds lift to hard over
     const cn = this.rudderCN * Math.sin(clamp(alpha, -stall, stall)) * (Math.abs(alpha) > stall ? 0.7 : 1);
-    const FN = 0.5 * RHO_SEA * r.area * cn * vR2 * sub;
+    const FN = 0.5 * RHO_SEA * r.area * this.intact.rudder * cn * vR2 * sub;
     // Normal to the rudder plate: (−sin δ, 0, −cos δ)
     forces.push({ fx: -FN * Math.sin(delta), fy: 0, fz: -FN * Math.cos(delta), px: r.x, py: r.y, pz: 0 });
     return { forces };

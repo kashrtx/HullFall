@@ -17,9 +17,12 @@ export class SinkingFx {
   constructor(private ship: ShipEntity, private effects: Effects, private waves: WaveField) {
     ship.phys.onBreak.push((b, stage) => {
       this.v.set(b.x, ship.phys.hull.top(b.x), 0);
-      ship.group.localToWorld(this.v);
+      ship.groupAt(b.x).localToWorld(this.v);
+      // Far under water nothing of it reaches the surface.
+      const reach = Math.exp(Math.min(0, this.v.y) / 25);
+      if (reach < 0.15) return;
       this.v.y = Math.max(0, this.v.y);
-      effects.airBurst(this.v, stage === 'hinge' ? 1.5 : 3);
+      effects.airBurst(this.v, (stage === 'hinge' ? 1.5 : 3) * reach);
     });
   }
 

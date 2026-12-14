@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { G, rng } from '../core/math';
+import { G, rng, type Vec3 } from '../core/math';
 import { WaveField } from './Waves';
+import { staticWater } from './ShipWater';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
@@ -179,7 +180,7 @@ export class Ocean {
       const p = this.hullInv[0].mul(vec4(wx, 0, wz, 1));
       const u = clamp(p.x.sub(rng_.x).div(rng_.y.sub(rng_.x)), 0.0005, 0.9995);
       const v = clamp(p.y.div(rng_.z), 0.01, 0.99);
-      const hb = hullTex.sample(vec2(u, v)).level(0).r.mul(16);
+      const half = hullTex.sample(vec2(u, v)).level(0), hb = select(p.z.greaterThan(0), half.r, half.g).mul(16);
       const d = max(abs(p.z).sub(hb), 0);
       const xs = this.stemX.sub(p.x);                       // metres aft of the stem (negative ahead)
       const r = length(vec2(d, min(xs, 0)));
@@ -272,7 +273,8 @@ export class Ocean {
       const p = inv.mul(vec4(positionWorld, 1)).toVar();
       const u = p.x.sub(rng_.x).div(rng_.y.sub(rng_.x)).toVar();
       const v = p.y.div(rng_.z).toVar();
-      const hb = hullTex.sample(vec2(clamp(u, 0.0005, 0.9995), clamp(v, 0.01, 0.99))).r.mul(16).toVar();
+      const half = hullTex.sample(vec2(clamp(u, 0.0005, 0.9995), clamp(v, 0.01, 0.99)));
+      const hb = select(p.z.greaterThan(0), half.r, half.g).mul(16).toVar();   // each side has its own: she may be stove in
       return { p, u, v, hb };
     };
     const hulls = this.hullInv.map((m) => hullFrame(m));
@@ -284,14 +286,16 @@ export class Ocean {
       const inX = step(0, u).mul(step(u, 1)).mul(step(-0.15, v)).mul(step(v, 1.15));
       const side = step(this.hullX[i].x, p.x).mul(step(p.x, this.hullX[i].y));
       const d = max(abs(p.z).sub(hb), 0);
-      const band = exp(d.negate().div(1.6)).mul(inX).mul(side);
+      const band = exp(d.negate().div(1.6)).mul(inX).mul(side)
+        // Nothing is left to break on where she has been crushed away.
+        .mul(max(step(this.uCrushed, 0.5), step(0.02, hb)));
       const bowBoost = smoothstep(0.75, 0.97, u).mul(1.5).add(1);
       let f: any = smoothstep(0.25, 0.7, fnoise.add(band.mul(0.35))).mul(band).mul(this.uHullFoam).mul(bowBoost);
       if (fwd) {
         // Wake: a widening, fading lane of broken water from the screws.
         const xa = this.sternX.sub(p.x);
-        const width = xa.mul(0.11).add(6);
-        const lane = smoothstep(width, width.mul(0.35), abs(p.z)).mul(step(0, xa))
+        const width = xa.mul(0.13).add(13);
+        const lane = smoothstep(width, width.mul(0.35), abs(p.z)).mul(smoothstep(-2, 10, xa))
           .mul(exp(xa.negate().div(this.uWakeLen))).mul(this.uWake);
         f = max(f, smoothstep(0.3, 0.75, fnoise.add(lane.mul(0.3))).mul(lane));
       }
@@ -369,14 +373,23 @@ export class Ocean {
     this.uSkyCol.value.set(sky.r, sky.g, sky.b).multiplyScalar(skyIntensity);
   }
 
-  /** The ship's speed through the water (m/s, + ahead) and whether she is still in one piece. */
-  setShip(speed: number, whole: boolean) {
+  /**
+   * The ship's speed through the water (m/s, + ahead) and how far she is still a ship under way
+   * (1 whole and on an even keel … 0 broken, or standing on end). Her own waves and the wake are
+   * drawn in the whole ship's frame, so a broken or upended hull must not have them: they would lie
+   * on open water where her bow or stern used to be.
+   */
+  setShip(speed: number, underWay: number, dt: number) {
+    if (!staticWater.on) underWay = 0;
     this.shipSpeed = speed;
     const U = Math.max(0, speed);
-    // Bow-wave height ≈ 0.4 · U²/2g (≈ 2.6 m at 22 kn), only while the hull is whole and afloat.
-    this.uShipH.value = whole ? 0.4 * (U * U) / (2 * G) : 0;
-    this.uWake.value = Math.min(1, Math.abs(speed) / 3);
-    this.uWakeLen.value = 40 + 22 * Math.abs(speed);
+    const ease = 1 - Math.exp(-dt / 1.5);
+    const to = (u: { value: number }, v: number) => { u.value += (v - u.value) * ease; };
+    // Bow-wave height ≈ 0.4 · U²/2g (≈ 2.6 m at 22 kn).
+    to(this.uShipH, underWay * 0.4 * (U * U) / (2 * G));
+    // The wake trails astern of a ship going ahead; going astern the wash runs forward along her sides (see Effects).
+    to(this.uWake, underWay * Math.min(1, U / 3));
+    this.uWakeLen.value = 40 + 22 * U;
   }
 
   /** Wind (m/s and the direction it blows toward, degrees clockwise from +x): wind sea and whitecaps. */
@@ -415,7 +428,7 @@ export class Ocean {
       for (let i = 0; i < W; i++) {
         const x = xMin + ((i + 0.5) / W) * (xMax - xMin), y = ((j + 0.5) / H) * yMax;
         const v = Math.max(0, Math.min(255, Math.round((halfBreadth(x, y) / 16) * 255)));
-        data[(j * W + i) * 4] = v; data[(j * W + i) * 4 + 3] = 255;
+        data[(j * W + i) * 4] = data[(j * W + i) * 4 + 1] = v; data[(j * W + i) * 4 + 3] = 255;
       }
     }
     this.hullTex.image = { data, width: W, height: H };
@@ -426,6 +439,48 @@ export class Ocean {
     this.halfBreadth = halfBreadth;
     this.stemX.value = xMax - 2;
     this.sternX.value = xMin + 1;
+    this.asBuilt = data.slice();
+  }
+  private asBuilt: Uint8Array | null = null;
+  private readonly uCrushed = uniform(0);
+  private maskFor = 0;
+  private maskAt = 0;
+
+  /** The sea closes in where she has been crushed (a few times a second while it goes on). */
+  followCrush(c: { version: number; crumpled: boolean; at(p: Vec3, out: Vec3): Vec3 }) {
+    if (c.version === this.maskFor || !this.asBuilt || !this.halfBreadth || performance.now() - this.maskAt < 250) return;
+    this.maskFor = c.version;
+    this.maskAt = performance.now();
+    const { data, width: W, height: H } = this.hullTex.image as unknown as { data: Uint8Array; width: number; height: number };
+    const { x: x0, y: x1, z: yMax } = this.hullRange.value, p = { x: 0, y: 0, z: 0 }, u = { x: 0, y: 0, z: 0 };
+    let stem = x1 - 2;
+    if (!c.crumpled) data.set(this.asBuilt);
+    else {
+      for (let i = 0; i < data.length; i += 4) data[i] = data[i + 1] = 0;
+      stem = x0;
+      // Every bit of the side, put where it has been pushed to.
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        const hb = (this.asBuilt[(j * W + i) * 4] / 255) * 16;
+        if (hb <= 0) continue;
+        for (let side = 0; side < 2; side++) {
+          p.x = x0 + ((i + 0.5) / W) * (x1 - x0); p.y = ((j + 0.5) / H) * yMax; p.z = side ? -hb : hb;
+          c.at(p, u);
+          const z = side ? hb - u.z : hb + u.z, fi = ((p.x + u.x - x0) / (x1 - x0)) * W - 0.5, fj = ((p.y + u.y) / yMax) * H - 0.5;
+          if (z <= 0) continue;
+          if (p.y > 8 && p.y < 12) stem = Math.max(stem, p.x + u.x);
+          const v = Math.min(255, Math.round((z / 16) * 255));
+          // (Where it has not moved fi and fj are whole: one place. Elsewhere, all it lies between, so no gaps open.)
+          for (let a = Math.floor(fj + 1e-3); a <= Math.ceil(fj - 1e-3); a++) for (let b = Math.floor(fi + 1e-3); b <= Math.ceil(fi - 1e-3); b++) {
+            if (a < 0 || a >= H || b < 0 || b >= W) continue;
+            const o = (a * W + b) * 4 + side;
+            if (data[o] < v) data[o] = v;
+          }
+        }
+      }
+    }
+    this.uCrushed.value = c.crumpled ? 1 : 0;
+    this.stemX.value = Math.min(stem, x1 - 2);
+    this.hullTex.needsUpdate = true;
   }
 
   /** Each frame: world matrices of the (interpolated) hull pieces, and where they part. */
@@ -481,7 +536,7 @@ export class Ocean {
     const ns = Math.min(0.9, 0.03 + wind * 0.05 + hs * 0.05);
     this.uRipple.value.set(rox - ox, roz - oz, ns);
     this.uFoamOff.value.set(o.x % (FOAM_TILE_M * 100), o.z % (FOAM_TILE_M * 100));
-    this.uHullFoam.value = Math.min(1, 0.1 + Math.abs(this.shipSpeed) * 0.09 + hs * 0.1);
+    this.uHullFoam.value = !staticWater.on ? 0 : Math.min(1, 0.1 + Math.abs(this.shipSpeed) * 0.09 + hs * 0.1);
     // Wave slopes bend the mirror image more when the sea is rough.
     this.uDistort.value = 0.025 + Math.min(0.05, hs * 0.012 + wind * 0.002);
     const comps = this.waves.comps;

@@ -2,6 +2,7 @@ import { clamp, v3, type Vec3 } from '../core/math';
 import type { ParametricHull } from '../ship/HullForm';
 import type { FloodingSystem, Opening } from './Flooding';
 import type { CompartmentGeom } from './Compartments';
+import type { Crush } from './CrumpleField';
 
 /**
  * Hull plating damage: the shell is divided into cells the size of Titanic's plates and every damage
@@ -40,6 +41,13 @@ export const DEFAULT_ICE_ENERGY_PER_M = 1.65e5;
 /** Rivet seam strain limits — estimates: wrought iron (ends) fails before steel (middle) [NIST][PW]. */
 const SEAM_STRAIN = { steel: 0.02, wroughtIron: 0.012 };
 
+/** Grid (m) on which cuts through the side shell are booked. */
+const CUT_BIN = 0.5;
+/** Deck cuts: strip of breadth (m) booked at a time, over ± DECK_HALF m. */
+const DECK_STRIP = 0.25, DECK_HALF = 16;
+/** Deck cuts this close together (m along her) into the same compartment are one slit. */
+const DECK_SLIT_MERGE = 3;
+
 export interface DamageCell {
   side: 1 | -1;         // +1 starboard, −1 port
   i: number; j: number;
@@ -67,6 +75,7 @@ export type DamageVisual =
   | { type: 'seam'; ax: number; ay: number; bx: number; by: number; side: number }
   | { type: 'scrape'; ax: number; ay: number; bx: number; by: number; side: number; width: number }
   | { type: 'scorch'; x: number; y: number; side: number; radius: number }
+  | { type: 'crush'; c: Crush }
   | { type: 'reset' };
 
 export interface ImpactResult { dent: number; leakAdded: number; tore: boolean; seamOpened: boolean }
@@ -93,6 +102,12 @@ export class HullDamage {
    * the section right there, however narrow it is.
    */
   readonly sectionCuts: { x: number; y: number; dy: number; side: number }[] = [];
+  /** The same cuts by place, so going over one again severs nothing twice. */
+  private readonly cutBins = new Map<string, { x: number; y: number; dy: number; side: number }>();
+  /** Deck already severed, per metre of length: one flag per DECK_STRIP of breadth. */
+  private readonly deckCut = new Map<number, Uint8Array>();
+  /** Openings made by deck cuts: a long drag widens one slit instead of adding an orifice every metre. */
+  private deckSlits: { o: Opening; side: number }[] = [];
 
   constructor(readonly hull: ParametricHull, readonly flooding: FloodingSystem, readonly comps: CompartmentGeom[]) {
     this.xMin = -hull.counterLength;
@@ -167,6 +182,9 @@ export class HullDamage {
   leakArea(c: DamageCell) { return c.holeArea + c.seamLen * c.seamGap; }
 
   totalLeakArea() { let a = 0; for (const c of this.cells) a += this.leakArea(c); return a; }
+
+  /** The structure driven in as a whole at a point (a ramming, a strike on the bottom): see CrumpleField. */
+  crush(c: Crush) { this.emit({ type: 'crush', c }); }
 
   private emit(v: DamageVisual) { for (const f of this.onVisual) f(v); }
 
@@ -294,6 +312,25 @@ export class HullDamage {
     return res;
   }
 
+  /**
+   * Book `dy` metres of side plating at (x, y) as severed across the ship's length. Returns how much of
+   * it was still whole: going over the same cut again takes nothing more away.
+   */
+  private sever(x: number, y: number, dy: number, side: number) {
+    const ix = Math.round(x / CUT_BIN);
+    let fresh = 0;
+    for (let j = Math.floor((y - dy / 2) / CUT_BIN); j * CUT_BIN < y + dy / 2; j++) {
+      const part = Math.min(y + dy / 2, (j + 1) * CUT_BIN) - Math.max(y - dy / 2, j * CUT_BIN);
+      if (part <= 0) continue;
+      const key = `${side}|${ix}|${j}`;
+      let b = this.cutBins.get(key);
+      if (!b) { b = { x, y: (j + 0.5) * CUT_BIN, dy: 0, side }; this.cutBins.set(key, b); this.sectionCuts.push(b); }
+      const add = Math.min(part, CUT_BIN - b.dy);
+      b.dy += add; fresh += add;
+    }
+    return fresh;
+  }
+
   /** Slicer: cut a slit of `width` metres along a → b (ship frame, same side). */
   cut(a: Vec3, b: Vec3, width: number, simTime: number): number {
     const side = (a.z + b.z) >= 0 ? 1 : -1;
@@ -307,8 +344,7 @@ export class HullDamage {
       if (!c) continue;
       const before = this.leakArea(c);
       c.holeArea = Math.min(c.holeArea + (len / n) * width, (c.x1 - c.x0) * (c.y1 - c.y0));
-      c.cutY = Math.min(c.y1 - c.y0, c.cutY + Math.abs(b.y - a.y) / n);
-      if (Math.abs(b.y - a.y) > 1e-3) this.sectionCuts.push({ x, y, dy: Math.abs(b.y - a.y) / n, side });
+      if (Math.abs(b.y - a.y) > 1e-3) c.cutY = Math.min(c.y1 - c.y0, c.cutY + this.sever(x, y, Math.abs(b.y - a.y) / n, side));
       added += this.leakArea(c) - before;
       if (!c.leakPos) c.leakPos = this.surfacePoint(x, y, side);
       this.syncOpening(c, simTime, null);
@@ -374,7 +410,9 @@ export class HullDamage {
 
   /** Strength lost from the deck at x (combined with what is already lost there). */
   private deckDamage(x: number, reach: number, loss: number) {
-    if (loss <= 0.005) return;
+    if (loss <= 0.002) return;
+    const near = this.deckHits.find((h) => Math.abs(h.x - x) < 0.5 && Math.abs(h.reach - Math.max(1, reach)) < 0.5);
+    if (near) { near.loss = clamp(1 - (1 - near.loss) * (1 - loss), 0, 0.95); return; }
     this.deckHits.push({ x, reach: Math.max(1, reach), loss: clamp(loss, 0, 0.95) });
   }
 
@@ -405,11 +443,32 @@ export class HullDamage {
   cutDeck(a: Vec3, b: Vec3, width: number, simTime: number) {
     const xm = (a.x + b.x) / 2, xc = clamp(xm, 0, this.hull.LBP);
     const breadth = 2 * this.hull.halfBreadth(xc, this.hull.top(xc) - 0.1);
-    const across = Math.abs(b.z - a.z);
+    const across = this.severDeck(a, b);
     this.deckDamage(xm, 1 + Math.abs(b.x - a.x) / 2, 0.6 * clamp(across / Math.max(breadth, 1), 0, 1));
     const len = Math.hypot(b.x - a.x, b.z - a.z);
-    const comp = this.compartmentAt(xm);
-    this.flooding.addBreach(comp, v3(xm, Math.min((a.y + b.y) / 2, this.hull.top(xc)), (a.z + b.z) / 2), len * width, `Deck cut — ${this.comps[comp]?.name ?? ''}`, simTime);
+    const comp = this.compartmentAt(xm), zm = (a.z + b.z) / 2, side = Math.sign(zm);
+    const slit = this.deckSlits.find((s) => s.o.compartment === comp && s.side === side && Math.abs(s.o.pos.x - xm) < DECK_SLIT_MERGE);
+    if (slit) {
+      // One orifice for the slit, at the middle of its area.
+      const o = slit.o, add = len * width, f = add / Math.max(1e-9, o.area + add);
+      o.pos.x += (xm - o.pos.x) * f; o.pos.z += (zm - o.pos.z) * f;
+      o.area += add;
+      return;
+    }
+    const o = this.flooding.addBreach(comp, v3(xm, Math.min((a.y + b.y) / 2, this.hull.top(xc)), zm), len * width, `Deck cut — ${this.comps[comp]?.name ?? ''}`, simTime);
+    this.deckSlits.push({ o, side });
+  }
+
+  /** Breadth (m) of deck that a cut from a to b severs and no earlier cut there had. */
+  private severDeck(a: Vec3, b: Vec3) {
+    const ix = Math.round((a.x + b.x) / 2), z0 = Math.min(a.z, b.z), z1 = Math.max(a.z, b.z);
+    if (z1 - z0 < 1e-3) return 0;
+    let row = this.deckCut.get(ix);
+    if (!row) this.deckCut.set(ix, (row = new Uint8Array(2 * DECK_HALF / DECK_STRIP)));
+    const j0 = clamp(Math.floor((z0 + DECK_HALF) / DECK_STRIP), 0, row.length - 1), j1 = clamp(Math.ceil((z1 + DECK_HALF) / DECK_STRIP), j0 + 1, row.length);
+    let fresh = 0;
+    for (let j = j0; j < j1; j++) if (!row[j]) { row[j] = 1; fresh++; }
+    return Math.min(z1 - z0, fresh * DECK_STRIP);
   }
 
   /** A plate torn out by a pull (or anything else) — hole of `area` m² at p. */
@@ -448,6 +507,9 @@ export class HullDamage {
     this.totalEnergy = 0;
     this.deckHits.length = 0;
     this.sectionCuts.length = 0;
+    this.cutBins.clear();
+    this.deckCut.clear();
+    this.deckSlits = [];
     this.emit({ type: 'reset' });
   }
 }

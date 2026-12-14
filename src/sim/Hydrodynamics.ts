@@ -15,6 +15,8 @@ export interface HydroDynParams {
   xMax: number; // forward extremity
   wettedSurface: number; // m² at design draft
   designVolume: number;
+  /** Mean breadth of the hull as seen from below (m); from the design volume if not given. */
+  breadth?: number;
   ct: number;   // surge resistance coefficient
   cdLateral: number;
   zeta: { heave: number; roll: number; pitch: number };
@@ -43,10 +45,11 @@ export class Hydrodynamics {
    * @param comLocal COM in ship frame
    * @param mass, inertia current mass properties (inertia: roll, yaw, pitch)
    * @param submergence displaced volume / design volume
+   * @param dt step (s): drag may at most stop the motion it acts on within the step (0 = no limit)
    */
   compute(
     linVel: Vec3, angVel: Vec3, rot: Quat, comLocal: Vec3,
-    mass: number, inertia: Vec3, submergence: number,
+    mass: number, inertia: Vec3, submergence: number, dt = 0,
   ): { force: Vec3; torque: Vec3 } {
     const s = clamp(submergence, 0, 1.6);
     if (s <= 0) return { force: v3(), torque: v3() };
@@ -62,14 +65,19 @@ export class Hydrodynamics {
 
     const f = v3();
     const t = v3();
-    // Heave
-    f.y -= cHeave * v.y * s;
+    // Drag and damping are worked out from the velocity before the step. On a light piece, or at a long
+    // step, one could overshoot and throw the piece back faster than it came. Resistance can stop a
+    // motion, never reverse it. A ship is far from the limit, so it changes nothing there.
+    const stop = (load: number, vel: number, m: number) => {
+      const most = dt > 0 ? (m * Math.abs(vel)) / dt : Infinity;
+      return Math.abs(load) > most ? Math.sign(load) * most : load;
+    };
     // Surge resistance: R = ½ ρ S Ct u|u|  (+ small linear term so the ship comes to rest)
     // Ct rises with speed as wave-making grows: R ∝ V^≈2.4 (with the screw curve) reproduces the Olympic-class trials
     // exponent V ∝ rpm^0.847 (Halpern, "Speed and Revolutions"); Ct is the value at 22.15 kn.
     const S = p.wettedSurface * Math.min(s, 1);
     const ctV = p.ct * Math.pow(Math.max(Math.abs(v.x), 0.5) / 11.4, 0.5);
-    f.x -= 0.5 * RHO_SEA * S * ctV * v.x * Math.abs(v.x) + 2e3 * v.x * s;
+    let dragX = 0.5 * RHO_SEA * S * ctV * v.x * Math.abs(v.x) + 2e3 * v.x * s;
 
     // Sway & yaw, linear part: Clarke derivatives about midship (lift on the hull as a low-aspect wing).
     const L = p.lengthBP;
@@ -92,38 +100,50 @@ export class Hydrodynamics {
     // Small drift: flow stays attached (lift is in the Clarke terms). Beam-on: bluff-body separation.
     const sinB = Math.abs(v.z) / Math.max(Math.hypot(v.x, v.z), 1e-6);
     const cd = p.cdLateral + (0.9 - p.cdLateral) * sinB * sinB;
+    let cz = 0, cyaw = 0;
     for (let i = 0; i < N; i++) {
       const xr = p.xMin + (i + 0.5) * dx - comLocal.x;
       const vl = v.z - w.y * xr; // lateral velocity of the strip
       const df = -0.5 * RHO_SEA * cd * T * dx * vl * Math.abs(vl) - 300 * T * dx * vl;
-      fz += df;
-      myaw -= xr * df;
+      cz += df;
+      cyaw -= xr * df;
     }
+    if (dt > 0) {
+      // Sway and yaw drag act together: the most they may take is what leaves the least motion.
+      const work = -(cz * v.z + cyaw * w.y), stiff = dt * ((cz * cz) / mass + (cyaw * cyaw) / inertia.y);
+      if (stiff > 0 && work < stiff) { const k = Math.max(0, work / stiff); cz *= k; cyaw *= k; }
+    }
+    fz += cz;
+    myaw += cyaw;
     f.z += fz;
     t.y += myaw;
     // The lateral force acts low on the hull, not at the COM: a turning ship heels outward.
     t.x += (p.lateralForceY - comLocal.y) * fz;
     // Roll and pitch damping: linear (radiation) + quadratic (bilge keels, eddy-making) for large-angle motion.
     // The quadratic coefficient is an estimate, to be calibrated against roll-decay data (PLAN.md §12).
-    t.x -= (cRoll * w.x + 2.0 * inertia.x * w.x * Math.abs(w.x)) * s;
-    t.z -= cPitch * w.z * s;
+    t.x -= stop((cRoll * w.x + 2.0 * inertia.x * w.x * Math.abs(w.x)) * s, w.x, inertia.x);
 
     // Bluff-body drag of the hull moving through the water broadside, vertically or end-on, and when
     // it tumbles. Negligible for a ship under way; it sets the sinking speed of a foundering hull
     // (Titanic's bow is estimated to have struck the seabed at ≈ 12–15 m/s).
     {
       const Ls = p.xMax - p.xMin;
-      const B = p.designVolume / (p.draft * Ls * 0.7);
+      const B = p.breadth ?? p.designVolume / (p.draft * Ls * 0.7);
       const D = p.draft * 1.8;              // hull depth
       const sub = Math.min(s, 1);
       const deep = clamp((s - 1) / 0.5, 0, 1); // fully under water
       const q = 0.5 * RHO_SEA * sub;
-      f.y -= q * 1.0 * Ls * B * v.y * Math.abs(v.y);
-      f.x -= q * 0.6 * B * D * deep * v.x * Math.abs(v.x);
-      const L4 = (Ls ** 4) / 32;
-      t.z -= q * 1.0 * B * L4 * w.z * Math.abs(w.z);
-      t.y -= q * 1.0 * D * L4 * deep * w.y * Math.abs(w.y);
+      // Heave: radiation damping and flat-plate drag.
+      f.y -= stop(cHeave * v.y * s + q * 1.0 * Ls * B * v.y * Math.abs(v.y), v.y, mass);
+      dragX += q * 0.6 * B * D * deep * v.x * Math.abs(v.x);
+      f.x -= stop(dragX, v.x, mass);
+      // Tumbling: the length sweeps water aside, and so do the breadth and depth. The latter are lost next
+      // to the length of a ship, but they are most of it for a short slice cut off her.
+      const L4 = Ls ** 4;
+      t.z -= stop(cPitch * w.z * s + (q * 1.0 * B * (L4 + D ** 4) / 32) * w.z * Math.abs(w.z), w.z, inertia.z);
+      t.y -= stop((q * 1.0 * D * (L4 + B ** 4) / 32) * deep * w.y * Math.abs(w.y), w.y, inertia.y);
     }
+
 
     return { force: rotate(rot, f), torque: rotate(rot, t) };
   }

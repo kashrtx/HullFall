@@ -2,7 +2,7 @@ import type { Quat, Vec3 } from '../core/math';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import type { HydroResult } from './Hydrostatics';
 import type { MassProperties } from './MassModel';
-import type { Opening } from './Flooding';
+import type { Door, Opening } from './Flooding';
 import type { DamageVisual } from './HullDamage';
 import type { SeaState } from '../world/Waves';
 import type { EngineState } from './Propulsion';
@@ -60,7 +60,12 @@ export interface ShipStateMsg {
   flood: {
     vol: Float64Array; net: Float64Array; over: boolean[];
     sol: Float64Array; // 7 per compartment: level cx cy cz surfaceArea minY maxY
-    openings: Opening[]; doors: boolean[]; damageTime: number | null; inflow: number; segOf: number[] | null;
+    /** Only sent when they have changed (a hull in many pieces has hundreds). */
+    openings: Opening[] | null;
+    /** The ship's own doors (open?), then the bulkheads torn by damage. */
+    doors: boolean[]; ruptures: Door[];
+    /** Numbering of the next opening, so both sides name new ones alike. */
+    seq: number; damageTime: number | null; inflow: number; segOf: number[] | null;
   };
   cells: CellState[] | null;
   totalEnergy: number;
@@ -90,8 +95,15 @@ export function damagePrint(phys: ShipPhysics): number {
   return f;
 }
 
+/** Fingerprint of the openings, likewise. */
+export function openingsPrint(phys: ShipPhysics): number {
+  let f = phys.flooding.openings.length, k = 1;
+  for (const o of phys.flooding.openings) { f += (o.area * 31 + o.pos.x + o.pos.y * 3 + o.pos.z * 7 + (o.open ? 11 : 0)) * k; k = k * 1.0137 % 97; }
+  return f;
+}
+
 /** Worker side: everything the mirror needs to look and read like the real thing. */
-export function captureState(phys: ShipPhysics, withCells: boolean): Omit<ShipStateMsg, 'type' | 'ack' | 'simTime' | 'stepMs' | 'events'> {
+export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings = true): Omit<ShipStateMsg, 'type' | 'ack' | 'simTime' | 'stepMs' | 'events'> {
   const f = phys.flooding, n = f.state.length;
   const vol = new Float64Array(n), net = new Float64Array(n), sol = new Float64Array(n * 7);
   f.state.forEach((s, i) => {
@@ -116,7 +128,8 @@ export function captureState(phys: ShipPhysics, withCells: boolean): Omit<ShipSt
     })),
     flood: {
       vol, net, sol, over: f.state.map((s) => s.overtopping),
-      openings: f.openings, doors: f.doors.map((d) => d.open), damageTime: f.damageTime, inflow: f.totalInflowRate, segOf: f.segOf,
+      openings: withOpenings ? f.openings : null, doors: f.doors.filter((d) => !d.rupture).map((d) => d.open),
+      ruptures: f.doors.filter((d) => d.rupture), seq: f.nextId, damageTime: f.damageTime, inflow: f.totalInflowRate, segOf: f.segOf,
     },
     cells: withCells ? phys.damage.cells.map((c) => ({
       energy: c.energy, span: c.span, dent: c.dent, strain: c.strain, seamLen: c.seamLen, seamGap: c.seamGap,
@@ -133,8 +146,11 @@ export function captureState(phys: ShipPhysics, withCells: boolean): Omit<ShipSt
 /**
  * Main side: copy a worker state onto the mirror, in place (panels and tools hold references to
  * its objects). Fires the mirror's break callbacks when the worker's hull fails or parts.
+ * @param settled false while damage commands given here have not reached the worker yet: the ship
+ *   moves and floods as the worker says, but the damage just done here is left alone (the worker's
+ *   older list would undo it for a moment).
  */
-export function applyState(phys: ShipPhysics, s: ShipStateMsg) {
+export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   // Structure first: break or mend the mirror to match.
   const mine = phys.breaks;
   if (mine.length > s.brks.length || mine.some((b, i) => Math.abs(b.x - s.brks[i].x) > 0.01)) phys.mend();
@@ -158,20 +174,28 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg) {
 
   // Flooding: openings by id (keep the objects the mirror already has).
   const f = phys.flooding, fl = s.flood;
-  const have = new Map(f.openings.map((o) => [o.id, o]));
-  f.openings = fl.openings.map((o) => {
-    const m = have.get(o.id);
-    if (!m) return o;
-    Object.assign(m, o);
-    return m;
-  });
-  const byId = new Map(f.openings.map((o) => [o.id, o]));
+  const fresh = settled && !!fl.openings;
+  if (fresh) {
+    const have = new Map(f.openings.map((o) => [o.id, o]));
+    f.openings = fl.openings!.map((o) => {
+      const m = have.get(o.id);
+      if (!m) return o;
+      Object.assign(m, o);
+      return m;
+    });
+  }
+  if (settled) f.nextId = fl.seq;
+  const byId = fresh || (settled && s.cells) ? new Map(f.openings.map((o) => [o.id, o])) : null;
   f.state.forEach((st, i) => {
     st.volume = fl.vol[i]; st.netRate = fl.net[i]; st.overtopping = fl.over[i];
     const k = i * 7, o = st.sol;
     o.level = fl.sol[k]; o.cx = fl.sol[k + 1]; o.cy = fl.sol[k + 2]; o.cz = fl.sol[k + 3]; o.surfaceArea = fl.sol[k + 4]; o.minY = fl.sol[k + 5]; o.maxY = fl.sol[k + 6];
   });
-  f.doors.forEach((d, i) => { d.open = fl.doors[i] ?? d.open; });
+  if (settled) {
+    const own = f.doors.filter((d) => !d.rupture);
+    own.forEach((d, i) => { d.open = fl.doors[i] ?? d.open; });
+    if (fl.ruptures.length || own.length !== f.doors.length) f.doors = [...own, ...fl.ruptures];
+  }
   f.damageTime = fl.damageTime;
   f.totalInflowRate = fl.inflow;
   f.segOf = fl.segOf;
@@ -183,7 +207,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg) {
     hb.angle = b.angle; hb.residual = b.residual; hb.sev = b.sev;
     hb.separated = b.separated; hb.separatedAt = b.separatedAt;
     hb.freed = b.freed; hb.freedAt = b.freedAt;
-    hb.openings = b.openings.map((id) => byId.get(id)).filter((o): o is Opening => !!o);
+    if (fresh) hb.openings = b.openings.map((id) => byId!.get(id)).filter((o): o is Opening => !!o);
     if (hb.separated && !wasSep) for (const cb of phys.onBreak) cb(hb, 'separate');
     if (hb.freed && !wasFree) {
       phys.releaseHinge(hb);
@@ -191,18 +215,18 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg) {
     }
   });
 
-  if (s.cells) {
+  if (settled && s.cells) {
     const cells = phys.damage.cells;
     s.cells.forEach((c, i) => {
       const m = cells[i];
       if (!m) return;
       m.energy = c.energy; m.span = c.span; m.dent = c.dent; m.strain = c.strain;
       m.seamLen = c.seamLen; m.seamGap = c.seamGap; m.holeArea = c.holeArea; m.cutY = c.cutY;
-      m.opening = c.opening ? byId.get(c.opening) ?? null : null;
+      m.opening = c.opening ? byId!.get(c.opening) ?? null : null;
       m.leakPos = c.leakPos;
     });
   }
-  phys.damage.totalEnergy = s.totalEnergy;
+  if (settled) phys.damage.totalEnergy = s.totalEnergy;
 
   const g = phys.girder as unknown as Record<string, number | boolean | Float64Array>;
   for (const k of GIRDER_SCALARS) g[k] = s.girder[k];
@@ -261,10 +285,13 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
 /** Physics methods the main thread may call; each runs on the mirror and is sent to the worker. */
 export const COMMAND_PATHS = [
   'reset', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'shiftOrigin', 'setForwardSpeed',
-  'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam',
+  'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam', 'damage.crush',
   'flooding.setDoors', 'flooding.reset', 'flooding.addBreach',
-  'propulsion.ring', 'propulsion.setImmediate',
+  'propulsion.ring', 'propulsion.setImmediate', 'propulsion.wreck',
 ] as const;
+
+/** Commands that move or rebuild the ship: no state from before them may be shown after them. */
+export const BARRIERS: ReadonlySet<string> = new Set(['reset', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
 
 /** Resolve "a.b" to [object, method name] on the physics. */
 export function resolvePath(phys: ShipPhysics, path: string): [Record<string, unknown>, string] {

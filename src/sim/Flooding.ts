@@ -57,15 +57,13 @@ export class FloodingSystem {
   totalInflowRate = 0; // m³/s from the sea, net
   private delta: Float64Array;
   private massItems: WeightItem[];
-  private seq = 0;
-  private tick = 0;
+  /** Number of the next opening (its id). */
+  nextId = 0;
   /**
    * After the hull breaks: which piece (index into the poses passed to step) each compartment is in.
    * Null while the hull is whole. Water no longer passes over a bulkhead between different pieces.
    */
   segOf: number[] | null = null;
-  /** Per compartment: attitude and volume at its last full level solve (for the incremental update). */
-  private solved: { ux: number; uy: number; uz: number; oy: number; vol: number; age: number }[] = [];
 
   constructor(readonly comps: CompartmentGeom[], readonly bulkheads: BulkheadGeom[]) {
     this.state = comps.map(() => ({
@@ -92,7 +90,7 @@ export class FloodingSystem {
   }
 
   addOpening(o: Omit<Opening, 'id'>): Opening {
-    const op = { ...o, id: `op${this.seq++}` };
+    const op = { ...o, id: `op${this.nextId++}` };
     this.openings.push(op);
     return op;
   }
@@ -110,7 +108,6 @@ export class FloodingSystem {
   reset(keep: readonly Opening[] = []) {
     const kept = new Set(keep);
     if (!kept.size) this.segOf = null;
-    this.solved = [];
     this.openings = this.openings.filter((o) => o.kind !== 'breach' || kept.has(o));
     for (const s of this.state) { s.volume = 0; s.netRate = 0; s.source = 0; s.drain = 0; s.overtopping = false; }
     this.doors = this.doors.filter((d) => !d.rupture);
@@ -141,30 +138,7 @@ export class FloodingSystem {
     const poseOf = (i: number) => (seg ? poses[seg[i]] : pose0);
     const ups = poses.map((p) => rotateInv(p.rot, v3(0, 1, 0)));
     const comps = this.comps, st = this.state, d = this.delta;
-    // Dry compartments only need their extent (for flow limiting); refresh those occasionally.
-    this.tick++;
-    for (let i = 0; i < comps.length; i++) {
-      const s = st[i];
-      if (s.volume > 1e-6 || s.sol.maxY === s.sol.minY || (this.tick + i) % 30 === 0) {
-        const ps = poseOf(i);
-        const up = seg ? ups[seg[i]] : ups[0];
-        // The level solve (binning the compartment's point cloud) is the costly part of flooding.
-        // While the attitude is unchanged and the volume has moved little, advance the level by
-        // ΔV / free-surface area instead, with a full solve at least every 12 steps.
-        const c = (this.solved[i] ??= { ux: 0, uy: 0, uz: 0, oy: 0, vol: -1, age: 99 });
-        const dV = s.volume - c.vol;
-        const still = Math.abs(up.x - c.ux) + Math.abs(up.y - c.uy) + Math.abs(up.z - c.uz) < 2e-4 && Math.abs(ps.pos.y - c.oy) < 0.01;
-        if (still && c.age < 12 && c.vol > 1e-6 && s.volume > 1e-6 && s.sol.surfaceArea > 1 && Math.abs(dV) < 0.01 * s.volume + 1) {
-          s.sol.level += dV / s.sol.surfaceArea;
-          c.vol = s.volume; c.age++;
-          continue;
-        }
-        solveLevel(comps[i], s.volume, up, ps.pos.y, s.sol);
-        c.ux = up.x; c.uy = up.y; c.uz = up.z; c.oy = ps.pos.y; c.vol = s.volume; c.age = 0;
-      } else {
-        s.sol.level = s.sol.minY;
-      }
-    }
+    for (let i = 0; i < comps.length; i++) solveLevel(comps[i], st[i].volume, seg ? ups[seg[i]] : ups[0], poseOf(i).pos.y, st[i].sol);
     d.fill(0);
 
     const tmp = v3();

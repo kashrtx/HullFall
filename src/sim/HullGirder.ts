@@ -62,6 +62,12 @@ const PLASTIC_MAX = 0.02;
  */
 const FATIGUE_LIFE = 0.03;
 
+/**
+ * How long (s) an overload must last to count as sustained. Was 10 % per step, so she broke sooner at
+ * real time than at high time scale; this is the same smoothing at the 0.25 s step of the 1912 runs.
+ */
+const SUSTAIN_TIME = 2.37;
+
 export class HullGirder {
   readonly n: number;
   readonly dx: number;
@@ -192,7 +198,7 @@ export class HullGirder {
   /**
    * @param ext outside point loads along the ship's up axis (N, + up) at ship-frame x: ropes, cranes
    */
-  update(gUp: number, items: readonly WeightItem[], comps: readonly CompartmentGeom[], flood: readonly CompartmentState[], ext: readonly { x: number; fy: number }[] = []) {
+  update(gUp: number, items: readonly WeightItem[], comps: readonly CompartmentGeom[], flood: readonly CompartmentState[], ext: readonly { x: number; fy: number }[] = [], dt = 0.25) {
     const n = this.n, dx = this.dx, x0 = this.p.x0;
     const m = this.mass, q = this.load;
     m.set(this.baseMass);
@@ -248,7 +254,7 @@ export class HullGirder {
     const s = this.strength[bk] || 1e-3;
     this.deckStress = Mo[bk] / (p.zDeck * s);
     this.keelStress = -Mo[bk] / (p.zKeel * s);
-    this.uFilt += (best - this.uFilt) * 0.1;
+    this.uFilt += (best - this.uFilt) * (1 - Math.exp(-dt / SUSTAIN_TIME));
 
     this.solveDeflection();
   }
@@ -291,7 +297,7 @@ export class HullGirder {
     this.solveDeflection();
   }
 
-  /** Utilisation smoothed over ≈ 10 steps. */
+  /** Utilisation smoothed over SUSTAIN_TIME seconds, whatever the step. */
   get sustainedUtilisation() { return this.uFilt; }
 
   /** w'' = M/EI (+ plastic) integrated twice; the rigid part (mean offset and tilt, mass-weighted) is removed. */

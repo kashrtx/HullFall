@@ -1,10 +1,10 @@
 import * as THREE from 'three/webgpu';
-import { bentPosition } from './ShipBend';
+import { bentNormal, bentPosition } from './ShipBend';
 import * as TSL from 'three/tsl';
 
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
 const {
-  abs, attribute, clamp, color, float, floor, fract, fwidth, hash, length, materialOpacity, max, min, mix, normalLocal, positionLocal,
+  abs, attribute, clamp, color, float, floor, fract, fwidth, hash, length, materialOpacity, max, min, mix, faceDirection, normalLocal, positionGeometry,
   select, smoothstep, uniform, vec2,
 } = TSL as any;
 
@@ -46,9 +46,9 @@ export function windowMask(): any {
   const win = attribute('win', 'vec4') as any;
   const spacing = win.x, width = win.y, sill = win.z, h = win.w;
   // Along-wall coordinate: x on side walls, z on end walls.
-  const along = select(abs(normalLocal.x).greaterThan(0.5), positionLocal.z, positionLocal.x);
+  const along = select(abs(normalLocal.x).greaterThan(0.5), positionGeometry.z, positionGeometry.x);
   const cell = fract(along.div(max(spacing, 1e-3))).sub(0.5).mul(spacing); // metres from the opening centre
-  const y = positionLocal.y;
+  const y = positionGeometry.y;
   const aa = max(fwidth(along), fwidth(y)).mul(0.75).add(1e-4);
   // Rectangular window
   const rx = smoothstep(width.mul(0.5).add(aa), width.mul(0.5).sub(aa), abs(cell));
@@ -74,13 +74,74 @@ function glassMix(base: any, mask: any, lit = 0.9): { colorNode: any; emissiveNo
   };
 }
 
+/**
+ * Plain paints and finishes: one colour, gloss and metalness over the whole part (and, for lamps and
+ * lit glass, a glow while the dynamos run). They differ only in these numbers, so GeoBuilder writes
+ * them into the vertices and merges all such parts into one or two draws; each used to be a draw of
+ * its own in every pass, for every piece of a broken hull.
+ */
+export interface Paint {
+  color: number; rough: number; metal?: number;
+  /** Thin sheets, seen from both sides. */
+  both?: boolean;
+  /** Light given off: colour, strength by day, and what darkness adds. */
+  glow?: number; day?: number; night?: number;
+  /** Sooty patches (0…1: how much darker the worst are). */
+  soot?: number;
+}
+export const PAINTS: Record<string, Paint> = {
+  // Plain white for small parts (rails, davits, boat covers) — no window logic.
+  whitePlain: { color: 0xece9e0, rough: 0.55, both: true },
+  // Roofs of deckhouses: painted canvas-covered steel, slightly grey from soot.
+  roof: { color: 0xc5c1b5, rough: 0.85, soot: 0.0825 },
+  // Lifeboat covers (canvas).
+  canvas: { color: 0xd6d0bf, rough: 0.95, both: true },
+  // Dome glazing (wrought-iron and glass): dark glass with a faint sky reflection.
+  glass: { color: 0x2b3a40, rough: 0.15, metal: 0.2, glow: 0xffd9a0, night: 0.6 },
+  // Funnel / ventilator buff and black tops.
+  buff: { color: 0xc08a4a, rough: 0.6 },
+  black: { color: 0x0c0c0c, rough: 0.75 },
+  // Bare/dark steel fittings (winches, bollards, anchor gear).
+  ironwork: { color: 0x1d1f20, rough: 0.5, metal: 0.3 },
+  anchor: { color: 0x3a3836, rough: 0.6, metal: 0.25 },
+  // The hull's own colours, for what is built onto the shell.
+  antifouling: { color: 0x6e2418, rough: 0.85 },
+  gilt: { color: 0xc49a3c, rough: 0.5 },
+  // Deck machinery (windlass, capstans, winches): dark green enamel, as in colour views of the class.
+  machinery: { color: 0x24382d, rough: 0.45, metal: 0.1 },
+  // Hatch tarpaulins (tarred canvas) and the coamings' black paint.
+  tarp: { color: 0x3a3530, rough: 0.9 },
+  // Navigation and deck lamps: the glass glows while the dynamos run, brighter at night.
+  lampWhite: { color: 0xfff4dc, rough: 0.2, glow: 0xfff0d0, day: 0.2, night: 6 },
+  lampRed: { color: 0x7a0a0a, rough: 0.2, glow: 0xff2010, day: 0.2, night: 6 },
+  lampGreen: { color: 0x0a5a1e, rough: 0.2, glow: 0x20ff60, day: 0.2, night: 6 },
+  varnish: { color: 0x9a6a3a, rough: 0.45 },   // varnished teak / "mast colour"
+  // Brass (whistles, bells).
+  brass: { color: 0xb08d4c, rough: 0.35, metal: 0.85 },
+  // Interior: painted steel decks and bulkheads seen through holes, the cutaway and the break.
+  interior: { color: 0x6b625a, rough: 0.9, both: true },
+  interiorDeck: { color: 0x4d4741, rough: 0.95, both: true },
+};
+
+/** Material of the merged plain-painted parts (attributes written by GeoBuilder from PAINTS). */
+function paintMaterial(side: THREE.Side) {
+  const m = new THREE.MeshStandardNodeMaterial({ side });
+  const tint = attribute('tint', 'vec4') as any, finish = attribute('finish', 'vec4') as any, glow = attribute('glow', 'vec3') as any;
+  const soot = hash(floor(positionGeometry.x.mul(0.35)).add(floor(positionGeometry.z.mul(0.5)).mul(31))).mul(tint.w);
+  m.colorNode = tint.xyz.mul(float(1).sub(soot));
+  m.roughnessNode = finish.x;
+  m.metalnessNode = finish.y;
+  m.emissiveNode = glow.mul(shipLights).mul(finish.z.add(darkness.mul(finish.w)));
+  return m;
+}
+
 export function makeShipMaterials() {
   // White paint with drawn windows (superstructure, deckhouses).
   const white = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
   {
     const m = windowMask();
     // Slight dirt/streak variation down the walls so large white areas don't look flat.
-    const streak = hash(floor(positionLocal.x.mul(1.3)).add(floor(positionLocal.z.mul(1.3)).mul(17))).mul(0.04);
+    const streak = hash(floor(positionGeometry.x.mul(1.3)).add(floor(positionGeometry.z.mul(1.3)).mul(17))).mul(0.04);
     const g = glassMix(color(0xeeebe2).mul(float(0.97).add(streak)), m);
     white.colorNode = g.colorNode;
     white.emissiveNode = g.emissiveNode;
@@ -99,28 +160,13 @@ export function makeShipMaterials() {
     whiteShade.roughnessNode = mix(float(0.6), float(0.04), m);
   }
 
-  // Plain white for small parts (rails, davits, boat covers) — no window logic.
-  const whitePlain = new THREE.MeshStandardNodeMaterial({ color: 0xece9e0, roughness: 0.55, metalness: 0, side: THREE.DoubleSide });
-  // Roofs of deckhouses: painted canvas-covered steel, slightly grey from soot.
-  const roof = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 });
-  {
-    // Canvas-covered, painted roofs: a little greyer than the walls, sooty in patches.
-    const soot = hash(floor(positionLocal.x.mul(0.35)).add(floor(positionLocal.z.mul(0.5)).mul(31))).mul(0.08);
-    roof.colorNode = color(0xc9c4b8).mul(float(0.97).sub(soot));
-  }
-  // Lifeboat covers (canvas).
-  const canvas = new THREE.MeshStandardNodeMaterial({ color: 0xd6d0bf, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
-  // Dome glazing (wrought-iron and glass): dark glass with a faint sky reflection.
-  const glass = new THREE.MeshStandardNodeMaterial({ color: 0x2b3a40, roughness: 0.15, metalness: 0.2 });
-  glass.emissiveNode = WARM.mul(shipLights.mul(darkness).mul(0.6));
-
   // Deck planking: ~5 in wide yellow pine planks with dark caulked seams, staggered butts.
   const deck = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 });
   {
     const W = 0.127, L = 6.1; // plank width, plank length (m)
-    const zq = positionLocal.z.div(W);
+    const zq = positionGeometry.z.div(W);
     const plank = floor(zq);
-    const xq = positionLocal.x.add(hash(plank).mul(L)).div(L);
+    const xq = positionGeometry.x.add(hash(plank).mul(L)).div(L);
     const aaz = fwidth(zq).add(1e-4), aax = fwidth(xq).add(1e-4);
     const seamZ = smoothstep(float(0.07).add(aaz), float(0.07).sub(aaz).max(0), min(fract(zq), float(1).sub(fract(zq))));
     const seamX = smoothstep(float(0.004).add(aax), float(0).max(float(0.004).sub(aax)), min(fract(xq), float(1).sub(fract(xq))));
@@ -128,39 +174,19 @@ export function makeShipMaterials() {
     const fade = clamp(float(1).sub(aaz.mul(3)), 0, 1);
     // Holystoned yellow pine: warm tan, plank to plank variation, black pitch in the seams.
     const tone = hash(plank.add(floor(xq).mul(131))).mul(0.22).add(0.86);
-    const grain = hash(floor(positionLocal.x.mul(9)).add(plank.mul(7))).mul(0.06).add(0.97);
+    const grain = hash(floor(positionGeometry.x.mul(9)).add(plank.mul(7))).mul(0.06).add(0.97);
     const wood = color(0xa1805a).mul(tone).mul(grain);
     deck.colorNode = mix(wood, color(0x2a2119), max(seamZ, seamX).mul(fade).mul(0.85));
     deck.roughnessNode = float(0.8).add(hash(plank).mul(0.1));
   }
 
-  // Funnel / ventilator buff and black tops.
-  const buff = new THREE.MeshStandardNodeMaterial({ color: 0xc08a4a, roughness: 0.6, metalness: 0 });
-  const black = new THREE.MeshStandardNodeMaterial({ color: 0x0c0c0c, roughness: 0.75, metalness: 0 });
-  // Bare/dark steel fittings (winches, bollards, anchor gear) and varnished wood (masts, boat rails).
-  const ironwork = new THREE.MeshStandardNodeMaterial({ color: 0x1d1f20, roughness: 0.5, metalness: 0.3 });
-  // Deck machinery (windlass, capstans, winches): dark green enamel, as in colour views of the class.
-  const machinery = new THREE.MeshStandardNodeMaterial({ color: 0x24382d, roughness: 0.45, metalness: 0.1 });
-  // Hatch tarpaulins (tarred canvas) and the coamings' black paint.
-  const tarp = new THREE.MeshStandardNodeMaterial({ color: 0x3a3530, roughness: 0.9, metalness: 0 });
-  // Navigation and deck lamps: the glass glows while the dynamos run, brighter at night.
-  const lampWhite = new THREE.MeshStandardNodeMaterial({ color: 0xfff4dc, roughness: 0.2, metalness: 0 });
-  lampWhite.emissiveNode = color(0xfff0d0).mul(shipLights.mul(darkness.mul(6).add(0.2)));
-  const lampRed = new THREE.MeshStandardNodeMaterial({ color: 0x7a0a0a, roughness: 0.2, metalness: 0 });
-  lampRed.emissiveNode = color(0xff2010).mul(shipLights.mul(darkness.mul(6).add(0.2)));
-  const lampGreen = new THREE.MeshStandardNodeMaterial({ color: 0x0a5a1e, roughness: 0.2, metalness: 0 });
-  lampGreen.emissiveNode = color(0x20ff60).mul(shipLights.mul(darkness.mul(6).add(0.2)));
-  const varnish = new THREE.MeshStandardNodeMaterial({ color: 0x9a6a3a, roughness: 0.45, metalness: 0 }); // varnished teak / "mast colour"
-  // Brass/bronze (whistles, bells, propellers).
-  const brass = new THREE.MeshStandardNodeMaterial({ color: 0xb08d4c, roughness: 0.35, metalness: 0.85 });
-
   // Railings: one alpha-tested quad per run, the stanchions and rails drawn by the shader.
   const rail = new THREE.MeshStandardNodeMaterial({ color: 0xece9e0, roughness: 0.55, metalness: 0, side: THREE.DoubleSide });
   {
-    const along = select(abs(normalLocal.x).greaterThan(0.5), positionLocal.z, positionLocal.x);
+    const along = select(abs(normalLocal.x).greaterThan(0.5), positionGeometry.z, positionGeometry.x);
     // Rail quads use `win` as (unused, base slope, base intercept, height): base(x) = slope·x + intercept.
     const rw = attribute('win', 'vec4') as any;
-    const yRel = positionLocal.y.sub(rw.y.mul(positionLocal.x).add(rw.z)).div(max(rw.w, 0.01));
+    const yRel = positionGeometry.y.sub(rw.y.mul(positionGeometry.x).add(rw.z)).div(max(rw.w, 0.01));
     const aa = fwidth(along).add(1e-4);
     const stanchion = smoothstep(float(0.03).add(aa), float(0.03).sub(aa).max(0), abs(fract(along.div(1.5)).sub(0.5)).mul(1.5));
     const aay = fwidth(yRel).add(1e-4);
@@ -172,15 +198,23 @@ export function makeShipMaterials() {
     rail.alphaTest = 0.3;
   }
 
-  // Interior: painted steel decks and bulkheads seen through holes, the cutaway and the break.
-  const interior = new THREE.MeshStandardNodeMaterial({ color: 0x6b625a, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
-  const interiorDeck = new THREE.MeshStandardNodeMaterial({ color: 0x4d4741, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
-  const all = { white, whiteShade, whitePlain, roof, canvas, glass, deck, buff, black, ironwork, machinery, tarp, lampWhite, lampRed, lampGreen, varnish, brass, rail, interior, interiorDeck };
-  // Everything built in the ship frame follows the hull girder's bending (brass: screws, own frames).
-  for (const [k, m] of Object.entries(all)) {
-    if (k !== 'brass') m.positionNode = bentPosition();
+  const all = { white, whiteShade, deck, rail, paint: paintMaterial(THREE.FrontSide), paintBoth: paintMaterial(THREE.DoubleSide) };
+  // Everything built in the ship frame follows the hull girder's bending.
+  for (const m of Object.values(all)) {
+    m.positionNode = bentPosition();
+    m.normalNode = bentNormal(normalLocal.mul(faceDirection));
     m.maskNode = reflectionMask();
   }
   return all;
 }
 export type ShipMaterials = ReturnType<typeof makeShipMaterials>;
+
+/** The same finishes for parts that have been cut open: seen from inside as well. */
+export function cutMaterials(m: ShipMaterials): Record<string, THREE.Material> {
+  const both = (src: THREE.MeshStandardNodeMaterial) => {
+    const c = new THREE.MeshStandardNodeMaterial({ roughness: src.roughness, metalness: src.metalness, side: THREE.DoubleSide });
+    for (const k of ['colorNode', 'emissiveNode', 'roughnessNode', 'metalnessNode', 'positionNode', 'normalNode', 'maskNode'] as const) (c as any)[k] = (src as any)[k];
+    return c;
+  };
+  return { white: both(m.white), whiteShade: both(m.whiteShade), deck: both(m.deck), rail: m.rail, paint: m.paintBoth, paintBoth: m.paintBoth };
+}

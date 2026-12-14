@@ -95,6 +95,8 @@ export class CameraRig {
   private readonly Y = new THREE.Vector3(0, 1, 0);
   private readonly X = new THREE.Vector3(1, 0, 0);
   /** Ship-frame eye point on the bridge. */
+  /** The tool in hand leaves this press of the left button to the camera. */
+  leftTurns: () => boolean = () => false;
   bridgeEye = new THREE.Vector3(213.6, 30.4, 3); // inside the wheelhouse, starboard of the binnacle
 
   /**
@@ -103,8 +105,21 @@ export class CameraRig {
    */
   constructor(readonly camera: THREE.PerspectiveCamera, readonly rigCam: THREE.PerspectiveCamera, readonly controls: OrbitControls, dom: HTMLElement) {
     dom.addEventListener('pointerdown', (e) => {
-      if (this.mode === 'bridge' && (!this.toolActive || e.button === 2)) this.drag = { x: e.clientX, y: e.clientY };
+      if (this.mode === 'bridge' && (!this.toolActive || e.button === 2 || this.leftTurns())) this.drag = { x: e.clientX, y: e.clientY };
     });
+    // A button let go where the page could not see it (another window, a dialog) must not leave the view stuck to the
+    // mouse: no button down means no drag.
+    const loose = () => {
+      this.drag = null;
+      const c = controls as unknown as { _pointers: number[]; state: number; _onPointerMove: EventListener; _onPointerUp: EventListener };
+      if (!c._pointers.length) return;
+      c._pointers.length = 0;
+      c.state = -1;
+      dom.ownerDocument.removeEventListener('pointermove', c._onPointerMove);
+      dom.ownerDocument.removeEventListener('pointerup', c._onPointerUp);
+    };
+    window.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && !e.buttons) loose(); }, { capture: true });
+    window.addEventListener('blur', loose);
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('pointermove', (e) => {
       if (!this.drag) return;

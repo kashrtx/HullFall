@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { positionLocal, texture, uniform, vec2, vec3 } from 'three/tsl';
+import { Fn, If, cross, positionGeometry, positionLocal, sin, texture, texture3D, transformNormalToView, uniform, vec2, vec3 } from 'three/tsl';
+import { CRUMPLE, type CrumpleField } from '../../sim/CrumpleField';
 
 /**
  * Elastic bending of the hull girder, drawn as a vertical offset w(x) of every ship-frame vertex
@@ -14,13 +15,93 @@ bendTexture.wrapS = THREE.ClampToEdgeWrapping;
 bendTexture.needsUpdate = true;
 const range = uniform(new THREE.Vector2(0, 1));
 
+/**
+ * Crushed structure: the displacement field of sim/CrumpleField.ts, read by every vertex in the ship's frame.
+ * While she is as built nothing is sampled.
+ */
+const C = CRUMPLE, crushData = new Uint16Array(C.nx * C.ny * C.nz * 4);
+const crushTexture = new THREE.Data3DTexture(crushData, C.nx, C.ny, C.nz);
+crushTexture.format = THREE.RGBAFormat;
+crushTexture.type = THREE.HalfFloatType;
+crushTexture.magFilter = crushTexture.minFilter = THREE.LinearFilter;
+crushTexture.wrapS = crushTexture.wrapT = crushTexture.wrapR = THREE.ClampToEdgeWrapping;
+crushTexture.needsUpdate = true;
+/** 1 once any part of her is crushed. */
+const anyCrushed = uniform(0);
+/**
+ * 0 for what has come off her (userData.loose): it keeps the shape it had when it did (`baked`), and must not
+ * bend or crumple with a hull it no longer stands on.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const attached: any = uniform(1).onObjectUpdate(({ object }: any) => (object?.userData.loose ? 0 : 1));
+const crushed = anyCrushed.mul(attached);
+let crushSeen = 0;
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const crushAt = (q: any = positionGeometry) => (texture3D(crushTexture, q.sub(vec3(C.x0, C.y0, C.z0)).div(vec3(C.dx, C.dy, C.dz)).add(0.5).div(vec3(C.nx, C.ny, C.nz))) as any).level(0);
+/** Where material built at q has been pushed to: the field, and folds a few metres long where it has been squeezed. */
+const pushed = (q: any) => {
+  const d = crushAt(q).toVar();
+  const fold = vec3(sin(q.y.mul(1.3).add(q.z)), sin(q.x.mul(1.1).add(q.z.mul(0.8))), sin(q.x.mul(1.6).add(q.y.mul(0.7)))).mul(d.a).mul(vec3(0.15, 0.1, 0.5));
+  return d.rgb.add(fold);
+};
+/** Normal (view space) of a ship material from its normal as built (ship frame): crushed plating is lit as it now lies. */
+export function bentNormal(normal: any): any {
+  const bent: any = (Fn as any)(() => {
+    const n = normal.toVar();
+    If(crushed.greaterThan(0.5), () => {
+      // How the neighbourhood has been stretched and turned; normals go by its cofactors.
+      const q = positionGeometry, h = 0.8;
+      const along = (e: any) => e.add(pushed(q.add(e.mul(h))).sub(pushed(q.sub(e.mul(h)))).div(2 * h)).toVar();
+      const a = along(vec3(1, 0, 0)), b = along(vec3(0, 1, 0)), c = along(vec3(0, 0, 1));
+      n.assign((cross(b, c) as any).mul(n.x).add((cross(c, a) as any).mul(n.y)).add((cross(a, b) as any).mul(n.z)).normalize());
+    });
+    return n;
+  })();
+  return transformNormalToView(bent);
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+/** Upload the field if it has changed. */
+export function setCrumple(f: CrumpleField) {
+  if (f.version === crushSeen) return;
+  crushSeen = f.version;
+  for (let i = 0; i < crushData.length; i++) crushData[i] = THREE.DataUtils.toHalfFloat(f.data[i]);
+  crushTexture.needsUpdate = true;
+  anyCrushed.value = f.crumpled ? 1 : 0;
+}
+
+/** The geometry of a part coming off her, in the shape she has been crushed to there (itself if she has not). */
+export function baked(f: CrumpleField, g: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!f.crumpled) return g;
+  const src = g.attributes.position, u = { x: 0, y: 0, z: 0 }, p = new THREE.Vector3(), out = new Float32Array(src.count * 3);
+  let most = 0;
+  for (let i = 0; i < src.count; i++) {
+    p.fromBufferAttribute(src, i);
+    f.at(p, u);
+    most = Math.max(most, Math.abs(u.x), Math.abs(u.y), Math.abs(u.z));
+    out[i * 3] = p.x + u.x; out[i * 3 + 1] = p.y + u.y; out[i * 3 + 2] = p.z + u.z;
+  }
+  if (most < 0.02) return g;
+  const c = g.clone();
+  c.setAttribute('position', new THREE.BufferAttribute(out, 3));
+  c.computeVertexNormals();
+  c.computeBoundingSphere();
+  return c;
+}
+
 /** positionNode for ship materials whose geometry is in the ship frame. */
 export function bentPosition() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const u: any = positionLocal.x.sub(range.x).div(range.y.sub(range.x));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const w: any = (texture(bendTexture, vec2(u, 0.5)) as any).r;
-  return positionLocal.add(vec3(0, w, 0));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (Fn as any)(() => {
+    const p = positionLocal.add(vec3(0, w.mul(attached), 0)).toVar();
+    If(crushed.greaterThan(0.5), () => {
+      p.addAssign(pushed(positionGeometry));
+    });
+    return p;
+  })();
 }
 
 let lastMax = -1;

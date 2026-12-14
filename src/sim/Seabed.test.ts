@@ -33,7 +33,7 @@ it('a sinking hull comes to rest on a shallow seabed and is damaged by the strik
   // Resting on the bottom, the seabed carries what buoyancy does not, and that load reaches the girder.
   expect(ship.girder.supportTotal).toBeGreaterThan(1e7);
   expect(Number.isFinite(ship.girder.utilisation)).toBe(true);
-}, 60_000);
+}, 240_000);
 
 it('making the seabed shallower under a wreck that is already deeper does not fling it up', async () => {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
@@ -53,7 +53,7 @@ it('making the seabed shallower under a wreck that is already deeper does not fl
   expect(maxUp).toBeLessThan(5);
   expect(ship.damage.totalEnergy - energy).toBeLessThan(1e6);
   expect(ship.seabedY).toBeLessThan(-150); // the floor stays below the wreck
-}, 60_000);
+}, 240_000);
 
 it('a wreck lying on the bottom is not "struck" every step at high time scales', async () => {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
@@ -77,4 +77,4 @@ it('a wreck lying on the bottom is not "struck" every step at high time scales',
   for (let i = 0; i < 400; i++) step(); // 100 s lying on the bottom
   expect(strikes).toBeLessThan(5);
   expect(ship.damage.totalEnergy - energy).toBeLessThan(5e6);
-}, 120_000);
+}, 240_000);

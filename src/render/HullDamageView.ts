@@ -37,7 +37,6 @@ export class HullDamageView {
     this.mesh = mesh;
     const g = mesh.geometry;
     const pos = g.attributes.position as THREE.BufferAttribute;
-    pos.setUsage(THREE.DynamicDrawUsage);
     this.orig = new Float32Array(pos.array as Float32Array);
     g.computeVertexNormals();
     this.normals = new Float32Array((g.attributes.normal as THREE.BufferAttribute).array as Float32Array);

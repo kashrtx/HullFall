@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
+import { bentPosition } from './ship/ShipBend';
 import type { PieceRef } from './FunnelFall';
-import { rotateInv, v3 } from '../core/math';
+import { rotateInv, v3, type Vec3 } from '../core/math';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import type { CompartmentGeom } from '../sim/Compartments';
 
@@ -22,24 +23,28 @@ export class CutawayView {
   private roots: THREE.Object3D[] = [];
   private root = new THREE.Group();
   private bulkheadLines: THREE.Line[] = [];
-  private water: { mesh: THREE.Mesh; prism: Float32Array; geo: THREE.BufferGeometry; root: THREE.Object3D | null; vol: number; up: string }[] = [];
+  private water: { mesh: THREE.Mesh; prism: Float32Array; geo: THREE.BufferGeometry; root: THREE.Object3D | null; vol: number; up: Vec3; d: number; full: boolean }[] = [];
   /** Floodwater is always drawn (seen through holes, open decks and the break); one root per hull piece. */
   private waterRoots = new Map<THREE.Object3D, THREE.Group>();
-  private waterMat = new THREE.MeshStandardMaterial({ color: 0x0b2c3a, transparent: true, opacity: 0.93, roughness: 0.15, side: THREE.DoubleSide });
+  private waterMat = new THREE.MeshStandardNodeMaterial({ color: 0x0b2c3a, transparent: true, opacity: 0.93, roughness: 0.15, side: THREE.DoubleSide });
   /** X-ray floodwater: bright and translucent. */
-  private waterMatCut = new THREE.MeshStandardMaterial({ color: 0x2a8bd0, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.15, side: THREE.DoubleSide });
+  private waterMatCut = new THREE.MeshStandardNodeMaterial({ color: 0x2a8bd0, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.15, side: THREE.DoubleSide });
   /** Breach markers, one group per hull piece. */
   private breachGroups = new Map<THREE.Object3D, THREE.Group>();
+  /** Compartment whose water is looked at first this frame. */
+  private turn = 0;
   private breachKey = '';
   private breachMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
-  private lineMatOk = new THREE.LineBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9 });
-  private lineMatSpill = new THREE.LineBasicMaterial({ color: 0xff3b2f });
+  private lineMatOk = new THREE.LineBasicNodeMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9 });
+  private lineMatSpill = new THREE.LineBasicNodeMaterial({ color: 0xff3b2f });
 
   /**
    * @param pieces the hull pieces now (bow first), to hang each compartment's water on
    * @param allGroups every piece group there is (shown or not), for the material swap
    */
   constructor(private phys: ShipPhysics, group: THREE.Group, private pieces: () => PieceRef[], private allGroups: () => THREE.Object3D[]) {
+    // The water and the bulkheads bend and crumple with the hull round them.
+    for (const m of [this.waterMat, this.waterMatCut, this.lineMatOk, this.lineMatSpill]) m.positionNode = bentPosition();
     group.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
       if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !(m as THREE.MeshBasicMaterial).wireframe) this.makeTwin(m, 0.14);
@@ -68,12 +73,14 @@ export class CutawayView {
     for (const c of phys.compartments) {
       const prism = buildPrism(c, phys);
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(prism.length * 3 + 600 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(prism.length * 3 + 600 * 3), 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.array.length), 3));
       geo.setDrawRange(0, 0);
+      geo.boundingBox = new THREE.Box3().setFromArray(prism);
+      geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(geo, waterMat);
-      mesh.frustumCulled = false;
       mesh.renderOrder = 2;
-      this.water.push({ mesh, prism, geo, root: null, vol: -1, up: '' });
+      this.water.push({ mesh, prism, geo, root: null, vol: -1, up: v3(), d: 0, full: false });
       this.waterRootOf(group).add(mesh);
     }
     this.root.visible = false;
@@ -130,17 +137,19 @@ export class CutawayView {
   }
 
   /**
-   * Compile the cutaway's materials ahead of time, so the first switch is instant too. The cutaway
-   * is switched on and off within one call: the renderer gathers the scene synchronously at the
-   * start of compileAsync (so it sees the real meshes, in their clipping groups and lighting), and
-   * no frame is drawn in between. Call once the scene is lit (environment map in place).
+   * Draw one frame with the cutaway on, behind the loading screen, so the first switch is instant too.
+   * A real frame: compiling ahead (compileAsync) builds the shaders for the canvas, not for the
+   * post-processing buffers they are used with, and the first switch then built them all again.
    */
-  async warmUp(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera) {
+  warmUp(draw: () => void) {
     if (this.enabled) return;
-    let pending: Promise<void>;
+    const shown = this.water.map((w) => w.mesh.visible);
+    for (const w of this.water) w.mesh.visible = true;
     this.setEnabled(true);
-    try { pending = renderer.compileAsync(scene, camera); } finally { this.setEnabled(false); }
-    await pending;
+    try { draw(); } finally {
+      this.setEnabled(false);
+      this.water.forEach((w, i) => { w.mesh.visible = shown[i]; });
+    }
   }
 
   /** Rebuild water bodies from the current physics state (ship frame, so it follows the interpolated group). */
@@ -149,23 +158,43 @@ export class CutawayView {
     const fl = phys.flooding;
     const ups = phys.segments.map((sg) => rotateInv(sg.body.rotation(), v3(0, 1, 0)));
     const pieces = this.pieces();
-    fl.state.forEach((s, i) => {
+    // A sixteen-compartment rebuild every frame cost more than the sea itself. Unless the cutaway is
+    // on (the water is then the whole picture) a few are brought up to date each frame, in turn.
+    let budget = this.enabled ? Infinity : 3;
+    const n = fl.state.length;
+    const turn = this.turn;
+    for (let j = 0; j < n; j++) {
+      const i = (turn + j) % n, s = fl.state[i];
       const w = this.water[i];
       const seg = Math.min(fl.segOf?.[i] ?? 0, phys.segments.length - 1, pieces.length - 1);
       const root = this.waterRootOf(pieces[seg].g);
       if (root !== w.root) { root.add(w.mesh); w.root = root; w.vol = -1; }
-      if (s.volume < 0.5) { if (w.vol !== 0) { w.geo.setDrawRange(0, 0); w.vol = 0; } return; }
-      const up = ups[seg], originY = phys.segments[seg].body.translation().y;
-      // Skip the rebuild while neither the water nor the attitude has changed noticeably.
-      const key = `${up.x.toFixed(3)},${up.y.toFixed(3)},${up.z.toFixed(3)},${originY.toFixed(2)}`;
-      if (Math.abs(s.volume - w.vol) < 0.002 * s.volume + 0.05 && key === w.up) return;
-      w.vol = s.volume; w.up = key;
+      w.mesh.visible = s.volume >= 0.5;
+      if (s.volume < 0.5) { w.vol = -1; w.full = false; continue; }
       // Plane in ship frame: up·p + originY = level  ⇔  up·p = level - originY
-      const n = clipBelow(w.prism, up, s.sol.level - originY, w.geo.attributes.position.array as Float32Array);
-      w.geo.setDrawRange(0, n);
-      w.geo.attributes.position.needsUpdate = true;
-      w.geo.computeVertexNormals();
-    });
+      const up = ups[seg], d = s.sol.level - phys.segments[seg].body.translation().y;
+      const b = w.geo.boundingBox!;
+      // Filled to the top at any attitude: the water body is the compartment itself, and stays it.
+      const top = Math.max(up.x * b.min.x, up.x * b.max.x) + Math.max(up.y * b.min.y, up.y * b.max.y) + Math.max(up.z * b.min.z, up.z * b.max.z);
+      const full = d > top;
+      // Full, and under the sea: water within water. Seen from below it was a blue block in her open end.
+      if (full && !this.enabled && top + phys.segments[seg].body.translation().y < -3) w.mesh.visible = false;
+      if (full && w.full && w.vol >= 0) continue;
+      // Skip the rebuild while the surface has moved less than a few centimetres anywhere in the compartment.
+      const hx = (b.max.x - b.min.x) / 2, hy = (b.max.y - b.min.y) / 2, hz = (b.max.z - b.min.z) / 2;
+      const dx = up.x - w.up.x, dy = up.y - w.up.y, dz = up.z - w.up.z;
+      const moved = Math.abs((d - w.d) - dx * (b.min.x + hx) - dy * (b.min.y + hy) - dz * (b.min.z + hz))
+        + Math.abs(dx) * hx + Math.abs(dy) * hy + Math.abs(dz) * hz;
+      if (w.vol >= 0 && moved < (this.enabled ? 0.02 : 0.05)) continue;
+      if (budget-- <= 0) continue;
+      this.turn = (i + 1) % n;
+      w.vol = s.volume; w.up = { x: up.x, y: up.y, z: up.z }; w.d = d; w.full = full;
+      const pos = w.geo.attributes.position as THREE.BufferAttribute, nor = w.geo.attributes.normal as THREE.BufferAttribute;
+      const count = clipBelow(w.prism, up, d, pos.array as Float32Array);
+      faceNormals(pos.array as Float32Array, nor.array as Float32Array, count);
+      w.geo.setDrawRange(0, count);
+      for (const a of [pos, nor]) { a.clearUpdateRanges(); a.addUpdateRange(0, count * 3); a.needsUpdate = true; }
+    }
     if (!this.enabled) return;
     fl.bulkheads.forEach((_b, k) => {
       const spill = fl.state[k].overtopping || fl.state[k + 1]?.overtopping;
@@ -182,7 +211,7 @@ export class CutawayView {
       }
       for (const b of fl.openings) {
         if (b.kind !== 'breach' || !b.open || b.area <= 0) continue;
-        const m = new THREE.Mesh(new THREE.SphereGeometry(0.6 + Math.sqrt(b.area) * 2, 12, 8), this.breachMat);
+        const m = new THREE.Mesh(new THREE.SphereGeometry(Math.min(3, 0.6 + Math.sqrt(b.area) * 2), 12, 8), this.breachMat);
         m.position.set(b.pos.x, b.pos.y, b.pos.z);
         this.breachGroupOf(pieces[Math.min(fl.segOf?.[b.compartment] ?? 0, pieces.length - 1)].g).add(m);
       }
@@ -221,6 +250,16 @@ function buildPrism(c: CompartmentGeom, phys: ShipPhysics): Float32Array {
     for (let k = 0; k < M; k++) { P(ctr); P(ring[k]); P(ring[(k + 1) % M]); }
   }
   return new Float32Array(tris);
+}
+
+/** Flat normals of the first n vertices of a triangle soup. */
+function faceNormals(p: Float32Array, out: Float32Array, n: number) {
+  for (let i = 0; i < n * 3; i += 9) {
+    const ax = p[i + 3] - p[i], ay = p[i + 4] - p[i + 1], az = p[i + 5] - p[i + 2];
+    const bx = p[i + 6] - p[i], by = p[i + 7] - p[i + 1], bz = p[i + 8] - p[i + 2];
+    const x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx, l = 1 / (Math.hypot(x, y, z) || 1);
+    for (let k = 0; k < 9; k += 3) { out[i + k] = x * l; out[i + k + 1] = y * l; out[i + k + 2] = z * l; }
+  }
 }
 
 /** Clip a closed triangle soup to the half-space up·p ≤ d and cap the cut. Returns vertex count written. */
