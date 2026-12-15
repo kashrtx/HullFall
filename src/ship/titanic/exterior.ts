@@ -41,20 +41,26 @@ export const exterior = {
    * front the side plating sweeps down in a quarter round to the well bulwark [D]. bForward would let
    * the B deck run on ahead of the face.
    */
-  bridgeDeck: { xFwd: ft(662.5), xAft: ft(127.5), bPromOpen: 7.0, inset: 0.9, aInset: 3.2, bForward: 0, frontSweep: 2.0 },
+  bridgeDeck: { xFwd: ft(662.5), xAft: ft(127.5), bPromOpen: 7.0, inset: 0.9, aInset: 3.2, bForward: 0, frontSweep: 2.0,
+    // Second-class promenade, open, round the after end of B deck: from the house's after end (open aft onto
+    // the after well) to 60.6 m, its forward end closed by the plating in a quarter round; stanchions at
+    // Brady's places; the house wall 2.6 m in, windows and doors as drawn [D, full elevation].
+    aftProm: { x0: ft(127.5) + 0.3, x1: 60.6, width: 2.6, posts: [41.6, 44.6, 47.9, 49.8, 51.7, 54.5, 57.3],
+      windows: [39.6, 44.5, 47.3, 48.6, 50.1, 51.3, 52.9, 54.0], doors: [40.9, 56.4, 58.5] } },
   poop: { xFwd: ft(77.5) },                           // ≈105 ft long, deck at B level
   bulwark: 1.15,                                      // well-deck bulwark above the deck: its top is the paint line [D]
   /** Top of the black paint (gilt line) above the C deck, with sheer: 20.8 m amidships [D]. */
   blackAboveC: 0.96,
   /** A-deck house and boat deck: ≈500 ft from 190 ft abaft the stem [P]; forward 192 ft screened [P]. */
   aDeck: {
-    xFwd: ft(662.5), xAft: ft(162),
+    // After end at 52.6 m, open aft onto the open A deck round the cranes (Brady's full elevation [D]).
+    xFwd: ft(662.5), xAft: 52.6,
     // Titanic's screened forward half: windows on a 1.37 m pitch from 133 m to 192 m [D].
     enclosedTo: 133.0, screenTo: 192.0, windowPitch: 1.37,
     // Stanchions of the open after promenade, measured off the profile [D].
-    posts: [58.2, 60.9, 63.7, 66.9, 70.2, 72.1, 74.7, 77.5, 80.3, 83.0, 85.8, 88.5, 91.2, 94.5, 97.8, 101.0, 104.3, 107.1, 109.8, 112.6, 115.3, 118.1, 120.8, 123.6, 126.3, 129.6],
+    posts: [52.75, 54.7, 57.3, 60.0, 62.8, 66.9, 70.2, 72.1, 74.7, 77.5, 80.3, 83.0, 85.8, 88.5, 91.2, 94.5, 97.8, 101.0, 104.3, 107.1, 109.8, 112.6, 115.3, 118.1, 120.8, 123.6, 126.3, 129.6],
   },
-  boatDeck: { xFwd: ft(662.5), xAft: ft(162) },
+  boatDeck: { xFwd: ft(662.5), xAft: 52.6 },
   /**
    * Navigating bridge at boat-deck level (reference render, photographs, Brady elevation [D]): one
    * solid front across the full width, curving back in a gentle arc from the centreline to the wing
@@ -64,8 +70,11 @@ export const exterior = {
    */
   bridge: {
     x: ft(662), wingHalfWidth: ft(92.5) / 2 + 0.55, bulwark: 1.25, fascia: 0.45, height: 2.55,
-    setback: [[0, 0], [3, 0.09], [6, 0.35], [9, 0.76], [12.25, 1.4]] as [number, number][],
-    cab: { front: 1.4, back: 3.8, zIn: 12.25 },
+    // The front curves back toward the wings in an S (deck plan of the bridge); the cabs stand
+    // 2.9â€“4.9 m abaft the front (Brady's forward elevation [D]); the boat deck itself runs straight
+    // across to the house front under it, roofing the A-deck promenade to its end (front renders).
+    setback: [[0, 0], [3, 0.1], [6, 0.6], [9, 1.8], [11, 2.65], [12.25, 2.9]] as [number, number][],
+    cab: { front: 2.9, back: 4.9, zIn: 12.25 },
     plateBack: 2.6,
     wheelhouse: { front: 0.14, back: 7.7, halfWidth: 3.1 },
     screens: { z: 4.3, length: 2.4 },
@@ -75,7 +84,7 @@ export const exterior = {
     a: ft(24.5) / 2,                                  // elliptical, 24 ft 6 in fore-and-aft [P]
     b: ft(19) / 2,                                    // 19 ft athwartships [P]
     top: ft(164.5),                                   // keel → top, 163 ft 8 in – 165 ft 2 in (Read) [S]
-    blackTop: ft(15),                                 // [E]
+    blackTop: ft(17.5),                               // 5.3 m on Brady's elevation (funnels 2 and 3) [D]
     rakeDeg: 8,                                       // ≈7–8.6° measured [D] (1 in 6 quoted [S])
   },
   masts: {
@@ -94,11 +103,12 @@ export const exterior = {
   houses: [
     // Officers' quarters behind the wheelhouse, front 5.1 m behind the bridge front (plan); aft end clears funnel 1 [D]
     { name: 'officers', x0: 187.0, x1: 196.8, halfWidth: 8.6, zOff: 0, height: 2.55, round: 1.5, win: [1.6, 0.8, 1.0, 0.95] },
-    // Forward first-class entrance with the grand-staircase dome, between funnels 1 and 2 [D/E]
-    { name: 'fwdEntrance', x0: 163, x1: 176, halfWidth: 5.4, zOff: 0, height: 2.9, round: 0, win: [2.6, 1.0, 1.0, 1.2],
+    // One house from the officers' quarters aft to funnel 2's casing, round funnel 1, under one roof the full width of the
+    // officers' house: the forward first-class entrance with the grand-staircase dome, and the gymnasium [D/E]
+    { name: 'fwdEntrance', x0: 154, x1: 187, halfWidth: 8.6, zOff: 0, height: 2.9, round: 0, win: [2.6, 1.0, 1.0, 1.2],
       dome: { x: 169.5, rx: 3.4, rz: 3.0, h: 1.5 } },
-    // Gymnasium, starboard, just aft of the forward entrance, large windows [S/E]
-    { name: 'gym', x0: 154, x1: 163, halfWidth: 2.8, zOff: 6.2, height: 2.9, round: 0, win: [2.0, 1.4, 0.8, 1.7] },
+    // Gymnasium, starboard, at the after end of that house, standing a little proud of it, large windows [S/E]
+    { name: 'gym', x0: 153.8, x1: 163, halfWidth: 2.9, zOff: 6.2, height: 3.05, round: 0, win: [2.0, 1.4, 0.8, 1.7] },
     // Fan casings round funnels 2 and 3 [E]
     { name: 'casing2', x0: 141, x1: 154, halfWidth: 4.2, zOff: 0, height: 2.5, round: 0, win: [3.0, 0.7, 1.1, 0.8] },
     { name: 'casing3', x0: 105, x1: 118, halfWidth: 4.2, zOff: 0, height: 2.5, round: 0, win: [3.0, 0.7, 1.1, 0.8] },
@@ -110,7 +120,7 @@ export const exterior = {
     // Casing round No. 4 (the dummy) [E]
     { name: 'casing4', x0: 70, x1: 84, halfWidth: 4.4, zOff: 0, height: 2.5, round: 0, win: [3.0, 0.7, 1.1, 0.8] },
     // Second-class entrance at the after end of the boat deck [D]
-    { name: 'secondEntrance', x0: 49.5, x1: 58, halfWidth: 4.5, zOff: 0, height: 2.7, round: 0, win: [2.4, 0.9, 1.0, 1.1] },
+    { name: 'secondEntrance', x0: 55.5, x1: 61.6, halfWidth: 4.5, zOff: 0, height: 2.7, round: 0, win: [2.4, 0.9, 1.0, 1.1] },
   ],
   /** Lifeboats: x of each pair (port and starboard) [E]; cutters forward. 14 × 30 ft + 2 × 25 ft [P]. */
   lifeboats: [
@@ -129,14 +139,24 @@ export const exterior = {
     { x: 213, z: 3.8, r: 0.4, h: 1.7, deck: 'weather', facing: 'fwd' },
     { x: 31, z: 3.8, r: 0.4, h: 1.7, deck: 'weather', facing: 'aft' },
   ],
-  /** Electric cranes (pairs), aft only: none stand at the front of the superstructure (references). */
+  /**
+   * Electric cranes aft (pairs; the forward well's pair is built with the house front): three pairs in the
+   * deck plan, near the sides on the after A deck, in the after well against the house end, on the poop.
+   * Places and stowed jibs from the deck plan [D] and builder's-model photographs: the A-deck and well
+   * pairs lie aft and inboard onto a crutch; the poop pair lies across the ship, meeting on a trestle.
+   * `tall`: the pedestal stands from the well deck up to B deck, flush with the house end.
+   */
   cranes: [
-    { x: 39.5, z: 6.0, facing: 'aft' },
-    { x: 29.0, z: 6.0, facing: 'aft' },
-    { x: 17.0, z: 6.0, facing: 'aft' },
+    { x: 49.9, z: 11.0, tip: [46.4, 6.6], tall: false },
+    { x: 38.0, z: 7.6, tip: [31.2, 2.6], tall: true },
+    { x: 19.4, z: 7.6, tip: [19.4, 0.35], tall: false },
   ],
+  /** After well hatches (x from, x to; half-width), from the deck plan [D]. */
+  afterHatches: [[24.0, 27.0, 2.7], [32.4, 35.9, 2.7]],
+  /** The B-deck house end stands out into the after well on the centreline, its corners cut off [D]. */
+  houseTail: { x: 36.1, half: 4.4, halfAtEnd: 6.4 },
   /** Docking bridge across the poop [E]. */
-  dockingBridge: { x: 1.5 },   // [D]
+  dockingBridge: { x: 3.0 },   // Brady's stern elevation [D]
   /** Standard compass platform between funnels 2 and 3 [D]. */
   compassPlatform: { x: 131 },
   /** Rows of sidelights (centre height amidships, m; follows sheer) and B-deck windows [P rows; E pitch]. */

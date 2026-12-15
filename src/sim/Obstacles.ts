@@ -36,6 +36,13 @@ const END_TEAR = 0.25;
 const MINE_R = 0.6;
 /** Seconds after the first touch at which the berg of 1912 opened each of the six. */
 const OPENED_1912 = [0, 1, 2.2, 3.8, 5.6, 7.6];
+/**
+ * The berg of 1912 took her a glancing blow along the bilge and the shell gave at the seams (the openings are the
+ * documented ones), so little of the blow went into turning her: the quartermasters felt hardly a jar. Taken as a
+ * rigid wall the ice threw her head a further 17° to port and her whole side scraped down it. Share of the lever
+ * arm the contact keeps (its push is the same, applied nearer her centre of mass).
+ */
+const GRAZE_1912 = 0.25;
 
 /** One spell of contact between a piece of her and a berg. */
 interface Contact { E: number; into: number; far: number; J: number; t: number; at: Vec3; from: Vec3; d: Vec3; r: number; told: number; seen: number; inAll: number; work: number; calved: number; open: Set<number> }
@@ -223,17 +230,23 @@ export class Obstacles {
     }
   }
 
-  /** Lumps come off it where it was struck. */
+  /**
+   * Lumps come off it where it was struck. Off the berg of 1912 only growlers, a metre or so, falling clear of her: the
+   * night's damage stays the night's (ice did come down on her well deck, as the deck burst shows).
+   */
   private calve(b: Berg, at: Vec3, n: Vec3) {
-    const l = Math.hypot(n.x, n.z) || 1, nx = n.x / l, nz = n.z / l, R = rng(b.spec.seed * 31 + this.bergs.length);
+    const l = Math.hypot(n.x, n.z) || 1, nx = n.x / l, nz = n.z / l, R = rng(b.spec.seed * 31 + this.bergs.length), small = !!b.spec.historic;
     for (const f of this.onShatter) f(v3(at.x, 0, at.z), 9);
     if (this.bergs.length + 4 > MAX_BERGS) return;
     for (let i = 0; i < 4; i++) {
       const s = i % 2 ? 1 : -1, off = s * (17 + 9 * R()), out = 2 + 8 * R();
-      const kid = this.wake({ ...b.spec, id: `${b.spec.id}/c${this.version}-${i}`, ...IceShape.lump(b.spec.seed + i), height: Math.min(0.22 * b.spec.height, 1.2 + 4 * R() ** 1.5), yaw: 7 * R(),
+      const kid = this.wake({ ...b.spec, historic: false, id: `${b.spec.id}/c${this.version}-${i}`, ...IceShape.lump(b.spec.seed + i),
+        height: small ? 0.6 + 0.9 * R() : Math.min(0.22 * b.spec.height, 1.2 + 4 * R() ** 1.5), yaw: 7 * R(),
         x: at.x + this.origin.x - nz * off + nx * out, z: at.z + this.origin.z + nx * off + nz * out });
       kid.fresh = true;
-      kid.vx = -nz * s * (1 + 2 * R()); kid.vz = nx * s * (1 + 2 * R()); kid.w = 0.2 * (R() - 0.5);
+      // (n points from the berg to her: growlers drift off the other way.)
+      const away = small ? -(1.5 + R()) : 0;
+      kid.vx = -nz * s * (1 + 2 * R()) + nx * away; kid.vz = nx * s * (1 + 2 * R()) + nz * away; kid.w = 0.2 * (R() - 0.5);
       this.bergs.push(kid);
     }
     this.version++;
@@ -438,9 +451,9 @@ export class Obstacles {
     const bx = b.vx + b.w * (mean.z - b.z), bz = b.vz - b.w * (mean.x - b.x);
     const vx = lv.x + av.y * rz - av.z * ry - bx, vy = lv.y + av.z * rx - av.x * rz, vz = lv.z + av.x * ry - av.y * rx - bz;
     const vn = vx * nn.x + vy * nn.y + vz * nn.z;
-    const mass = sg.massProps.mass, I = sg.massProps.inertia;
+    const mass = sg.massProps.mass, I = sg.massProps.inertia, arm = b.spec.historic ? GRAZE_1912 : 1;
     const inv = (dx: number, dy: number, dz: number) => {
-      const l = rotateInv(rot, v3(ry * dz - rz * dy, rz * dx - rx * dz, rx * dy - ry * dx), this.n);
+      const l = rotateInv(rot, v3(arm * (ry * dz - rz * dy), arm * (rz * dx - rx * dz), arm * (rx * dy - ry * dx)), this.n);
       return 1 / mass + (l.x * l.x) / I.x + (l.y * l.y) / I.y + (l.z * l.z) / I.z + (b.aground ? 0 : 1 / (1.4 * b.mass));
     };
     const key = `${sg.body.handle}|${b.spec.id}`, at = rotateInv(rot, v3(mean.x - t.x, mean.y - t.y, mean.z - t.z)), d = rotateInv(rot, nn);
@@ -454,12 +467,12 @@ export class Obstacles {
       const J = Math.min(F * dt, (-0.98 * vn) / inv(nn.x, nn.y, nn.z));
       const Jt = vt > 1e-3 ? Math.min(MU * J, (0.5 * vt) / inv(tx / vt, ty / vt, tz / vt)) : 0, f = vt > 1e-3 ? Jt / vt : 0;
       const jx = nn.x * J - tx * f, jy = nn.y * J - ty * f, jz = nn.z * J - tz * f;
-      body.applyImpulseAtPoint({ x: jx, y: jy, z: jz }, mean, true);
+      body.applyImpulseAtPoint({ x: jx, y: jy, z: jz }, arm === 1 ? mean : { x: com.x + arm * rx, y: com.y + arm * ry, z: com.z + arm * rz }, true);
       this.shove(b, mean, -jx, -jz);
       const went = -vn * dt - (0.5 * J * dt) * inv(nn.x, nn.y, nn.z);
       k.E += J * Math.max(0, -vn - 0.5 * J * inv(nn.x, nn.y, nn.z)); k.into += Math.max(0, went); k.J += J;
       k.work -= J * Math.min(0, vn);
-      if (k.work > 2e8 + 6e8 * k.calved && k.calved < 4 && b.spec.height > 8 && !b.spec.historic) { k.calved++; this.calve(b, mean, nn); }
+      if (k.work > 2e8 + 6e8 * k.calved && k.calved < (b.spec.historic ? 2 : 4) && b.spec.height > 8) { k.calved++; this.calve(b, mean, nn); }
       // She goes clean through a small one. (Some 25 J for each kg of it.)
       if (k.work > 25 * b.mass && !b.spec.historic) { this.shatter(b, mean); return; }
       k.inAll += Math.max(0, went);

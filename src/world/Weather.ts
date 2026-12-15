@@ -74,12 +74,14 @@ export class Weather {
     // (The moon's light drowns the faint ones.)
     const vis = this.env.night * (1 - 0.5 * s.haze) * (1 - 0.55 * this.env.moonlight) * (1 - 0.9 * Math.max(0, s.cloudCover - 0.7) / 0.3);
     this.starLight.value = vis;
-    this.stars.visible = this.starsEnabled && vis > 0.01;
+    // (Under the sea they are only in the surface's window overhead, which the sea draws itself: none in the water.)
+    const under = camera.position.y < 0;
+    this.stars.visible = this.starsEnabled && vis > 0.01 && !under;
     this.stars.position.copy(camera.position);
 
     // Rain
     const amount = s.rain;
-    this.rain.visible = amount > 0.01;
+    this.rain.visible = amount > 0.01 && !under;
     if (!this.rain.visible) return;
     const n = Math.floor(this.RAIN * amount);
     this.rain.geometry.setDrawRange(0, n * 2);

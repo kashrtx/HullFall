@@ -17,11 +17,13 @@ export class HullProfile {
   }
 
   /**
-   * A deck (roof of the bridge-deck house). It takes only part of the hull's sheer: the boat deck above
-   * is level, so at the forward end the B storey is a little lower and the A storey keeps nearly its
-   * full height under the boat deck (reference render).
+   * A deck (roof of the bridge-deck house) and the boat deck above it: both take the hull's full sheer,
+   * rising toward the bow like the decks below (Brady's elevations, matched in the ship designer: at the
+   * bridge the boat deck stands â‰ˆ1.3 m above its midships height, the A deck â‰ˆ0.8 m higher than the old
+   * 45 %-of-sheer fit; amidships nothing moves).
    */
-  aDeckY(x: number): number { return this.ex.deck.A + 0.45 * this.sheer(x); }
+  aDeckY(x: number): number { return this.ex.deck.A + this.sheer(x); }
+  boatDeckY(x: number): number { return this.ex.deck.boat + this.sheer(x); }
 
   /** True over the two well decks. */
   inWell(x: number) {
@@ -59,6 +61,8 @@ export class HullProfile {
       const t = (r - d) / r;
       return Bo - sill * (1 - Math.sqrt(1 - t * t));
     }
+    // The open second-class promenade aft: waist-high bulwark (the plating over it is built with the superstructure).
+    if (x >= bd.aftProm.x0 && x < bd.aftProm.x1) return e.deck.B + 0.8 + s;
     if (x < bd.xFwd && x >= bd.xAft) return this.aDeckY(x);
     // Past the forward end of the B deck the side plating sweeps down in a quarter round to the well bulwark.
     if (x >= xC && x < xC + bd.frontSweep) {
@@ -78,7 +82,7 @@ export class HullProfile {
   /** x positions of the steps, for extra hull stations. */
   steps(): number[] {
     const e = this.ex, out: number[] = [];
-    for (const x of [e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.bridgeDeck.xAft]) out.push(x - 0.04, x + 0.04);
+    for (const x of [e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.bridgeDeck.xAft, e.bridgeDeck.aftProm.x0, e.bridgeDeck.aftProm.x1]) out.push(x - 0.04, x + 0.04);
     return out;
   }
 

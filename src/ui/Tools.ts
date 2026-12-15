@@ -553,7 +553,7 @@ export class Tools {
       w.next = performance.now() + 330;
       obs.chip(w.id, this.toV3(on.at), 2.8 * s + this.params.hammerRadius, 2.2 * s);
       this.effects.burst('ice', on.at, Math.min(14, 3 * s), false, on.normal);
-      this.sounds.impact(on.at, E, 'ice', this.listener());
+      this.sounds.iceCrunch(on.at, E, false, this.listener());
     } else if (this.tool === 'slicer') {
       const d = on.at.distanceTo(w.at);
       if (w.cut && d < 0.06 * R) return;

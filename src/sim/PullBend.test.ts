@@ -22,7 +22,9 @@ it('lifting the bow bends the hull for good, and working it up and down snaps he
   const top = ship.hull.top(250);
   const p0 = ship.body.translation();
   const pull = ship.addPull(v3(250, top, 0), v3(p0.x + 250, p0.y + top + 60, p0.z), 100e6, true);
-  run(25);
+  // 20 s: long enough for the permanent set; with the traced stern post the fatigue crack started by
+  // the lift parts her at ≈23 s, and the steady pull is not meant to be what snaps her.
+  run(20);
   const g = ship.girder;
   const maxPlastic = () => g.plastic.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
   const bent = maxPlastic();

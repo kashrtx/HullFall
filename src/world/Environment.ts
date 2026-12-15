@@ -65,6 +65,8 @@ export class Environment {
   moonlight = 0;
   /** Setting: how much lighter than true the night is shown, 0…1. */
   private nightLift = 0;
+  /** Written to while no fog is in the scene, so apply() never fails. */
+  private spareFog = new THREE.Fog(0xa9c2d6, 0, 20000);
   /** Exposure above water (under water it is taken from here too). */
   exposure = 0.5;
   settings: EnvSettings;
@@ -210,14 +212,17 @@ export class Environment {
     const lift = this.nightLift * night;
     this.skyLight = 0.04 + (0.6 + 0.5 * overcast) * day + 0.17 * this.moonlight + 0.34 * lift;
     this.hemi.color.setRGB(0.55 + 0.2 * day, 0.65 + 0.2 * day, 0.85 + 0.15 * day);
-    const fog = this.scene.fog as THREE.Fog;
+    // (A view that takes the fog away, e.g. the dev inspect view, must not stop the frame loop.)
+    const fog = (this.scene.fog as THREE.Fog | null) ?? this.spareFog;
     // (Moonlit and brightened haze: the sky's own colour down at the horizon.)
     const g = 0.009 + 0.033 * this.moonlight + 0.04 * lift;
     const dull = overcast * overcast;   // under an overcast the haze is grey
     fog.color.setRGB((0.66 - 0.2 * dull) * day + 0.75 * g * night, (0.76 - 0.26 * dull) * day + 1.15 * g * night, (0.84 - 0.31 * dull) * day + 2.1 * g * night);
     fog.far = this.settings.visibilityKm * 1000 * (1 - 0.6 * this.settings.rain);
     this.night = night;
-    fog.near = Math.min(400, fog.far * 0.05);
+    // Haze from the eye outward (no clear band): her stern is a little paler than her bow, the
+    // aerial perspective that tells the eye how long she is.
+    fog.near = 0;
     this.exposure = 0.45 + (0.35 + 0.75 * this.nightLift) * night;
     this.renderer.toneMappingExposure = this.exposure;
 

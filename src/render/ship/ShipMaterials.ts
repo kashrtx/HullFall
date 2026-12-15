@@ -97,8 +97,11 @@ export const PAINTS: Record<string, Paint> = {
   roof: { color: 0xc5c1b5, rough: 0.85, soot: 0.0825 },
   // Lifeboat covers (canvas).
   canvas: { color: 0xd6d0bf, rough: 0.95, both: true },
-  // Dome glazing (wrought-iron and glass): dark glass with a faint sky reflection.
-  glass: { color: 0x2b3a40, rough: 0.15, metal: 0.2, glow: 0xffd9a0, night: 0.6 },
+  // Dome glazing (wrought-iron and glass): dark greenish glass with a faint sky reflection; at night the staircase lights
+  // show through it, a lantern rather than a lamp.
+  glass: { color: 0x2f4044, rough: 0.15, metal: 0.2, glow: 0xffd9a0, night: 0.28 },
+  // The navigating bridge's windows: kept dark at night so the watch can see out; a faint glow only.
+  glassDark: { color: 0x1a2328, rough: 0.12, metal: 0.2, glow: 0xffd9a0, night: 0.06 },
   // Funnel / ventilator buff and black tops.
   buff: { color: 0xc08a4a, rough: 0.6 },
   black: { color: 0x0c0c0c, rough: 0.75 },
@@ -163,6 +166,17 @@ export function makeShipMaterials() {
     white.metalnessNode = m.mul(0.0);
   }
 
+  // The windowed screen of the A-deck promenade: the same paint, but behind the glass is the open
+  // promenade, not a lit room, so at night it shows only the faint light of the deck lamps.
+  const whiteScreen = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
+  {
+    const m = windowMask();
+    const g = glassMix(color(0xeeebe2), m, 0.05);
+    whiteScreen.colorNode = g.colorNode;
+    whiteScreen.emissiveNode = g.emissiveNode;
+    whiteScreen.roughnessNode = mix(float(0.5), float(0.04), m);
+  }
+
   // The same paint in the shade of a covered promenade (under the deck overhead, ≈45 % of the light
   // reaches the inner wall): reads as the deep shadow of the open A-deck bays, as in every photograph.
   const whiteShade = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
@@ -214,7 +228,7 @@ export function makeShipMaterials() {
     rail.alphaTest = 0.3;
   }
 
-  const all = { white, whiteShade, deck, rail, paint: paintMaterial(THREE.FrontSide), paintBoth: paintMaterial(THREE.DoubleSide) };
+  const all = { white, whiteShade, whiteScreen, deck, rail, paint: paintMaterial(THREE.FrontSide), paintBoth: paintMaterial(THREE.DoubleSide) };
   // Everything built in the ship frame follows the hull girder's bending.
   for (const m of Object.values(all)) {
     m.positionNode = bentPosition();
@@ -232,5 +246,5 @@ export function cutMaterials(m: ShipMaterials): Record<string, THREE.Material> {
     for (const k of ['colorNode', 'emissiveNode', 'roughnessNode', 'metalnessNode', 'positionNode', 'normalNode', 'maskNode'] as const) (c as any)[k] = (src as any)[k];
     return c;
   };
-  return { white: both(m.white), whiteShade: both(m.whiteShade), deck: both(m.deck), rail: m.rail, paint: m.paintBoth, paintBoth: m.paintBoth };
+  return { white: both(m.white), whiteShade: both(m.whiteShade), whiteScreen: both(m.whiteScreen), deck: both(m.deck), rail: m.rail, paint: m.paintBoth, paintBoth: m.paintBoth };
 }

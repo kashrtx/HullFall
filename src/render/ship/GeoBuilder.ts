@@ -35,6 +35,11 @@ const LABELS: Record<string, string> = {
 export class GeoBuilder {
   private buckets = new Map<string, THREE.BufferGeometry[]>();
   private part: { id: number; label: string; kind: PartKind } | null = null;
+  /**
+   * While set, every vertex added is raised by lift(x), with the window sill (or a rail's base) on it:
+   * a part built level then follows a curve such as the sheer, its windows with it, without steps.
+   */
+  lift: ((x: number) => number) | null = null;
 
   /** Everything added until the next `begin` or `end` is one part of the ship (else each shape is its own). */
   begin(label: string, kind: PartKind = 'fitting') { this.part = { id: nextPart++, label, kind }; }
@@ -48,6 +53,16 @@ export class GeoBuilder {
     const n = g.attributes.position.count;
     const w = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) w.set(win, i * 4);
+    if (this.lift) {
+      const p = g.attributes.position as THREE.BufferAttribute, rail = key === 'rail', windowed = win[0] > 0 || win[3] !== 0;
+      for (let i = 0; i < n; i++) {
+        const dy = this.lift(p.getX(i));
+        if (dy === 0) continue;
+        p.setY(i, p.getY(i) + dy);
+        if (rail || windowed) w[i * 4 + 2] += dy;   // a rail's base intercept or a window sill (see ShipMaterials)
+      }
+      p.needsUpdate = true;
+    }
     g.setAttribute('win', new THREE.BufferAttribute(w, 4));
     g.morphAttributes = {};
     g.userData = {};   // a clone shares this object with what it was copied from

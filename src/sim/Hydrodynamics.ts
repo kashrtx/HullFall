@@ -17,6 +17,10 @@ export interface HydroDynParams {
   designVolume: number;
   /** Mean breadth of the hull as seen from below (m); from the design volume if not given. */
   breadth?: number;
+  /** Centre of the hull's plan (x, ship frame), where the water pushes when it falls flat; mid-length if not given. */
+  planX?: number;
+  /** Whether its after and forward ends are torn open (a piece of a broken hull): ragged, they drag far more than a hull's own ends. */
+  torn?: [boolean, boolean];
   ct: number;   // surge resistance coefficient
   cdLateral: number;
   zeta: { heave: number; roll: number; pitch: number };
@@ -34,6 +38,11 @@ export interface HydroDynParams {
   /** Height above keel at which hull lateral force acts (≈ T/2). */
   lateralForceY: number;
 }
+
+/** Drag of a foundered hull in any direction, as a share of its plan (length × breadth) at Cd 1. */
+const WRECK_DRAG = 0.3;
+/** Extra drag at a torn end, as a multiple of the plan's own there. */
+const TORN_DRAG = 8;
 
 export class Hydrodynamics {
   constructor(public p: HydroDynParams) {}
@@ -96,7 +105,9 @@ export class Hydrodynamics {
     // Nonlinear part: strip cross-flow drag along the length (dominates at large drift / low speed).
     const N = 24;
     const dx = (p.xMax - p.xMin) / N;
-    const T = p.draft * Math.min(s, 1.2);
+    // Its depth in the water; right under, the whole side (hull and upperworks), as the bluff-body drag below counts it.
+    const under = clamp((s - 1) / 0.5, 0, 1);
+    const T = p.draft * (Math.min(s, 1.2) * (1 - under) + 1.8 * under);
     // Small drift: flow stays attached (lift is in the Clarke terms). Beam-on: bluff-body separation.
     const sinB = Math.abs(v.z) / Math.max(Math.hypot(v.x, v.z), 1e-6);
     const cd = p.cdLateral + (0.9 - p.cdLateral) * sinB * sinB;
@@ -125,7 +136,7 @@ export class Hydrodynamics {
 
     // Bluff-body drag of the hull moving through the water broadside, vertically or end-on, and when
     // it tumbles. Negligible for a ship under way; it sets the sinking speed of a foundering hull
-    // (Titanic's bow is estimated to have struck the seabed at ≈ 12–15 m/s).
+    // (Titanic's bow is estimated to have struck the seabed at ≈ 10–13 m/s; here pieces fall ≈ 7–8 m/s, at most ≈ 12.)
     {
       const Ls = p.xMax - p.xMin;
       const B = p.breadth ?? p.designVolume / (p.draft * Ls * 0.7);
@@ -133,17 +144,56 @@ export class Hydrodynamics {
       const sub = Math.min(s, 1);
       const deep = clamp((s - 1) / 0.5, 0, 1); // fully under water
       const q = 0.5 * RHO_SEA * sub;
-      // Heave: radiation damping and flat-plate drag.
-      // (Radiation is waves made: none are, deep down.)
+      // (Radiation damping is waves made: none are, deep down.)
       const waves = s * (1 - 0.9 * deep);
-      f.y -= stop(cHeave * v.y * waves + q * 1.0 * Ls * B * v.y * Math.abs(v.y), v.y, mass);
-      dragX += q * 0.6 * B * D * deep * v.x * Math.abs(v.x);
+      // Heave and pitch together, strip by strip along the plan: each strip pushes back on its own up-and-down motion
+      // (the hull's fall plus its swing). Where the plan is fuller than the mass (a bow's fine end, a stern's heavy engines)
+      // the push and the weight are apart: the piece hangs tilted, and falling tilted, the water under it drives it along:
+      // it glides. The swing in that same water damps the see-sawing of a falling leaf.
+      const NS = 24, dxs = Ls / NS, xm = (p.xMin + p.xMax) / 2;
+      const taper = clamp((((p.planX ?? xm) - xm) * 12) / (Ls * Ls), -1.8 / Ls, 1.8 / Ls);
+      let fy = -cHeave * v.y * waves, mp = 0;
+      for (let i = 0; i < NS; i++) {
+        const xs = p.xMin + (i + 0.5) * dxs, xr = xs - comLocal.x, vl = v.y + w.z * xr;
+        // (A torn end, decks and plating hanging from it, holds back hardest: a broken bow falls nose first.)
+        const rag = (p.torn?.[0] ? Math.exp(-(xs - p.xMin) / 10) : 0) + (p.torn?.[1] ? Math.exp(-(p.xMax - xs) / 10) : 0);
+        const df = -q * 1.0 * B * (Math.max(0.1, 1 + taper * (xs - xm)) + TORN_DRAG * rag * deep) * dxs * vl * Math.abs(vl);
+        fy += df;
+        mp += xr * df;
+      }
+      if (dt > 0) {
+        const work = -(fy * v.y + mp * w.z), stiff = dt * ((fy * fy) / mass + (mp * mp) / inertia.z);
+        if (stiff > 0 && work < stiff) { const k = Math.max(0, work / stiff); fy *= k; mp *= k; }
+      }
+      f.y += fy;
+      t.z += mp;
+      // End-on, deep down: a blunt hull section pushing through the water, decks, houses and an open end that catches the
+      // water like a cup facing the flow (Cd ≈ 1.4–1.6).
+      dragX += q * 1.5 * B * D * deep * v.x * Math.abs(v.x);
       f.x -= stop(dragX, v.x, mass);
-      // Tumbling: the length sweeps water aside, and so do the breadth and depth. The latter are lost next
-      // to the length of a ship, but they are most of it for a short slice cut off her.
+      // A foundered hull is no clean shape: decks, houses, torn plating and open ends, the water going in and out of her,
+      // all drag at her whichever way she goes. Taken as a share of her plan, the same in every direction, it holds a
+      // sinking piece to a heavy, steady fall (≈ 8 m/s) and keeps a piece that turns end-down from darting.
+      if (deep > 0) {
+        const vm = Math.hypot(v.x, v.y, v.z), k = q * 1.0 * WRECK_DRAG * B * Ls * deep * vm;
+        f.x -= stop(k * v.x, v.x, mass);
+        f.y -= stop(k * v.y, v.y, mass);
+        f.z -= stop(k * v.z, v.z, mass);
+      }
+      // Tumbling: the length sweeps water aside (in the strips above for the pitch), and so do the breadth and depth. The
+      // latter are lost next to the length of a ship, but they are most of it for a short slice cut off her.
       const L4 = Ls ** 4;
-      t.z -= stop(cPitch * w.z * waves + (q * 1.0 * B * (L4 + D ** 4) / 32) * w.z * Math.abs(w.z), w.z, inertia.z);
+      t.z -= stop(cPitch * w.z * waves + (q * 1.0 * B * D ** 4 / 32) * w.z * Math.abs(w.z), w.z, inertia.z);
       t.y -= stop((q * 1.0 * D * (L4 + B ** 4) / 32) * deep * w.y * Math.abs(w.y), w.y, inertia.y);
+      // Munk moment: a body moving through the water at an angle to its length is turned broadside to its way (the water's
+      // added mass is far greater across a long hull than along it). So a sunken piece does not fall like a dart: it
+      // planes down at an angle, swinging, and comes down on the bottom near level at a fraction of the speed.
+      if (deep > 0) {
+        const am = (a: number, b: number, c: number) => RHO_SEA * (Math.PI / 4) * a * b * Math.min(a, b, c);
+        const mx = am(B, D, Ls), my = am(Ls, B, D), mz = am(Ls, D, B);
+        t.z -= deep * (my - mx) * v.x * v.y;
+        t.y += deep * (mz - mx) * v.x * v.z;
+      }
     }
 
 

@@ -24,6 +24,11 @@ export class MassModel {
   items: WeightItem[] = [];
   /** Weights that change every step (floodwater). Zero-mass entries are ignored. */
   dynamic: WeightItem[] = [];
+  /**
+   * Added mass (kg): the water a submerged hull must set moving with it, at its centre of mass. It has inertia and no
+   * weight (the caller holds it up), so it slows every change of speed, never the speed itself. Not in compute(): the body carries it on top.
+   */
+  added = 0;
 
   constructor(
     public base: { mass: number; com: Vec3; gyration: Vec3 },

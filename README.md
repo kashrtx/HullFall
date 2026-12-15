@@ -4,14 +4,16 @@
 
 ![Titanic at full speed against the setting sun, smoke streaming from her funnels](docs/images/sunset.webp)
 
-A physics-driven sandbox in the browser where you sail, wreck and sink RMS Titanic at 1:1 scale. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
+A physics-driven sandbox in the browser where you sail, wreck and sink a full-size ship modelled on RMS Titanic. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
 
-You can replay the 1912 night, or take her apart: slice her into pieces, blow the funnels off, lift the bow with a winch and work it up and down until the hull snaps, then follow the pieces down to the seabed.
+You can play out a version of the 1912 night, or take her apart: slice her into pieces, blow the funnels off, lift the bow with a winch and work it up and down until the hull snaps, then follow the pieces down to the seabed.
+
+> **Not a replica, and not a historical record.** Everything in Hullfall (the ship, the textures, the sounds, the water) is generated in code. The ship is an approximation built from published dimensions and general reference drawings; many details are estimated or simplified, and some are missing. The physics uses simplified engineering models with tuned values, not a validated engineering or forensic analysis. How she floods, breaks and sinks here is a plausible outcome of those models, not a reconstruction of what happened in 1912. Treat it as a game.
 
 | | |
 |---|---|
 | ![Titanic seen from close under her bow, in daylight](docs/images/bow.webp) | ![Going down by the bow on a moonlit night, lights still burning, her hull breaking](docs/images/breaking.webp) |
-| **1:1 scale**, built in code from published plans | **She breaks under her own weight**, and each piece floats or sinks by itself |
+| **Full size**, approximated in code from published dimensions | **She breaks under her own weight**, and each piece floats or sinks by itself |
 | ![The bow folded up like an accordion behind a steel ball](docs/images/crumpled-bow.webp) | ![A funnel folded over after being struck](docs/images/funnel.webp) |
 | **The hull crumples**: a 5,000-tonne ball, head-on | **Funnels buckle** and fold over where they are hit |
 
@@ -43,8 +45,8 @@ Then open http://localhost:5173.
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server with hot reload |
-| `npm test` | Physics tests: hydrostatics against analytic results, flooding, damage, breakup, pull bending, the Titanic calibration |
-| `npm run scenario` | Headless trials: the 1912 sinking timeline, speed trials and turning circle (about 2 min) |
+| `npm test` | Physics tests: hydrostatics against analytic results, flooding, damage, breakup, pull bending, the tuning against published Titanic figures |
+| `npm run scenario` | Headless trials: the model's 1912 sinking timeline, speed trials and turning circle (about 2 min) |
 | `npm run build` | Typecheck and production build into `dist/` |
 
 The ship physics runs in a Web Worker on its own CPU core, so high time scales don't slow the frame rate (the panel's "Achieved ×" shows the real speed). To run the physics on the main thread for comparison, open http://localhost:5173/?physics=main. The app also falls back to the main thread by itself if a worker can't be created.
@@ -52,9 +54,9 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 ## What's in it
 
 ### The ship
-- **Titanic at 1:1**, built in code from published dimensions and deck plans: hull from a table of offsets, well decks, counter stern, superstructure, open promenades, bridge and wheelhouse, four funnels (the fourth a dummy), masts and rigging, lifeboats, portholes and windows.
-- **Interior:** 16 watertight compartments from the 1912 British inquiry data, with decks, bulkheads and floodwater you can see in the cutaway (X-ray) view.
-- **Machinery** as Titanic's actually worked: two reciprocating engines driving the wing screws (ahead and astern), and a low-pressure turbine driving the centre screw (ahead only). They are calibrated to the trials: 22 kn at 75 rpm. Boilers lose steam as they flood, and the lights dim and fail.
+- **A full-size approximation of Titanic**, generated in code from published dimensions and general reference drawings (simplified and partly estimated): hull from a table of offsets, well decks, counter stern, superstructure, open promenades, bridge and wheelhouse, four funnels (the fourth a dummy), masts and rigging, lifeboats, portholes and windows.
+- **Interior:** 16 watertight compartments laid out after the 1912 British inquiry figures, with decks, bulkheads and floodwater you can see in the cutaway (X-ray) view.
+- **Machinery** arranged like Titanic's: two reciprocating engines driving the wing screws (ahead and astern), and a low-pressure turbine driving the centre screw (ahead only). They are tuned to roughly match the published trial figures: 22 kn at 75 rpm. Boilers lose steam as they flood, and the lights dim and fail.
 
 ### Physics
 - **Buoyancy** comes from pressure integrated over the hull against the actual wave surface, so she heaves, rolls and pitches in any sea.
@@ -65,13 +67,13 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
   - **Fatigue:** working the hull up and down past yield fatigues the steel until it cracks through.
 - **Breaks anywhere, into any number of pieces** (up to 24, at least 6 m each). Every piece floats, floods, sinks and can be cut again, and the water comes in the moment she parts.
 - **Funnels and masts** come down when she lists, breaks or goes under, or when you knock them off. They pivot, snap their guy wires, hit the decks, go over the side and sink.
-- **The wreck:** spaces still full of air are crushed by the pressure as she goes down. Her halves topple, strike the bottom and each other, crumple, and come to rest. The seabed lies anywhere from 40 m to the real 3,800 m.
+- **The wreck:** spaces still full of air are crushed by the pressure as she goes down. Her halves topple, strike the bottom and each other, crumple, and come to rest. The seabed lies anywhere from 40 m to 3,800 m (about the depth of the real wreck).
 - **Lifeboats float off** when the sea reaches them, and loose woodwork drifts away with the wind.
 - **Icebergs** are solid, above the water and below it, with ledges that reach out under the surface.
-  - **A glancing blow** opens seams along her side, like the real one.
+  - **A glancing blow** opens seams along her side.
   - **Head-on at full speed** her bow folds up by some 20 m, the first three to five compartments flood, and the ice is gouged and breaks. Small bergs she smashes.
 - **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
-- **The 1912 scenario:** the iceberg damage floods the bow, she breaks near the after expansion joint, and founders at about 02:13 (historically 02:20).
+- **The 1912 scenario:** an approximation of the iceberg damage floods the bow; in the current model she breaks near the after expansion joint and founders at about 02:22 (the real ship sank at about 02:20). The outcome comes from the simplified models and can differ from run to run and from history.
 
 ### Destruction tools
 | Tool | What it does |
@@ -88,7 +90,7 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip them, cut them in two, blow them up or tow them.
 
 ### World and presentation
-- **Re-enact 14 April 1912, 23:40** (button in the panel and in Settings → World): she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
+- **The night of 14 April 1912, 23:40** (button in the panel and in Settings → World), a loose re-creation of the approach: she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
 - **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
 - **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.
 - **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.
@@ -97,7 +99,7 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Sky and weather:** sun and moon from date, time and latitude, both casting shadows; the moon's phases; clouds lit by either; fog, rain and stars. *Brighten night* makes a moonless night easier to watch. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
 - **Graphics presets:** Low, Medium, High and Ultra, with one suggested for your machine. Bloom, sun shafts, glare and contact shadows on the higher ones; dynamic resolution holds the frame rate.
 - **Cameras:** orbit, chase, bridge and free. The free camera dives underwater, flies fast at depth, and can auto-follow the piece still afloat.
-- **Sound:** synthesised engines, screws, flooding, impacts, ice scraping, the horn and telegraph gongs, all driven by the physics.
+- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. All made in code.
 
 ## Controls
 
@@ -147,14 +149,14 @@ From the roadmap in [PLAN.md](PLAN.md):
 src/
   main.ts                   app start-up and the frame loop: scene, physics host, cameras, tools, panels
   core/math.ts              vector/quaternion helpers, constants (sim code has no three.js dependency)
-  ship/titanic/             particulars, subdivision, machinery, exterior data (sources cited; published vs estimated labelled)
+  ship/titanic/             particulars, subdivision, machinery, exterior data (approximate; published vs estimated values labelled)
   ship/HullForm.ts          parametric Olympic-class hull + table of offsets + form hydrostatics
   ship/HullMesh.ts          offsets → closed triangle meshes
   ship/HullProfile.ts       visible deck-edge line: islands, wells, sheer, promenade openings
   ship/ShipPhysics.ts       rigid pieces, hydro, mass, flooding, girder, breaks, pulls (headless)
   ship/GroundContact.ts     hull against hilly ground, slopes and shores
   ship/ShipEntity.ts        physics + visuals + render interpolation; one clipped copy per piece
-  sim/Hydrostatics.ts       exact pressure integration over the hull (clipped at the free surface)
+  sim/Hydrostatics.ts       pressure integration over the hull mesh (clipped at the free surface)
   sim/Hydrodynamics.ts      damping, resistance, cross-flow drag
   sim/MassModel.ts          weights → mass, COM, inertia
   sim/Compartments.ts       compartment volumes + free-surface solver
@@ -163,7 +165,7 @@ src/
   sim/HullDamage.ts         plate cells, dents, seams, tears, cuts, blasts, deck damage → openings
   sim/Obstacles.ts          icebergs and mines: contact, crushing, calving, blasts
   sim/IceShape.ts           shape of an iceberg, shared by physics and drawing
-  sim/Night1912.ts          the approach, the orders and the collision of 14 April 1912
+  sim/Night1912.ts          a scripted approximation of the approach, the orders and the collision of 14 April 1912
   sim/Propulsion.ts         engines, turbine, propeller thrust, rudder
   sim/physics.worker.ts     the simulation loop on its own thread
   sim/PhysicsHost.ts        main-thread side: commands out, state in, main-thread fallback
@@ -200,6 +202,8 @@ src/
 ```
 
 ## License
+
+Hullfall is a fan-made game. It is not affiliated with or endorsed by any company or organisation connected with RMS Titanic, and it does not claim to be historically or technically exact.
 
 Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
 

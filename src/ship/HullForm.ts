@@ -30,6 +30,31 @@ export interface FormHydrostatics {
  * round bilge and flat bottom. A single "fullness" factor is solved so the published displacement
  * is reproduced exactly at the published draft.
  */
+/**
+ * Bow and stern traced off the full scale elevation and the stern elevation [D] (keel level, no skew).
+ * FOREFOOT: the keel leaves the baseline ≈23 m abaft the FP and rises in a long, nearly straight run
+ * (≈1 in 4), rounding up into the stem by ≈9.7 m; points are (x relative to the FP, y), both increasing.
+ * Above it the stem rakes forward in a straight line (≈1 in 11) to the FP at the forecastle head (STEM_HEAD).
+ */
+const FOREFOOT: readonly (readonly [number, number])[] = [
+  [-22.6, 0], [-21.4, 0.08], [-20.3, 0.26], [-18.0, 0.72], [-15.7, 1.14], [-13.5, 1.57], [-11.2, 2.14],
+  [-8.9, 2.71], [-6.6, 3.29], [-4.9, 3.88], [-3.58, 4.71], [-2.88, 5.42], [-2.44, 6.14], [-2.16, 6.85],
+  [-1.87, 7.56], [-1.59, 9.71],
+];
+const STEM_HEAD = 26.7, STEM_RAKE = 1.59 / (STEM_HEAD - 9.71);
+/**
+ * The stern post's after face (the rudder hangs on it; the screw aperture is just forward) and the
+ * counter: (y, x) points up the post's top and the counter's underside, a straight ≈25° incline
+ * from the knuckle at ≈18.1 m to ≈21 m, steepening into the short counter face under the poop.
+ */
+export const STERN_POST_X = -1.0;
+/** The screw aperture in the deadwood just forward of the post: centre, half sizes, corner radius (x -0.6…3.2, y 0.95…6.85) [D]. */
+export const APERTURE = { x: 1.3, y: 3.9, hx: 1.9, hy: 2.95, r: 0.9 };
+const COUNTER: readonly (readonly [number, number])[] = [
+  [18.1, -1.0], [18.47, -1.85], [18.89, -2.71], [19.51, -4.15], [20.14, -5.56], [20.76, -6.93],
+  [21.18, -7.71], [21.59, -8.13], [22.01, -8.54], [22.42, -8.96], [22.84, -9.37], [23.26, -9.75],
+];
+
 /** Flare of the bow: most extra half-breadth at the deck (m), the height it starts at, and how far aft of the stem it runs. */
 const FLARE = 1.7, FLARE_FROM = 12.5, FLARE_LENGTH = 62;
 
@@ -56,35 +81,33 @@ export class ParametricHull {
     return base + this.p.sheerAft * (clamp((mid - x) / mid, 0, 1.2)) ** 2;
   }
 
-  /** Forward extremity at height y (straight stem, rounded forefoot). */
+  /** Forward extremity at height y (straight stem above the forefoot, the keel rising into it below). */
   xFwdEnd(y: number): number {
-    const R = this.p.forefootRadius;
-    if (y >= R) return this.LBP;
-    const d = R - y;
-    return this.LBP - R + Math.sqrt(Math.max(0, R * R - d * d));
+    const F = FOREFOOT, [xl, top] = F[F.length - 1];
+    if (y >= top) return this.LBP + Math.min(0, xl + STEM_RAKE * (y - top));
+    if (y <= 0) return this.LBP + F[0][0];
+    let i = 1; while (F[i][1] < y) i++;
+    const t = (y - F[i - 1][1]) / (F[i][1] - F[i - 1][1]);
+    return this.LBP + F[i - 1][0] + t * (F[i][0] - F[i - 1][0]);
   }
 
   /**
-   * Stern profile (x of the aft extremity against height), measured off the Brady scale elevations
-   * [D]: the stern post stands upright to ≈17 m, turns aft through a tight knuckle, and the
-   * counter's underside then shelves up in a straight ≈28° incline for ≈6 m before steepening into
-   * the short raked counter face under the poop rail: the long, thin Edwardian elliptical counter, not a
-   * rounded cruiser stern. Points are (y above the keel, x aft of the AP as a fraction of the overhang).
+   * Stern profile (x of the aft extremity against height), traced off the Brady scale elevations [D]
+   * (COUNTER): the stern post stands upright to ≈18 m, turns aft at a hard knuckle, and the counter's
+   * underside shelves up in a straight ≈25° incline before steepening into the short raked counter
+   * face under the poop rail: the long, thin Edwardian elliptical counter, not a rounded cruiser stern.
    */
   private sternCurve(): { y: number[]; x: number[] } {
     if (this._stern) return this._stern;
-    // The rudder (78 ft 8 in overall) reaches right up under the counter, so the post runs up to
-    // ≈17 m; from the knuckle at ≈18 m the underside is a straight incline to ≈21 m, 6.6 m aft.
     const ht = this.top(-this.counterLength), L = this.counterLength;
-    const ky = [17.0, 18.2, 19.6, 21.0, 22.6, Math.max(ht, 23.6)];
-    const kx = [0, -0.09, -0.376, -0.66, -0.87, -1].map((f) => f * L);
+    const ky = [...COUNTER.map((p) => p[0]), Math.max(ht, 23.9)];
+    const kx = [...COUNTER.map((p) => p[1]), -L];
     // Monotone cubic (Fritsch–Carlson) through the points, sampled finely so it inverts cleanly.
     const n = ky.length, d: number[] = [], m: number[] = [];
     for (let i = 0; i < n - 1; i++) d.push((kx[i + 1] - kx[i]) / (ky[i + 1] - ky[i]));
     m.push(d[0]);
     for (let i = 1; i < n - 1; i++) m.push(d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2);
     m.push(d[n - 2]);
-    m[0] = 0;   // leave the stern post vertically
     for (let i = 0; i < n - 1; i++) {
       if (d[i] === 0) { m[i] = m[i + 1] = 0; continue; }
       const a = m[i] / d[i], b = m[i + 1] / d[i], h = a * a + b * b;
@@ -108,7 +131,7 @@ export class ParametricHull {
   /** Aft extremity at height y (stern post below the knuckle, counter overhang above). */
   xAftEnd(y: number): number {
     const c = this.sternCurve();
-    if (y <= c.y[0]) return 0;
+    if (y <= c.y[0]) return STERN_POST_X;
     if (y >= c.y[c.y.length - 1]) return c.x[c.x.length - 1];
     let i = 1; while (c.y[i] < y) i++;
     const t = (y - c.y[i - 1]) / (c.y[i] - c.y[i - 1]);
@@ -117,12 +140,15 @@ export class ParametricHull {
 
   /** Lowest point of the hull at station x. */
   bottom(x: number): number {
-    const R = this.p.forefootRadius;
-    if (x > this.LBP - R) {
-      const d = x - (this.LBP - R);
-      return R - Math.sqrt(Math.max(0, R * R - d * d));
+    const F = FOREFOOT, xr = x - this.LBP;
+    if (xr > F[0][0]) {
+      const [xl, top] = F[F.length - 1];
+      if (xr >= xl) return top + (xr - xl) / STEM_RAKE;
+      let i = 1; while (F[i][0] < xr) i++;
+      const t = (xr - F[i - 1][0]) / (F[i][0] - F[i - 1][0]);
+      return F[i - 1][1] + t * (F[i][1] - F[i - 1][1]);
     }
-    if (x < 0) {
+    if (x < STERN_POST_X) {
       const c = this.sternCurve();
       if (x <= c.x[c.x.length - 1]) return c.y[c.y.length - 1];
       let i = 1; while (c.x[i] > x) i++;

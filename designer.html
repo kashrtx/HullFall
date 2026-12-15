@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hullfall ship designer (dev)</title>
+    <!-- Dev-only modelling page for coding agents: npm run dev, then /designer.html. Not part of the build
+         (Vite builds index.html only) and linked from nowhere in the game. -->
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #dcd9d0; font-family: system-ui, sans-serif; }
+      #app { position: fixed; inset: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/designer/main.ts"></script>
+  </body>
+</html>

@@ -82,10 +82,10 @@ export class CameraRig {
   private focus = new THREE.Vector3();
   private focusInit = false;
   private focusSpring = new Smooth3();
-  private chase = { yaw: 0, dist: 260, height: 70, heading: new THREE.Vector3(1, 0, 0), init: false };
+  private chase = { yaw: 0, dist: 230, height: 24, heading: new THREE.Vector3(1, 0, 0), init: false };
   private chaseSpring = new Smooth3();
   private flyVel = new THREE.Vector3();
-  private orbitOffset = new THREE.Vector3(-170, 55, 260).sub(new THREE.Vector3(134, 12, 0));
+  private orbitOffset = new THREE.Vector3(254, 14, 170).sub(new THREE.Vector3(134, 12, 0));
   private blend = { t: 1, time: BLEND_TIME, pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
   private seaSmooth = 0;
   private tmp = new THREE.Vector3();

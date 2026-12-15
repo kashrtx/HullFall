@@ -43,6 +43,8 @@ export class Propulsion {
   rudderAngle = 0;
   /** 0..1 share of boiler power still available. */
   steamAvailable = 1;
+  /** Fires still burning under each funnel's boilers (0..1, funnels 1–3; uptakes from two boiler rooms each). */
+  fires = [1, 1, 1];
   /** Thrust in N for display / effects. */
   thrust = { port: 0, starboard: 0, centre: 0 };
   /** Instant telegraph response (settings option). */

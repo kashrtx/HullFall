@@ -35,6 +35,7 @@ import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { TerrainView } from './render/TerrainView';
 import { ObstacleView } from './render/ObstacleView';
 import { WorldObjects } from './world/WorldObjects';
+import { ShipDesigner } from './ui/ShipDesigner';
 import { BERG_1912, Night1912 } from './sim/Night1912';
 import type { TerrainSettings } from './world/Terrain';
 
@@ -74,12 +75,16 @@ async function main() {
     const pr = Math.max(0.5, Math.min(window.devicePixelRatio, g.pixelRatio) * dynRes.scale);
     if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) renderer.setPixelRatio(pr);
   };
-  camera.position.set(-170, 55, 260);
+  // Start low off her starboard bow, about where a tender would lie: at 14 m the horizon cuts across
+  // her superstructure and the funnels tower over it, as she looked from the quay or a boat. From high
+  // up and far off (the old view, above her funnel tops) she read like a model on a table.
+  camera.position.set(120, 14, 170); // her midships (the orbit focus) is at the origin
   // OrbitControls and the camera modes steer a virtual camera; the drawn camera follows it smoothly
   // (see CameraRig), so mode switches and constraints never make the view jump.
   const rigCam = camera.clone();
   const controls = new OrbitControls(rigCam, renderer.domElement);
   controls.enableDamping = true;
+  controls.dampingFactor = 0.035; // a heavier, slower settle: she is 46,000 tons, not a toy
   controls.maxDistance = 6000;
   controls.minDistance = 8;
   controls.maxPolarAngle = Math.PI * 0.495; // stay above the sea until the underwater view (M7)
@@ -177,13 +182,39 @@ async function main() {
   };
   const menu = new SettingsMenu();
   const night = new Night1912(phys);
+  /** Sim time the ice struck on the night of 1912 (the ship's clock is pinned to it), or null. */
+  let struck1912: number | null = null;
+  // The night of 1912 has its own world: the open Atlantic over the abyssal plain, 3,800 m down, with no land for
+  // hundreds of miles, and engines that answer as a ship's do. The sandbox's own world is kept aside (and on disk, in
+  // case the page is closed meanwhile) and put back when she is reset.
+  const SAVED_1912 = 'titanic-sim.before1912.v1';
+  type Kept = { world: typeof settings.data.world; seabedDepth: number; instantEngines: boolean };
+  const restoreWorld = () => {
+    let kept: Kept | null = null;
+    try { kept = JSON.parse(localStorage.getItem(SAVED_1912) ?? 'null') as Kept | null; } catch { /* storage unavailable */ }
+    if (!kept) return;
+    try { localStorage.removeItem(SAVED_1912); } catch { /* storage unavailable */ }
+    Object.assign(settings.data.world, kept.world);
+    settings.data.physics.instantEngines = kept.instantEngines;
+    if (kept.seabedDepth > 0) phys.seabedDepth = kept.seabedDepth;
+    settings.commit();
+  };
+  const world1912 = () => {
+    try {
+      if (!localStorage.getItem(SAVED_1912)) localStorage.setItem(SAVED_1912, JSON.stringify({ world: { ...settings.data.world }, seabedDepth: phys.seabedDepth, instantEngines: settings.data.physics.instantEngines } satisfies Kept));
+    } catch { /* storage unavailable */ }
+    Object.assign(settings.data.world, { kind: 'flat', relief: 0, land: 'off' });
+    settings.data.physics.instantEngines = false;
+    phys.seabedDepth = 3800;
+    settings.commit();
+  };
   const reenact = () => {
+    struck1912 = null;
+    world1912();
     resetShip();
     panel.usePreset('night1912');
     sim.paused = false;
     sim.timeScale = 1;
-    // It happened in the open ocean: no land on her way there.
-    for (let x = 100; x < 1100; x += 50) if (phys.groundY(x, -60) > -30) { settings.data.world.land = 'off'; settings.commit(); break; }
     objects.scene([BERG_1912]);
     night.start(host.simTime);
     devView([40, 62, -95], [300, 4, 10]);
@@ -197,13 +228,17 @@ async function main() {
   title.onSettings = (tab) => menu.toggle(true, tab);
   menu.onMainMenu = () => title.open();
   night.onEvent = (e) => {
+    if (e === 'struck') struck1912 = sim.simTime;
     if (e === 'sighted') { shipSounds.gong(3, 1.1); hud.toast('23:39 · Crow\'s nest: three bells. “Iceberg, right ahead!”'); }
-    else if (e === 'order') { shipSounds.gong(2, 0.92); hud.toast('Bridge: “Hard a-starboard!” (her head goes to port) and engines stopped'); }
+    else if (e === 'order') { shipSounds.gong(2, 0.92); hud.toast('Bridge: “Hard a-starboard!” (her head goes to port)'); }
+    else if (e === 'port') hud.toast('“Hard a-port!” to swing her stern clear of it');
     else if (e === 'struck') { shipSounds.gong(3, 1.6); audio.caption('[Alarm bell — watertight doors closing]', 2.5); hud.toast('23:40 · The ice takes her along the starboard bow. Watertight doors closing'); }
     else if (e === 'missed') hud.toast('She has cleared it. Well steered: no sinking tonight');
     else hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
   };
-  const panel = createSandboxPanel({ objects, onNight1912: reenact, onReset: () => { night.stop(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ objects, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  // Closed during the night of 1912: the sandbox gets its own world back.
+  restoreWorld();
   const bridge = new Bridge(phys);
   bridge.getSimTime = () => sim.simTime;
   const hud = new Hud();
@@ -420,7 +455,7 @@ async function main() {
     audio.caption('[A mine explodes]', 2.5);
     hud.toast(`Mine exploded (${kg.toFixed(0)} kg of TNT)`);
   });
-  let iceToastAt = -1e9, iceScrape = 0;
+  let iceToastAt = -1e9, iceScrape = 0, iceCrunchAt = -1e9;
   const iceAt = new THREE.Vector3();
   phys.obstacles.onIce.push((p, E, slide, deck) => {
     const at = V(p), big = Math.min(14, 1 + Math.sqrt(E / 4e6));
@@ -428,7 +463,9 @@ async function main() {
     effects.burst('ice', at, big);
     // Lumps of it come down on deck.
     if (deck) effects.burst('ice', at.clone().setY(at.y + 6), 0.5 * big);
-    worldSounds.impact(at, E, 'ice', camera.position);
+    // Crunches come at most a few times a second; between them the scrape carries on.
+    const nowA = performance.now();
+    if (nowA - iceCrunchAt > 280 || E > 4e8) { iceCrunchAt = nowA; worldSounds.iceCrunch(at, E, deck, camera.position); }
     iceAt.copy(at); iceScrape = Math.min(1.5, 0.4 + 0.1 * slide);
     const now = performance.now();
     if (now - iceToastAt > 6000) { hud.toast(`Ice! She ${slide > 3 ? 'scrapes along it' : 'has struck it'} (${(E / 1e6).toFixed(0)} MJ)`); audio.caption('[Ice grinds along the plating]', 2.5); }
@@ -438,8 +475,7 @@ async function main() {
     const at = V(p), k = Math.min(24, 3 + size / 2);
     for (let i = 0; i < 4; i++) effects.burst('ice', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * size, size * 0.25 * Math.random(), (Math.random() - 0.5) * size)), k);
     effects.splash(at, Math.min(4, size / 10));
-    worldSounds.impact(at, 1e8, 'ice', camera.position);
-    audio.caption('[An iceberg breaks up]', 2.5);
+    worldSounds.iceBreakup(at, size, camera.position);
   });
 
   // ---------- Damage tools ----------
@@ -543,7 +579,91 @@ async function main() {
       inspectEdges.push(l);
     });
   };
-  if (import.meta.env.DEV) Object.assign(window, { __sim: { view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, effects, rig, settings, weather, hud, menu, title } });
+  // ---------- Ship designer: flat views of her against the reference drawings ----------
+  // Nothing but the ship is drawn (no sea, sky, fog, smoke, rain or post-processing), so no edge is washed out.
+  let designing = false;
+  const designOff: THREE.Object3D[] = [ocean.mesh, env.sky, backdrop, deep, effects.group, terrain.group, obstacles.group, weather.stars, weather.rain];
+  let designEdges: THREE.Object3D[] = [];
+  const designMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  let paper: THREE.MeshBasicMaterial | null = null;
+  let beforeDesign: { paused: boolean; time: number; clock: boolean; tone: THREE.ToneMapping; bg: typeof scene.background; fog: typeof scene.fog; hidden: boolean; near: number; far: number } | null = null;
+  const shipRoots = () => [ship.group, ship.pieceRoot];
+  // Dev builds only: the released game carries no designer (no DOM, no key handlers).
+  const designer = import.meta.env.DEV ? new ShipDesigner({
+    ship: () => ship.group,
+    profile: phys.profile,
+    xMin: -phys.hull.counterLength, xMax: phys.hull.LBP,
+    enter: () => {
+      if (title.isOpen) title.close(); // its film camera and pause would fight the designer's
+      beforeDesign = { paused: sim.paused, time: env.settings.timeOfDay, clock: sim.clockRuns, tone: renderer.toneMapping, bg: scene.background, fog: scene.fog, hidden: allHidden, near: camera.near, far: camera.far };
+      designing = true;
+      sim.paused = true; sim.clockRuns = false;
+      toolsUi.select('none');
+      allHidden = true; applyVisibility();
+      rig.cinema = designer?.cinema ?? null;
+    },
+    exit: () => {
+      designing = false;
+      rig.cinema = null;
+      for (const e of designEdges) e.removeFromParent();
+      designEdges = [];
+      for (const [m, mat] of designMats) m.material = mat;
+      designMats.clear();
+      const b = beforeDesign;
+      if (b) {
+        sim.paused = b.paused; sim.clockRuns = b.clock;
+        renderer.toneMapping = b.tone;
+        scene.background = b.bg; scene.fog = b.fog;
+        allHidden = b.hidden;
+        env.settings.timeOfDay = b.time; env.set({});
+        camera.near = b.near; camera.far = b.far; camera.fov = settings.data.camera.fov; camera.updateProjectionMatrix();
+      }
+      for (const o of designOff) o.visible = true;
+      beforeDesign = null;
+      applyVisibility();
+      rig.blendFrom(0.01);
+    },
+    setLook: (look, edges, bg) => {
+      // Her own materials back, then the look.
+      for (const [m, mat] of designMats) m.material = mat;
+      designMats.clear();
+      for (const e of designEdges) e.removeFromParent();
+      designEdges = [];
+      scene.background = new THREE.Color(bg);
+      const light = bg !== 0x14181d;
+      scene.background = new THREE.Color().setHex(bg, THREE.SRGBColorSpace);
+      if (look === 'line') {
+        paper ??= new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+        paper.color.set(light ? 0xffffff : 0x3a424d);
+        for (const root of shipRoots()) root.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || (m as unknown as THREE.InstancedMesh).isInstancedMesh) return;
+          designMats.set(m, m.material);
+          m.material = paper!;
+        });
+      }
+      renderer.toneMapping = look === 'line' ? THREE.NoToneMapping : (beforeDesign?.tone ?? THREE.ACESFilmicToneMapping);
+      env.settings.timeOfDay = look === 'night' ? 0.5 : 12;
+      env.set({});
+      if (edges) {
+        const lineMat = new THREE.LineBasicMaterial({ color: light ? 0xd0281e : 0xff6a5a });   // red: the model; the drawings' ink is black
+        for (const root of shipRoots()) root.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || !m.geometry || (m as unknown as THREE.InstancedMesh).isInstancedMesh || m.geometry.getAttribute('position')?.count > 400_000) return;
+          const l = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25), lineMat);
+          l.raycast = () => {};
+          l.layers.mask = m.layers.mask;
+          m.add(l);
+          designEdges.push(l);
+        });
+      }
+    },
+    freshShip: () => { night.stop(); resetShip(); },
+  }) : null;
+  // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
+  // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
+
+  if (import.meta.env.DEV) Object.assign(window, { __sim: { designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, effects, rig, settings, weather, hud, menu, title } });
 
   // ---------- Input ----------
   const held = new Set<Action>();
@@ -715,6 +835,12 @@ async function main() {
   title.open();
   loading.hide();
 
+  // A fault in one of the gameplay updates must not take the frame with it (an uncaught error here
+  // skipped the draw every frame and the game looked frozen): it is reported once and the frame goes on.
+  const faulted = new Set<string>();
+  const guard = (what: string, f: () => void) => {
+    try { f(); } catch (e) { if (!faulted.has(what)) { faulted.add(what); console.error(`${what} failed (reported once):`, e); } }
+  };
   renderer.setAnimationLoop(() => {
     if (preparing) return;
     const now = performance.now();
@@ -741,7 +867,16 @@ async function main() {
 
     // Ship's clock: runs with simulated time (rolling the date over at midnight). The sky and its
     // reflections are re-lit every few simulated minutes, which the sun's motion can't show anyway.
-    if (sim.clockRuns && simAdvance > 0 && simAdvance < 3600) {
+    // (On the night of 1912 it is the ship's own: 23:40 as the ice strikes, and from then on the time since, so the clock and
+    // the time since the damage always agree with each other and with the night as it was.)
+    if (struck1912 !== null && phys.flooding.damageTime === null) struck1912 = null;
+    if (struck1912 !== null && sim.clockRuns) {
+      const es = env.settings, h = 23 + 40 / 60 + Math.max(0, sim.simTime - struck1912) / 3600;
+      es.dayOfYear = h >= 24 ? 105 : 104;
+      es.timeOfDay = h % 24;
+      const moved = Math.abs(es.timeOfDay - skyLitAt);
+      if (Math.min(moved, 24 - moved) > SKY_RELIGHT_H) { env.set({}); skyLitAt = es.timeOfDay; }
+    } else if (sim.clockRuns && simAdvance > 0 && simAdvance < 3600) {
       const es = env.settings;
       es.timeOfDay += simAdvance / 3600;
       if (es.timeOfDay >= 24) { es.timeOfDay -= 24; es.dayOfYear = (es.dayOfYear % 365) + 1; }
@@ -755,20 +890,20 @@ async function main() {
       shiftOrigin(Math.round(p.x), Math.round(p.z));
       p = phys.main.body.translation();
     }
-    objects.update(simAdvance);
+    guard('objects', () => objects.update(simAdvance));
     if (!sim.paused) night.update(sim.simTime);
 
     ship.syncVisual(renderT);
     ship.animate(simAdvance);
     const pieces = ship.pieceRefs();
     const breaksX = phys.breaks.map((b) => b.x);
-    ship.funnels.update(simAdvance, pieces, breaksX, groundY);
+    guard('funnels', () => ship.funnels.update(simAdvance, pieces, breaksX, groundY));
     {
       const a = (env.settings.windFromDeg * Math.PI) / 180, u = 0.025 * env.settings.windSpeed + 0.04 * waves.state.significantHeight;
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
     }
-    ship.fittings.update(simAdvance, pieces, breaksX, groundY);
-    tools?.thrown.update(simAdvance);
+    guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
+    guard('thrown', () => tools?.thrown.update(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
     ocean.followCrush(ship.crumple);
     ocean.setHullPose(pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
@@ -832,7 +967,7 @@ async function main() {
     obstacles.update(renderT, env.hemi.color, env.hemi.intensity, env.sun.color, env.sun.intensity * Math.max(0, env.keyDir.y), rig.underwater, env.night);
     ocean.surf.value = settings.data.world.land !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
     iceScrape *= Math.exp(-4 * frameDt);
-    if (iceScrape > 0.01) worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
+    if (iceScrape > 0.005) worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;
     effects.update(simAdvance, renderT, phys, toWorld, camera, phys.wind, env.night, frameDt);
     sinkingFx.update(simAdvance, renderT);
@@ -906,12 +1041,19 @@ async function main() {
     if (inspecting) {
       env.sky.visible = false; backdrop.visible = false; ocean.mesh.visible = false;
     }
+    if (designing) {
+      if (designer && rig.cinema !== designer.cinema) rig.cinema = designer.cinema;
+      for (const o of designOff) o.visible = false;
+      // The environment re-sets the fog whenever the light changes: keep it out of reach (the camera is 20 km off).
+      const fog = scene.fog as THREE.Fog | null;
+      if (fog) { fog.near = 1e8; fog.far = 1e9; }
+    }
     darkness.value = env.night;
     // Ship's lights follow the dynamos; they flicker as the steam fails (as survivors described).
     shipLights.value = phys.lights < 0.98 && phys.lights > 0.02 ? phys.lights * (0.75 + 0.25 * Math.sin(now * 0.037) * Math.sin(now * 0.011)) : phys.lights;
     postFx.update(env.night, rig.underwater, ocean.clarity.value);
     postFx.setSun(env.sunDir, env.sun.color, env.settings.haze, env.settings.cloudCover);
-    if (fitCanvas()) postFx.render();
+    if (fitCanvas()) { if (designing) renderer.render(scene, camera); else postFx.render(); }
     const t3 = performance.now();
     stats.oceanMs = stats.oceanMs * 0.9 + (t2 - t1) * 0.1;
     stats.renderMs = stats.renderMs * 0.9 + (t3 - t2) * 0.1;

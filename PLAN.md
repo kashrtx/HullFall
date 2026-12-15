@@ -1,6 +1,6 @@
 # Hullfall: Technical Plan
 
-A browser-based, real-time 3D sandbox where ships float, flood, bend, break and sink from physically modelled causes. The first ship is RMS Titanic at 1:1 scale.
+A browser-based, real-time 3D sandbox where ships float, flood, bend, break and sink from physically modelled causes. The first ship is a full-size approximation of RMS Titanic, generated in code. It is not a 1:1 replica or a historical reconstruction: the geometry is simplified and partly estimated, and the physics are reduced-order models with tuned values.
 
 ---
 
@@ -95,7 +95,7 @@ src/
 
 ---
 
-## 4. Ship data model (making 1:1 accuracy a data problem)
+## 4. Ship data model (keeping the approximation in data, so it can be refined)
 
 Ships are defined by **data**, not hard-coded logic, so Titanic is the first entry in a ship library:
 
@@ -316,7 +316,7 @@ How we stay within budget: LOD on all geometry, instancing for repeated parts (p
 
 ---
 
-## 10. Asset pipeline for the 1:1 Titanic
+## 10. Asset pipeline for the full-size Titanic approximation
 
 1. **Phase A (procedural):** generate the hull from the table of offsets. The physics and the hull geometry are then identical, giving exact hydrostatics from day one.
 2. **Phase B (procedural superstructure):** generated in code from deck-plan measurements, so no Blender work is needed. Parametric builders cover the deckhouses, funnels (with the dummy 4th funnel), masts, lifeboats and davits, well decks, the bridge, railings and windows. Everything is stored in metres, with the origin at the aft perpendicular and keel. Repeated parts (portholes, railings, windows) are instanced, so drawing them stays cheap.
@@ -579,7 +579,7 @@ Breakup (`ship/ShipPhysics.ts`):
 | Foundered (all pieces under for 20 s) | 02:18 | 02:20 |
 
 Sinking behaviour:
-- Quadratic drag for a ship moving through the water bluff-side first: the bow sinks at about 13–16 m/s.
+- Quadratic drag for a ship moving through the water bluff-side first: the pieces sink at about 7–8 m/s, no more than about 12 m/s even end-down: drag of the open, torn wreck in every direction, and added mass (the water a sunken piece carries with it) so that it gathers and sheds speed heavily.
 - Steam pressure decays as boiler fires go out (τ ≈ 15 min, faster once broken). The lights follow the dynamo room and steam pressure, flicker, then fail.
 - Air and water burst from the surface where deck edges go under, and at each break stage.
 
@@ -801,7 +801,7 @@ Still to do for collisions:
 4. **Visible deformation.** The girder bend is drawn true to scale (a few degrees at most, hard to see), and plates dent locally. Add crumpled geometry around big blasts and tears: buckled plating, bent frames, ragged edges on cuts. Also add sideways (lateral) bending of the whole girder, which is now only a break check.
 5. **More parts that come off (done in the audit session):** lifeboats and davits, deckhouses, the bridge, cranes and ventilators, each detachable like the funnels. Also debris on a break.
 6. **Funnels (follow-up):** the open casing of a fallen funnel should flood the boiler room below it. Sound for the fall.
-7. **Tuning against sources.** Fatigue life, plastic onset, rope ramp and piece limits are estimates. Section moduli should come from the midship section. The 1912 run founders at 02:11 against the historical 02:20.
+7. **Tuning against sources.** Fatigue life, plastic onset, rope ramp and piece limits are estimates. Section moduli should come from the midship section. The 1912 run founders at 02:23 against the historical 02:20.
 8. **Water that reacts to the ship.** Decided and planned in detail: see "Fluid water" below. The next big piece of work.
 9. **Higher-fidelity model:** test-fit the MIT-licensed KantLex GLB parts (https://github.com/KantLex/3D-Titanic-Model): superstructure, funnels, masts, boats, perhaps interior rooms. Keep our hull shell, which the physics, waterline, dents and ocean mask are fitted to. The materials need the bend shader, and the smoke and screw positions need re-matching.
 10. **Ice and ground, further:** bergs that roll over when they lose ice, ground that keeps the furrow she ploughed.
@@ -851,6 +851,13 @@ Still to do for collisions:
 ### Working rule: research before designing
 Before building anything whose real appearance or behaviour isn't certain, we search the web and check reputable sources first. That covers telegraph faces, wheelhouse layout, livery details, davit types, engine sounds, lifeboat procedures and so on. Good sources include encyclopedia-titanica, historical society archives, museum collections such as the Ulster Folk Museum and National Maritime Museum, Harland & Wolff drawings, and the British and US inquiry transcripts. Where sources disagree, the choice and its source are noted in the ship data.
 
+### Session: 1912 fixed, ship designer (December 2026)
+- **1912 run has its own world:** open ocean (no land), a flat abyssal plain at 3,800 m, engines answering at their real rate. The sandbox's world is set aside (also on disk) and put back on Reset ship or reload. Same path from the main menu, the settings menu and the sandbox panel.
+- **The collision, steered as it was:** the berg lies nearly right ahead (z −16 m). The orders go by range: hard a-starboard at 5 s; hard a-port when her stem is 120 m from the ice; engines stopped at 25 m (Barrett: Stop, then the crash); midships when the ice is astern. Before: the ice acted as a rigid wall on her bow, threw her head 46° to port and her whole side scraped down it. Now it is a glancing blow (`GRAZE_1912`: a quarter of the lever arm). She swings about 19° by the impact (history: two points), the ice runs about 70 m down the starboard bow, and her head comes back afterwards. Same six compartments open.
+- **Ship designer** (dev only: `/designer.html`, a light page with just her model and the drawings, or `window.__sim.designer` in the game; no button for players, not in the build): see decision 13. Reference drawings stay in the gitignored `references/`, never in the repository. Looks: Line (every edge outlined), Shaded (daylight), Night (her lights). No sea, sky, fog, smoke or post-processing. Sidelights and windows can be picked, dragged, added, deleted and levelled live, then copied out as `openings.ts`. Each opening row is now drawn at one level (`openingHeights`), unless it is marked `exact`.
+- **Fitted against Brady's elevations:** the A deck and boat deck now take the hull's full sheer (they were 45 % and level), so forward the A/B window rows and boat deck sit up to 1.3 m higher, as drawn; houses, boats and rails are lifted onto the sheer by `GeoBuilder.lift`. Forward cutters lowered 0.8 m; funnel black tops 17.5 ft; ladder and steam pipe up each funnel's forward face.
+- **Nothing left hanging:** deck slabs have undersides (no see-through ceilings); the bridge deck follows its curved front out to the wing cabs (now 2.9–4.9 m abaft the front, Brady), and every promenade stanchion stands on its sill and meets the deck over it. After end: the B-deck promenade runs open round the after house and out aft; the A-deck promenade and boat deck end at 52.6 m, open aft onto the railed after A deck. Forward well cranes refitted to Brady. Stern: TITANIC / LIVERPOOL in the black under the gilt, sidelights round the poop's white band (placed in 3D), rudder arms.
+
 ### Seabed, land, icebergs, mines and the 1912 collision
 - **Ground is a function of place** (`world/Terrain.ts`): no map and no edge. Islands come from a hashed 4.2 km grid. The physics and the drawing use the same 10 m grid; the drawing makes tiles as needed, within a few ms a frame.
 - **Ground contact is ours** (`ship/GroundContact.ts`), not Rapier's heightfield. A heightfield is a skin without thickness: a ship driven into it at speed went 5–9 m through, lost contact and was thrown out again. Points of her skin are tested against the ground instead, solved together with friction, and the ground gives way when overloaded. Run ashore at 22 kn she stops within about 100 m with her bow some 4–5 m up, and lies still.
@@ -858,6 +865,31 @@ Before building anything whose real appearance or behaviour isn't certain, we se
 - **A folded end is crumpled, not cut:** it keeps 45 % of its strength, or the girder took it for severed and the bow fell off.
 - **1912** (`sim/Night1912.ts`): the approach, the orders and the turn are simulated. What the ice opened in her is the documented damage, so the sinking keeps its calibrated timeline.
 - **Under water at night** there is no light but hers and the lamp. The surface from below refracts what stands above it by following the bent ray through the depth buffer.
+
+### Session: how she goes down, and how she sounds (December 2026)
+- **Heavy, not floaty.** A sunken piece carries water along with it (added mass, half its displaced water, `ADDED_MASS`), and a foundered hull drags in every direction (`WRECK_DRAG`). Pieces fall about 7–8 m/s and never much over 12 m/s, even end-down (they reached 18.5 m/s). Heave and pitch drag act strip by strip, so pieces glide and do not fall like a leaf. The seabed contact and the deck-pancake check count the water carried along.
+- **The break, as survivors told it.** The double bottom lets go 10–15 s after she breaks (`DOUBLE_BOTTOM_ENDURANCE` 5). Until then the bow dragged the stern under "like a submarine". The way into the stern is choked by wreckage (`STERN_CHOKE`, not for a clean cut by the tools). So the stern settles back nearly level, floats on its own, rises on end and goes about 1.6 min after the break (history: about 2). A torn end drags hardest (`TORN_DRAG`), so the bow falls nose first and planes forward. The stern spins as it sinks, about a turn every 90 s, so it corkscrews down; its decks are pressed in and its sides burst on the way. In the 1912 run they lie about 590 m apart with the bow ahead (the wreck: about 600 m). She founders at 02:23 (history: 02:20).
+- **Checked against breaks made by hand** (sawn near the bow or stern, a clean cut amidships, a large blast, three pieces): all behave sensibly. Pieces with intact compartments float; pieces open at both ends sink.
+- **Funnel 1 falls before the break** (at 7° by the head with water over its base, not 14°). **Each funnel's smoke dies with its boiler rooms** (1 ← 6 and 5, 2 ← 4 and 3, 3 ← 2 and 1). **On the night of 1912 the ship's clock reads 23:40 at the strike** and runs with the time since. **No stars or rain under water.**
+- **Sound, all made in code:** ice scraping, crunching and breaking up; steady steam engines and turbine; screws; the bow cutting the water; one flooding sound for all the breaches (they no longer stack up into a roar). The triple-chime whistle was rebuilt: no crackle or warble as it dies away. Recordings were tried and dropped.
+
+### Next: dynamic water and a photoreal Ultra (starting next session)
+Both are for the higher settings only: no cheap stand-ins on High or Ultra. Low keeps today's water and look, and every preset stays playable.
+
+**1. Dynamic water** (built to the detailed plan in "Fluid water" above, in its order):
+- Sea round her (A): a GPU wave grid that she pushes aside, giving real bow waves, a Kelvin wake and stern waves. Waves reflect off her sides and break against her with spray.
+- Screws (B): cavitation from the blade-tip cavitation number. Bubble trails and the milky wake when going ahead or astern; thrust drops off when they race.
+- Water inside her (C): a shallow-water grid per flooded deck that pours in through the real damage, runs downhill as she tilts, sloshes and spills over bulkheads. Jets from the breaches. The amounts still come from `Flooding.ts`, so the calibrated timeline holds.
+- Done means: the 1912 scenario, speed trials and turning circle stay unchanged, and each preset stays within its GPU budget.
+
+**2. Photoreal graphics.** Right now Ultra looks like a toy. It should look like a film still.
+- **Anti-aliasing:** no jagged or shimmering edges on rails, rigging, masts or hull lines. Temporal AA, or MSAA plus a resolve, on High and Ultra; keep FXAA for Low. Thin geometry (wires, rails) gets coverage-aware lines so it does not flicker.
+- **Materials:** physically based steel with plate seams, rivet rows, weld and paint wear, rust streaks and soot, read as normal and roughness detail. Teak decks with planking and caulking. Glass that reflects. Higher texture resolution on Ultra.
+- **Light:** soft shadows of better quality (cascades, contact hardening), ambient occlusion (GTAO), screen-space reflections on the hull and in wet decks, a proper sky and sea reflection, a volumetric smoke and fog look, bloom from her lights.
+- **The sea:** finer detail on the surface, foam that follows the new wave grid, subsurface colour in the crests, a better underwater look.
+- **Model detail on Ultra:** smoother curves (more segments on the funnels, boats and rails), bevels on hard edges, and the higher-fidelity parts from item 9 of "Possible next work" if they fit.
+- **Research first** (working rule above): reference photographs of 1912 Olympic-class plating, paint and decks.
+- **Finally:** new screenshots for the README, taken once all of this is in.
 
 ---
 
@@ -887,3 +919,5 @@ Before building anything whose real appearance or behaviour isn't certain, we se
 9. **Settings:** a full menu for audio (a slider for each sound group), graphics, physics, controls, interface, accessibility and camera.
 10. **One ship only (user decision, after S1):** the Titanic is the only ship that will be modelled. Modelling one ship accurately from 2D references took many iterations, so the ship library (M11), NPC ships and other vessels are dropped. Effort goes into the Titanic's fidelity and into **performance**: every change is measured, and the frame rate is kept stable on mid-range GPUs.
 11. **Destruction sandbox (user decision, after S2):** the whole ship is breakable everywhere, as a sandbox to play with, through the same physics. Breakups are real rigid pieces with their own buoyancy and flooding, not voxels. A per-polygon (block-game) break isn't feasible at 1:1 with real flooding. The cap is 24 pieces of at least 6 m, with no wait between a break and its flooding.
+12. **Simulated water is costly (user decision, December 2026):** on by default only in the Ultra preset, with its own checkbox under custom graphics. Low to High keep the drawn water.
+13. **More ships, later (user decision, December 2026; reopens decision 10):** ships are to be built from pictures with the ship designer (`ui/ShipDesigner.ts`): flat starboard, port, plan, bow and stern views laid over or beside calibrated reference drawings, with live editing. Keep it free of anything Titanic-specific so another ship brings its own hull profile, openings and drawings. NPC ships sharing it need cheap levels of detail; performance first.

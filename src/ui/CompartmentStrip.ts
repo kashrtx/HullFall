@@ -18,14 +18,15 @@ export class CompartmentStrip {
     el.id = 'compartments'; el.className = 'ui-panel';
     el.innerHTML = `<style>
       #compartments{position:fixed;left:282px;right:344px;top:12px;max-width:980px;font-size:12px;padding:7px 10px 6px;user-select:none}
-      #compartments .row{display:flex;gap:2px;height:58px;align-items:stretch;border-radius:12px 12px 26px 18px;overflow:hidden}
+      #compartments .row{display:flex;gap:2px;height:58px;align-items:stretch;border-radius:8px 8px 14px 10px;overflow:hidden}
       #compartments .c{position:relative;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);cursor:pointer;overflow:hidden}
       #compartments .c.sel{outline:2px solid var(--ui-brass);outline-offset:-2px}
       #compartments .c.breach{border-color:#ff3b2f;box-shadow:inset 0 0 0 1px #ff3b2f}
       #compartments .c.spill .wt{background:#ff3b2f}
       #compartments .fill{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(#3aa0e8,#1b5f9a);transition:height .15s}
       #compartments .wt{position:absolute;left:0;right:0;height:2px;background:#ffd27a;opacity:.85}
-      #compartments .lab{position:absolute;left:1px;right:1px;bottom:4px;z-index:1;font-size:10.5px;line-height:1.1;text-align:center;text-shadow:0 1px 2px #000;pointer-events:none}
+      #compartments .lab{position:absolute;left:1px;right:1px;bottom:4px;z-index:1;font-size:10.5px;line-height:1.1;text-align:center;text-shadow:0 1px 2px #000;pointer-events:none;overflow-wrap:normal}
+      @media (max-width:1320px){#compartments .lab{font-size:9.5px}}
       #compartments .info{margin-top:5px;min-height:14px;color:var(--ui-text)}
       #compartments .hdr{display:flex;justify-content:space-between;gap:12px;margin-bottom:5px;color:var(--ui-dim);white-space:nowrap} #compartments .hdr span{overflow:hidden;text-overflow:ellipsis} #compartments .hdr b{font-weight:normal;color:var(--ui-brass)}
     </style>
@@ -42,6 +43,8 @@ export class CompartmentStrip {
       wt.style.bottom = `${(100 * c.watertightCapacity) / c.capacity}%`;
       const label = document.createElement('div'); label.className = 'lab';
       label.textContent = shortName(c.name);
+      // Never narrower than its longest word: the short end compartments clipped their names.
+      root.style.minWidth = `${Math.max(...shortName(c.name).split(' ').map((w) => w.length)) * 5.2 + 5}px`;
       root.append(fill, wt, label);
       root.title = `${c.name}\n${c.contents}`;
       root.addEventListener('click', () => { this.selected = c.index; this.onSelect(c.index); this.update(); });
@@ -80,5 +83,8 @@ function shortName(n: string) {
     .replace('Reciprocating engine room', 'Recip. engines')
     .replace('Electric engine room', 'Electric')
     .replace('Turbine room', 'Turbine')
-    .replace('No. ', '#');
+    .replace('No. ', '#')
+    .replace('Afterpeak', 'Aft peak')
+    .replace('Forepeak', 'Fore peak')
+    .replace('BR ', 'BR\u00a0');
 }

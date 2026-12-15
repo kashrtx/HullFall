@@ -26,6 +26,19 @@ export interface Crush {
   depth: number; radius: number;
   /** For a push given bit by bit: how deep it will go in all (the shape of the dent follows from that). */
   reach?: number;
+  /** How far behind the contact the structure is pushed along, less and less (m; 2.3 × the depth and 4 m more, if not given). */
+  back?: number;
+  /**
+   * Pressed flat against something (the ground): everything of her that is past the surface it stands at, `depth` beyond
+   * the point of contact along the push, is laid on that surface, and nothing behind it moves. However often it is given,
+   * nothing is pushed through her.
+   */
+  flat?: boolean;
+  /**
+   * The piece of her it was done to, by the ship-frame x it was built over: the field is the whole ship's, and a blow to one
+   * piece of a broken hull must not reach into the next.
+   */
+  xa?: number; xb?: number;
 }
 
 /** How deep a blow of `energy` J goes in over a contact `length` m long (a whole bottom resists more than a stem). */
@@ -48,12 +61,28 @@ export class CrumpleField {
    */
   crush(c: Crush) {
     if (!(c.depth > 1e-4)) return;
-    const g = CRUMPLE, d = this.data, D = Math.min(c.depth, MAX_PUSH), all = Math.max(D, Math.min(c.reach ?? 0, MAX_PUSH)), back = 2.3 * all + 4, wide = Math.max(c.radius, 4) + 0.8 * all;
+    const g = CRUMPLE, d = this.data, D = Math.min(c.depth, MAX_PUSH), all = Math.max(D, Math.min(c.reach ?? 0, MAX_PUSH)), back = c.back ?? 2.3 * all + 4, wide = Math.max(c.radius, 4) + 0.8 * all;
+    // (Up to the lattice node either side of the piece's ends, which the drawing of its end reads.)
+    const lo = (c.xa ?? -Infinity) - g.dx, hi = (c.xb ?? Infinity) + g.dx;
     let i = 0;
     for (let k = 0; k < g.nz; k++) for (let j = 0; j < g.ny; j++) for (let n = 0; n < g.nx; n++, i += 4) {
+      const bx = g.x0 + n * g.dx;
+      if (bx < lo || bx > hi) continue;
       // From where the node is now, so a second blow goes on from what the first one left.
       const rx = g.x0 + n * g.dx + d[i] - c.x, ry = g.y0 + j * g.dy + d[i + 1] - c.y, rz = g.z0 + k * g.dz + d[i + 2] - c.z;
       const s = rx * c.dx + ry * c.dy + rz * c.dz;
+      if (c.flat) {
+        if (s >= D) continue;
+        const ax = rx - s * c.dx, ay = ry - s * c.dy, az = rz - s * c.dz, r = Math.max(c.radius, 4), side = Math.exp(-(ax * ax + ay * ay + az * az) / (r * r));
+        if (side < 0.01) continue;
+        const u = (D - s) * side;
+        let x = d[i] + c.dx * u, y = d[i + 1] + c.dy * u, z = d[i + 2] + c.dz * u;
+        const len = Math.hypot(x, y, z);
+        if (len > MAX_PUSH) { const f = MAX_PUSH / len; x *= f; y *= f; z *= f; }
+        d[i] = x; d[i + 1] = y; d[i + 2] = z;
+        d[i + 3] = Math.min(1, d[i + 3] + Math.min(1, u / 3));
+        continue;
+      }
       if (s >= back) continue;
       const t = 1 - Math.max(0, s) / back;
       const ax = rx - s * c.dx, ay = ry - s * c.dy, az = rz - s * c.dz, side = Math.exp(-(ax * ax + ay * ay + az * az) / (wide * wide));
@@ -67,6 +96,16 @@ export class CrumpleField {
     }
     this.any = true;
     this.version++;
+  }
+
+  /** How buckled her structure is across the section built at x (0 … 1: the most of any part of it). */
+  buckledAt(x: number): number {
+    if (!this.any) return 0;
+    const g = CRUMPLE, n = Math.round((x - g.x0) / g.dx);
+    if (n < 0 || n >= g.nx) return 0;
+    let most = 0;
+    for (let k = 0; k < g.nz; k++) for (let j = 0; j < g.ny; j++) most = Math.max(most, this.data[((k * g.ny + j) * g.nx + n) * 4 + 3]);
+    return most;
   }
 
   /** Displacement (m) of the material built at p, with linear interpolation as the shaders do it. */

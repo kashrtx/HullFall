@@ -597,15 +597,17 @@ export class Effects {
     const windV = { x: -Math.cos(wd) * wind.speed, z: -Math.sin(wd) * wind.speed };
     const firing = (0.12 + 0.88 * pr.firing) * pr.steamAvailable;
     phys.p.funnels.forEach((f, idx) => {
-      if (!f.smoke || firing < 0.02 || this.funnelGone[idx]) return;
+      // Each funnel smokes only while the fires in its own two boiler rooms burn.
+      const fired = firing * (pr.fires[idx] ?? 1);
+      if (!f.smoke || fired < 0.02 || this.funnelGone[idx]) return;
       const top = phys.p.funnelTopHeight;
       const w = toWorld(f.x, top - 2, 0); // funnels[].x is already the raked top centre
-      const n = this.rate(`funnel${idx}`, 16 * firing, dt);
+      const n = this.rate(`funnel${idx}`, 16 * fired, dt);
       const fv = velAt(f.x);
       for (let i = 0; i < n; i++) {
         this.smoke.emit(w.x + (Math.random() - 0.5) * 3, w.y, w.z + (Math.random() - 0.5) * 3,
-          fv.x * 0.9, 3 + 2 * firing, fv.z * 0.9, 30 + Math.random() * 25, 8 + Math.random() * 3, 1.0 + Math.random() * 0.6,
-          0.35 + 0.3 * firing);
+          fv.x * 0.9, 3 + 2 * fired, fv.z * 0.9, 30 + Math.random() * 25, 8 + Math.random() * 3, 1.0 + Math.random() * 0.6,
+          0.35 + 0.3 * fired);
       }
     });
     this.smoke.update(dt, (t) => (t < 0.008 ? t / 0.008 : Math.pow(1 - t, 1.3)), null, 0.35, windV, 0.6);

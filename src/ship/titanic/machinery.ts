@@ -45,7 +45,7 @@ export const machinery = {
   propellers: {
     port:      { x: 12, y: 5.6, z: -9.9, diameter: 23.5 * FT, pitch: 35 * FT, blades: 3 },
     starboard: { x: 12, y: 5.6, z: 9.9,  diameter: 23.5 * FT, pitch: 35 * FT, blades: 3 },
-    centre:    { x: 2.6, y: 3.7, z: 0,   diameter: 17 * FT,   pitch: 14.5 * FT, blades: 3 },   // in the aperture, measured off [D]
+    centre:    { x: 1.4, y: 3.7, z: 0,   diameter: 17 * FT,   pitch: 14.5 * FT, blades: 3 },   // in the aperture, measured off [D]
   },
 
   // ---- Rudder [2P] ----

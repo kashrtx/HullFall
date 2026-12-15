@@ -9,8 +9,9 @@ import { AXIS, FunnelShape } from './FunnelShape';
  * Each funnel stands on its casing held by its guy wires. It is torn off when:
  *  - the ship (or the piece carrying it) leans so far that the guys and base can't hold the
  *    overhanging weight (≈ 32° from upright);
- *  - water comes over the boat deck at its base while she is trimmed down (≈ 14°): the flow and the
- *    weight together break the forward guys (funnel No. 1, 1912);
+ *  - water comes over the boat deck at its base while she is trimmed down (≈ 7° or more): the water running aft over
+ *    the deck and the weight together break the forward guys (funnel No. 1, 1912, as the bow went under and before
+ *    she broke);
  *  - its base goes down fast through the water (drag on the 20 m high, 7.5 m wide stack), or deep
  *    enough that the pressure crushes the casing;
  *  - the hull breaks close to it (the casing is torn open).
@@ -402,7 +403,7 @@ export class FunnelFall {
     let cause = '';
     if (breaks.some((bx) => Math.abs(k.x - bx) < 9)) cause = 'torn off as the hull broke beneath it';
     else if (tilt > 32 * s) cause = `toppled at ${tilt.toFixed(0)}°`;
-    else if (depth > 0.5 && tilt > 14 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
+    else if (depth > 0.5 && tilt > 7 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
     else if (depth > 0 && sink > 3.5 * s) cause = `dragged off going down at ${sink.toFixed(1)} m/s`;
     else if (depth > 30 * s) cause = `casing crushed ${depth.toFixed(0)} m down`;
     if (cause) this.tearOff(k, piece, cause, sink);

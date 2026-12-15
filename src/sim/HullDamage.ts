@@ -2,7 +2,7 @@ import { clamp, v3, type Vec3 } from '../core/math';
 import type { ParametricHull } from '../ship/HullForm';
 import type { FloodingSystem, Opening } from './Flooding';
 import type { CompartmentGeom } from './Compartments';
-import type { Crush } from './CrumpleField';
+import { CrumpleField, type Crush } from './CrumpleField';
 
 /**
  * Hull plating damage: the shell is divided into cells the size of Titanic's plates and every damage
@@ -184,7 +184,9 @@ export class HullDamage {
   totalLeakArea() { let a = 0; for (const c of this.cells) a += this.leakArea(c); return a; }
 
   /** The structure driven in as a whole at a point (a ramming, a strike on the bottom): see CrumpleField. */
-  crush(c: Crush) { this.emit({ type: 'crush', c }); }
+  crush(c: Crush) { this.field.crush(c); this.emit({ type: 'crush', c }); }
+  /** How far her structure has been crushed so far (the same field the drawing follows; the sea floor's contact reads it). */
+  readonly field = new CrumpleField();
 
   private emit(v: DamageVisual) { for (const f of this.onVisual) f(v); }
 
@@ -510,6 +512,7 @@ export class HullDamage {
     this.cutBins.clear();
     this.deckCut.clear();
     this.deckSlits = [];
+    this.field.reset();
     this.emit({ type: 'reset' });
   }
 }

@@ -24,7 +24,7 @@ export class WorldSounds {
   private wind: { gain: GainNode; bp: BiquadFilterNode };
   private rain: GainNode;
   private gustPhase = Math.random() * 100;
-  private scrapes = new Map<string, { em: Emitter; filt: BiquadFilterNode }>();
+  private scrapes = new Map<string, { em: Emitter; grind: GainNode; screech: GainNode; squeal: BiquadFilterNode; crackle: GainNode; pops: GainNode; wob: OscillatorNode }>();
 
   constructor(readonly audio: AudioEngine) {
     const ctx = audio.ctx;
@@ -33,11 +33,12 @@ export class WorldSounds {
       const src = audio.noiseSource(true, 0.8);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
       const gain = ctx.createGain(); gain.gain.value = 0;
-      src.connect(lp).connect(gain).connect(audio.groups.ambience);
+      const synth = ctx.createGain(); synth.connect(gain);
+      src.connect(lp).connect(synth);
       const hiss = audio.noiseSource(false, 1);
-      const hp = ctx.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 2500; hp.Q.value = 0.3;
-      const hg = ctx.createGain(); hg.gain.value = 0.08;
-      hiss.connect(hp).connect(hg).connect(gain);
+      const hp = ctx.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 1200; hp.Q.value = 0.4;
+      const hg = ctx.createGain(); hg.gain.value = 0.04;
+      hiss.connect(hp).connect(hg).connect(synth);
       this.sea = { gain, lp };
     }
     // Wind: band-passed noise whose centre and level gust.
@@ -62,7 +63,7 @@ export class WorldSounds {
     const t = this.audio.ctx.currentTime;
     // Louder close to the water; calm water still laps (the 1912 night was famously silent and flat).
     const near = clamp(1 - Math.log10(Math.max(1, cameraHeight)) / 3.2, 0.12, 1);
-    const sea = (0.05 + Math.min(1, hs / 4) * 0.9) * near;
+    const sea = (0.04 + Math.min(1, hs / 4) * 0.5) * near;
     this.sea.gain.gain.setTargetAtTime(sea, t, 0.5);
     this.sea.lp.frequency.setTargetAtTime(300 + Math.min(hs, 8) * 120, t, 0.5);
     this.gustPhase += dt;
@@ -160,23 +161,102 @@ export class WorldSounds {
     setTimeout(() => em.input.disconnect(), 32000);
   }
 
-  /** Continuous scraping/grinding (ice along the hull). Call every frame while in contact; 0 stops it. */
+  /**
+   * Ice along the hull, continuous while they touch (call every frame; 0 stops it): the ice grinding and splintering, the
+   * plating shrieking and groaning as it is dragged over it in stick-slip, and rivet heads snapping off.
+   */
   scrape(id: string, pos: P3, intensity: number) {
     if (!this.audio.running) return;
+    const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
     let s = this.scrapes.get(id);
     if (!s) {
-      const ctx = this.audio.ctx;
-      const em = new Emitter(this.audio, 'collisions', { refDistance: 15, rolloff: 1.2, maxDistance: 5000 });
-      const src = this.audio.noiseSource(true, 1.8);
-      const filt = ctx.createBiquadFilter(); filt.type = 'bandpass'; filt.frequency.value = 600; filt.Q.value = 0.9;
-      src.connect(filt).connect(em.input);
-      s = { em, filt };
+      const em = new Emitter(a, 'collisions', { refDistance: 30, rolloff: 1, maxDistance: 8000 });
+      const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; g.connect(em.input); return g; };
+      // Grinding: the bulk of it, low and rough.
+      const grind = gain();
+      const gl = ctx.createBiquadFilter(); gl.type = 'lowpass'; gl.frequency.value = 420;
+      a.noiseSource(true, 1.6).connect(gl).connect(grind);
+      // The plating: a narrow shriek that wanders in pitch and catches and lets go.
+      const screech = gain(), squeal = ctx.createBiquadFilter(); squeal.type = 'bandpass'; squeal.frequency.value = 800; squeal.Q.value = 3.5;
+      const sg = ctx.createGain(); sg.gain.value = 0.5;
+      a.noiseSource(false, 1).connect(squeal).connect(sg).connect(screech);
+      const wob = ctx.createOscillator(); wob.frequency.value = 2.5;
+      const wg = ctx.createGain(); wg.gain.value = 0.25;
+      wob.connect(wg).connect(sg.gain); wob.start();
+      const groan = ctx.createBiquadFilter(); groan.type = 'bandpass'; groan.frequency.value = 190; groan.Q.value = 6;
+      a.noiseSource(true, 1).connect(groan).connect(screech);
+      // Ice splintering: a rain of sharp cracks.
+      const crackle = gain(), ch = ctx.createBiquadFilter(); ch.type = 'lowpass'; ch.frequency.value = 2200;
+      a.loop(a.sparse(25, 25)).connect(ch).connect(crackle);
+      // Rivets: a few hard metallic pings a second.
+      const pops = gain();
+      const pl = ctx.createBiquadFilter(); pl.type = 'lowpass'; pl.frequency.value = 2000;
+      a.loop(a.sparse(3, 30, 1300)).connect(pl).connect(pops);
+      s = { em, grind, screech, squeal, crackle, pops, wob };
       this.scrapes.set(id, s);
-      if (intensity > 0) this.audio.caption('[Ice grinding along the hull]', 3);
     }
+    if (intensity > 0 && s.grind.gain.value < 0.05) this.audio.caption('[Ice grinding along the hull, plating shrieking, rivets popping]', 3);
+    const k = clamp(intensity, 0, 1.5);
     s.em.setPosition(pos);
-    s.em.setLevel(clamp(intensity, 0, 1.5));
-    s.filt.frequency.setTargetAtTime(300 + intensity * 900, this.audio.ctx.currentTime, 0.1);
+    s.em.setLevel(k > 0 ? 1 : 0, 0.05);
+    s.grind.gain.setTargetAtTime(0.9 * k, t, 0.12);
+    s.screech.gain.setTargetAtTime(0.3 * k, t, 0.2);
+    s.squeal.frequency.setTargetAtTime(650 + 250 * Math.random() + 150 * k, t, 0.4);
+    s.wob.frequency.setTargetAtTime(1.5 + 2.5 * Math.random(), t, 0.6);
+    s.crackle.gain.setTargetAtTime(0.4 * k, t, 0.1);
+    s.pops.gain.setTargetAtTime(0.15 * Math.min(1, k), t, 0.1);
+  }
+
+  /**
+   * Ice giving way against steel: a heavy thud, a spray of cracks as it splinters, and the lumps knocked off it falling
+   * into the sea, or onto her deck (`deck`), with a dull clatter.
+   */
+  iceCrunch(pos: P3, energyJ: number, deck: boolean, listener?: P3) {
+    if (!this.audio.running) return;
+    const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
+    const em = new Emitter(a, 'collisions', { refDistance: 30, rolloff: 1, maxDistance: 15000, propagationDelay: true });
+    em.setPosition(pos, listener); em.setLevel(1, 0.001);
+    const loud = clamp(Math.log10(Math.max(energyJ, 10)) / 9, 0.15, 1.2);
+    const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
+      src.connect(g).connect(em.input);
+    };
+    // Thud.
+    const thud = a.noiseSource(true, 0.7), tl = ctx.createBiquadFilter(); tl.type = 'lowpass'; tl.frequency.value = 260;
+    env(thud.connect(tl), 0, loud * 1.2, 0.02, 0.5 + loud * 0.6); thud.stop(t + 2);
+    // Cracks.
+    const cr = a.loop(a.sparse(30, 25), 0.9 + 0.2 * Math.random()), ch = ctx.createBiquadFilter(); ch.type = 'lowpass'; ch.frequency.value = 2400;
+    env(cr.connect(ch), 0.01, loud * 0.6, 0.03, 0.6 + loud); cr.stop(t + 3);
+    // Lumps falling: into the sea (splashes) or onto the deck (clatter).
+    if (loud > 0.4) {
+      const f = a.loop(a.sparse(deck ? 10 : 8, deck ? 40 : 90), 1), fb = ctx.createBiquadFilter();
+      fb.type = deck ? 'lowpass' : 'bandpass'; fb.frequency.value = deck ? 700 : 1100; fb.Q.value = 0.6;
+      env(f.connect(fb), 0.5 + 0.4 * Math.random(), loud * 0.8, 0.1, 1.4); f.stop(t + 4);
+    }
+    setTimeout(() => em.input.disconnect(), 35000);
+  }
+
+  /** A berg (or a big piece of one) breaking apart: a deep crack, the roar of it going, then the pieces into the sea. */
+  iceBreakup(pos: P3, size: number, listener?: P3) {
+    if (!this.audio.running) return;
+    const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
+    const em = new Emitter(a, 'collisions', { refDistance: 60, rolloff: 1, maxDistance: 20000, propagationDelay: true });
+    em.setPosition(pos, listener); em.setLevel(1, 0.001);
+    const k = clamp(0.5 + size / 30, 0.5, 1.5);
+    const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
+      src.connect(g).connect(em.input);
+    };
+    const crack = a.noiseSource(false, 1), cl = ctx.createBiquadFilter(); cl.type = 'lowpass'; cl.frequency.value = 2200;
+    env(crack.connect(cl), 0, k * 0.7, 0.01, 0.35); crack.stop(t + 0.5);
+    const roar = a.noiseSource(true, 0.5), rl = ctx.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 220;
+    env(roar.connect(rl), 0.05, k * 1.8, 0.3, 2.5 + k); roar.stop(t + 6);
+    const cr = a.loop(a.sparse(25, 30)), ch = ctx.createBiquadFilter(); ch.type = 'lowpass'; ch.frequency.value = 2200;
+    env(cr.connect(ch), 0, k * 0.5, 0.08, 2.2); cr.stop(t + 3);
+    const sp = a.loop(a.sparse(6, 160)), sb = ctx.createBiquadFilter(); sb.type = 'bandpass'; sb.frequency.value = 900; sb.Q.value = 0.5;
+    env(sp.connect(sb), 1.0, k * 1.1, 0.4, 3.5); sp.stop(t + 6);
+    this.audio.caption('[Ice cracks and breaks away, crashing into the sea]', 3);
+    setTimeout(() => em.input.disconnect(), 40000);
   }
 
   /** A horn/whistle for another ship. Larger ships → lower pitch (COLREG Annex III: 70–200 Hz for ≥ 200 m). */

@@ -4,15 +4,32 @@ import * as TSL from 'three/tsl';
 import type { HullProfile } from '../../ship/HullProfile';
 import type { Exterior } from '../../ship/titanic/exterior';
 import { darkness, reflectionMask, shipLights } from './ShipMaterials';
-import { hullOpenings } from '../../ship/titanic/openings';
+import { hullOpenings, sternSidelights, type OpeningRow } from '../../ship/titanic/openings';
 import { noiseMap, rippleNormalMap } from '../Textures';
 import { waterLight } from '../../world/WaterLight';
+import { APERTURE } from '../../ship/HullForm';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const {
   abs, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
   modelWorldMatrix, normalLocal, normalize, positionGeometry, positionWorld, select, smoothstep, sqrt, step, texture, vec2, vec3, vec4,
 } = TSL as any;
+
+const openingFills = new Set<(rows: readonly OpeningRow[]) => void>();
+/** Redraw every hull's sidelights and windows from these rows (the ship designer edits them live). */
+export function setHullOpenings(rows: readonly OpeningRow[]) { for (const f of openingFills) f(rows); }
+
+/**
+ * Where each opening of a row is drawn: its height above the gilt line (top of the black paint). Each row runs
+ * true at its own level, so the sidelights line up as they do on her; the B-deck windows keep their distance
+ * below A deck, which rises less than the gilt line.
+ */
+export function openingHeights(prof: HullProfile, row: OpeningRow): (o: readonly [number, number]) => number {
+  if (row.name === 'B') return (o) => prof.aDeckY(o[0]) - 0.98 - prof.blackTopY(o[0]);   // centres 3.55 m over the gilt amidships (Brady)
+  if (row.exact) return (o) => o[1];
+  const ys = row.at.map((o) => o[1]).sort((a, b) => a - b), level = ys[ys.length >> 1];
+  return () => level;
+}
 
 /** Damage texture layout (see render/HullDamageView.ts). */
 export interface DamageMap { texture: THREE.Texture; xMin: number; xMax: number; yMax: number }
@@ -168,7 +185,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const inBow = step(0, bu).mul(step(bu, 1)).mul(step(0, bv)).mul(step(bv, 1)).mul(select(side, float(1), float(0)));
   let letters: any = texture(nameTex, vec2(bu, bv)).r.mul(inBow);
   const aft = n0.x.lessThan(-0.3).and(x.lessThan(xS + 8));
-  const sTop = float(ex.deck.B + prof.sheer(xS)).sub(1.9);
+  // In the black just under the gilt line, LIVERPOOL below it (photographs of the counter).
+  const sTop = float(prof.blackTopY(xS) - ex.livery.giltWidth - 0.58);
   const su = z.add(5.2).div(10.4), sv = y.sub(sTop).div(0.75).add(0.5);
   const inStern = step(0, su).mul(step(su, 1)).mul(step(0, sv)).mul(step(sv, 1)).mul(select(aft, float(1), float(0)));
   letters = max(letters, texture(nameTex, vec2(su, sv)).r.mul(inStern));
@@ -183,25 +201,27 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // the gilt line, half-width and half-height (0 for a round sidelight). Nine fetches a fragment.
   const NB = 4096, NS = hullOpenings.length;
   const od = new Float32Array(NB * NS * 4);
-  hullOpenings.forEach((row, sIdx) => {
-    let j = 0;
-    // Each row runs true: measured one by one off the drawing, the openings wandered a few inches up and
-    // down. The few that really are on another level (more than a foot off the row's own) stay there. The
-    // B-deck windows keep their distance from A deck above them, which rises less than the gilt line.
-    const ys = row.at.map((o) => o[1]).sort((a, b) => a - b), level = ys[ys.length >> 1];
-    const heightOf = (o: readonly [number, number]) => row.name === 'B' ? prof.aDeckY(o[0]) - 1.28 - prof.blackTopY(o[0]) : Math.abs(o[1] - level) < 0.32 ? level : o[1];
-    for (let i = 0; i < NB; i++) {
-      const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
-      while (j + 1 < row.at.length && Math.abs(row.at[j + 1][0] - xb) <= Math.abs(row.at[j][0] - xb)) j++;
-      const o = row.at[j];
-      if (!o || Math.abs(o[0] - xb) > 1.5) continue;
-      const k = (sIdx * NB + i) * 4;
-      od[k] = o[0]; od[k + 1] = heightOf(o); od[k + 2] = row.hw; od[k + 3] = row.hh;
-    }
-  });
+  const fill = (rows: readonly OpeningRow[]) => {
+    od.fill(0);
+    rows.slice(0, NS).forEach((row, sIdx) => {
+      const heightOf = openingHeights(prof, row);
+      let j = 0;
+      const at = [...row.at].sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < NB; i++) {
+        const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
+        while (j + 1 < at.length && Math.abs(at[j + 1][0] - xb) <= Math.abs(at[j][0] - xb)) j++;
+        const o = at[j];
+        if (!o || Math.abs(o[0] - xb) > 1.5) continue;
+        const k = (sIdx * NB + i) * 4;
+        od[k] = o[0]; od[k + 1] = heightOf(o); od[k + 2] = row.hw; od[k + 3] = row.hh;
+      }
+    });
+  };
+  fill(hullOpenings);
   const openTex = new THREE.DataTexture(od, NB, NS, THREE.RGBAFormat, THREE.FloatType);
   openTex.magFilter = openTex.minFilter = THREE.NearestFilter;
   openTex.needsUpdate = true;
+  openingFills.add((rows) => { fill(rows); openTex.needsUpdate = true; });
   let glass: any = float(0), rim: any = float(0);
   const aaO = px.mul(0.8).add(1e-4);
   const rimOn = clamp(float(1).sub(px.div(0.03)), 0, 1);
@@ -218,6 +238,24 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     const isRect = step(0.01, o.w);
     glass = max(glass, mix(mRound, mRect, isRect).mul(has));
     rim = max(rim, rRound.mul(isRect.oneMinus()).mul(has));
+  }
+  // Round the counter: placed in 3D on the shell, so they stay round where it turns aft.
+  {
+    const S = sternSidelights, yS = (xx: number) => prof.blackTopY(xx) + S.dy;
+    const x0 = prof.hull.xAftEnd(yS(xS)), pts: [number, number, number][] = [];
+    let arc = 0, px = x0, pz = 0, k = 0;
+    for (let xx = x0 + 0.005; xx < 2 && k < S.arc.length; xx += 0.005) {
+      const zz = prof.hull.halfBreadth(xx, yS(xx));
+      arc += Math.hypot(xx - px, zz - pz); px = xx; pz = zz;
+      if (arc >= S.arc[k]) { pts.push([xx, yS(xx), zz]); k++; }
+    }
+    const az = abs(z);
+    for (const [ox, oy, oz] of pts) {
+      const d = length(vec3(x.sub(ox), y.sub(oy), az.sub(oz)));
+      const m = smoothstep(aaO.add(S.r), float(S.r).sub(aaO), d);
+      glass = max(glass, m);
+      rim = max(rim, smoothstep(aaO.add(S.r + 0.05), float(S.r + 0.05).sub(aaO), d).sub(m).mul(rimOn));
+    }
   }
   c = mix(c, color(0x0b1013), glass);
   c = mix(c, color(0x9a7a3e), rim);
@@ -284,9 +322,9 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // which the centre screw turns (tall, round-cornered; H&W photos H1511/H1514). Cut in the shader:
   // the offsets-based shell (shared with the physics) keeps its solid skeg.
   // Screw aperture between the stern post and the propeller post, measured off [D]:
-  // x 0.5–4.3 m, y 0.85–6.55 m (the sole piece below it), corners rounded 0.9 m.
-  const ap = TSL.vec2(x.sub(2.4).abs().sub(1.0), y.sub(3.7).abs().sub(1.95)).max(0).length()
-    .add(TSL.max(x.sub(2.4).abs().sub(1.0), y.sub(3.7).abs().sub(1.95)).min(0)).sub(0.9);
+  // APERTURE (x -0.6–3.2 m, y 0.95–6.85 m, the sole piece below it), corners rounded.
+  const A = APERTURE, ax = x.sub(A.x).abs().sub(A.hx - A.r), ay = y.sub(A.y).abs().sub(A.hy - A.r);
+  const ap = TSL.vec2(ax, ay).max(0).length().add(TSL.max(ax, ay).min(0)).sub(A.r);
   const inAperture = ap.lessThan(0).and(z.abs().lessThan(2.2));
   hullMat.maskNode = reflectionMask().and(inAperture.not());
   return hullMat;

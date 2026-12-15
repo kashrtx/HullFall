@@ -71,7 +71,7 @@ export interface ShipStateMsg {
   cells: CellState[] | null;
   totalEnergy: number;
   girder: Record<string, number | boolean | Float64Array>;
-  prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; thrust: { port: number; starboard: number; centre: number } };
+  prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; fires: number[]; thrust: { port: number; starboard: number; centre: number } };
   ship: { boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
   pullForces: [number, number][];
   /** Icebergs and mines (null: there are none). */
@@ -143,7 +143,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     })) : null,
     totalEnergy: phys.damage.totalEnergy,
     girder,
-    prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, thrust: pr.thrust },
+    prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, fires: [...pr.fires], thrust: pr.thrust },
     ship: { boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
     pullForces: phys.pulls.map((p) => [p.id, p.force]),
     obstacles: phys.obstacles.state(),
@@ -241,7 +241,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
 
   const pr = phys.propulsion;
   for (const side of Object.keys(pr.engines) as (keyof typeof pr.engines)[]) Object.assign(pr.engines[side], s.prop.engines[side]);
-  pr.turbineRpm = s.prop.turbineRpm; pr.rudderAngle = s.prop.rudderAngle; pr.steamAvailable = s.prop.steamAvailable;
+  pr.turbineRpm = s.prop.turbineRpm; pr.rudderAngle = s.prop.rudderAngle; pr.steamAvailable = s.prop.steamAvailable; pr.fires = s.prop.fires;
   Object.assign(pr.thrust, s.prop.thrust);
 
   phys.boilerPressure = s.ship.boilerPressure;

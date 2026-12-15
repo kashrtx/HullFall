@@ -108,10 +108,9 @@ export class ShipEntity {
     this.partRoots = vis.funnels;
     this.damageView.attach(this.hullMesh);
     const prof = this.phys.profile, ex = prof.ex, bd = ex.boatDeck;
-    const boatTop = ex.deck.boat + prof.sheer((bd.xFwd + bd.xAft) / 2);
     this.funnels = new FunnelFall(vis.funnels, {
       // Over the superstructure the boat deck is the top (full width); elsewhere the weather deck.
-      deckTop: (x) => (x >= bd.xAft && x <= bd.xFwd ? boatTop : Math.max(prof.deckY(x), prof.topY(x) - 1)),
+      deckTop: (x) => (x >= bd.xAft && x <= bd.xFwd ? prof.boatDeckY(x) : Math.max(prof.deckY(x), prof.topY(x) - 1)),
       halfBreadth: (x, y) => prof.hb(x, y),
       xMin: this.shipX0, xMax: p.lengthBP,
     });
@@ -325,10 +324,16 @@ export class ShipEntity {
     this.fittings.warm(true, this.group);
     const edge = this.torn.build(this.phys.hull, this.p.lengthBP / 2, 1, 1);
     g.add(edge);
+    // Every mesh of every copy, whatever the loading-screen camera can see: a part outside its view
+    // (the screws and rudder, the far end) was culled here and built at the break instead, on the
+    // first frame that showed it (seconds on a cold shader cache, with the game stalled meanwhile).
+    const culled: THREE.Object3D[] = [];
+    for (const root of [this.group, ...spare]) root.traverse((o) => { if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); } });
     try {
       await draw();   // a real frame: shadow, reflection and post-processing passes build their variants too
       await this.cutaway.warmUp(draw);
     } finally {
+      for (const o of culled) o.frustumCulled = true;
       edge.visible = false;   // kept (hidden): its geometry layout is the one the break's fringes use
       for (const sg of spare) sg.visible = false;
       this.funnels.warm(false, this.group);

@@ -142,7 +142,7 @@ export class SettingsMenu {
       case 'world': {
         const n = document.createElement('button'); n.className = 'key'; n.textContent = 'Start';
         n.addEventListener('click', () => { this.toggle(false); this.onNight1912?.(); });
-        row('Re-enact 14 April 1912', 'From a minute before the collision: the berg is sighted, she turns too late, and it opens the six compartments it opened. Left alone she founders in about 2 h 40 min (speed up time in the sandbox panel)', n);
+        row('Play out 14 April 1912', 'A loose re-creation from a minute before the collision: the berg is sighted, she turns too late, and the ice opens six compartments, as it did in 1912. Left alone she founders in about 2 h 40 min here; the model is an approximation and can differ from history (speed up time in the sandbox panel)', n);
         select('world', 'kind', 'Sea floor', [['flat', 'Flat'], ['dunes', 'Dunes'], ['hills', 'Hills'], ['ridges', 'Ridges'], ['canyon', 'Canyon'], ['seamounts', 'Seamounts']], 'The depth is in the sandbox panel (Seabed & land)');
         slider('world', 'relief', 'Relief', 0, 1, 0.01, 'How far hills and valleys rise above and fall below the plain');
         slider('world', 'roughness', 'Roughness', 0, 1, 0.01, 'Smooth, or broken up into knolls, gullies and boulders');

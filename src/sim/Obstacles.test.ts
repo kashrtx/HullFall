@@ -74,7 +74,7 @@ describe('icebergs', () => {
     night.onEvent = (e) => seen.push(e);
     night.start(0);
     run(90, () => night.update(now()));
-    expect(seen.slice(0, 3)).toEqual(['sighted', 'order', 'struck']);
+    expect(seen.slice(0, 4)).toEqual(['sighted', 'order', 'port', 'struck']);
     expect(new Set(ship.flooding.openings.filter((o) => /Iceberg/.test(o.label)).map((o) => o.compartment)).size).toBe(6);
     expect(ship.segments.length).toBe(1);
     expect(ship.telemetry(0).speedKn).toBeGreaterThan(5);

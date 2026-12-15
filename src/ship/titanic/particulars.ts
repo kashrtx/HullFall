@@ -32,7 +32,6 @@ export const titanic = {
   sheerForward: 1.9,                    // rise of deck at FP above midship — estimate
   sheerAft: 0.9,                        // rise of deck at AP — estimate
   bilgeRadius: 2.4,                     // estimate
-  forefootRadius: 7.0,                  // rounding of the straight stem into the keel — estimate
   counterKnuckleHeight: 10.9,           // where the counter stern starts overhanging — estimate
   parallelMidbodyAft: 0.33,             // fraction of LBP from AP — estimate
   parallelMidbodyFwd: 0.6,              // fraction of LBP from AP — estimate

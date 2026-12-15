@@ -624,7 +624,8 @@ export class Fittings {
       }
     };
     for (const b of this.debris.bodies) {
-      if (b.wire || b.inside) continue;
+      // Loose deck plating (blown off a deck) has no cut groups of its own: not a target.
+      if (b.wire || b.inside || !b.payload) continue;
       const { group: g, label } = b.payload as Payload;
       wreck(b.obj.matrix, g.box, g.comps.map((c) => [c.key, c.data] as [string, Float32Array]), label, null, g, b);
     }

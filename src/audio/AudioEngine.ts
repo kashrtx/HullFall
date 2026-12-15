@@ -28,8 +28,9 @@ export class AudioEngine {
     this.limiter.threshold.value = -6;
     this.limiter.knee.value = 6;
     this.limiter.ratio.value = 12;
-    this.limiter.attack.value = 0.003;
-    this.limiter.release.value = 0.25;
+    // (Slower than one cycle of a deep note: a limiter faster than the wave chops it, and that crackles.)
+    this.limiter.attack.value = 0.02;
+    this.limiter.release.value = 0.35;
     this.underwater = this.ctx.createBiquadFilter();
     this.underwater.type = 'lowpass';
     this.underwater.frequency.value = 20000;
@@ -49,6 +50,13 @@ export class AudioEngine {
       last = (last + 0.02 * w[i]) / 1.02;
       b[i] = last * 3.5;
     }
+    // Seamless loops: the brown noise wanders, so its end lies far from its start, and every pass of the loop clicked.
+    // Fade the last 50 ms into the first.
+    const fade = Math.round(this.ctx.sampleRate * 0.05);
+    for (const d of [w, b]) for (let i = 0; i < fade; i++) {
+      const a = i / fade, j = len - fade + i;
+      d[j] = d[j] * (1 - a) + d[i] * a;
+    }
 
     settings.onChange((d) => this.applySettings(d));
     document.addEventListener('visibilitychange', () => {
@@ -61,6 +69,7 @@ export class AudioEngine {
   }
 
   get running() { return this.ctx.state === 'running'; }
+
 
   applySettings(d: SettingsData) {
     const t = this.ctx.currentTime;
@@ -90,6 +99,44 @@ export class AudioEngine {
   setUnderwater(depth: number) {
     const f = depth > 0 ? Math.max(300, 1400 * Math.exp(-depth / 20)) : 20000;
     this.underwater.frequency.setTargetAtTime(f, this.ctx.currentTime, 0.08);
+  }
+
+  private sparseCache = new Map<string, AudioBuffer>();
+  /**
+   * A 4 s loop of separate grains: `perSecond` short bursts of noise, each dying away over `ms`, at random times and
+   * strengths. Ice cracking, rivets popping, bubbles bursting: many small events rather than one steady hiss.
+   */
+  sparse(perSecond: number, ms: number, ring = 0): AudioBuffer {
+    const key = `${perSecond}/${ms}/${ring}`;
+    let b = this.sparseCache.get(key);
+    if (b) return b;
+    const rate = this.ctx.sampleRate, len = rate * 4;
+    b = this.ctx.createBuffer(1, len, rate);
+    const d = b.getChannelData(0), n = Math.round(perSecond * 4), tail = Math.round((rate * ms) / 1000) * 4;
+    // Each grain eases in over a few milliseconds (a grain that starts at full strength is a click), and noise grains are
+    // smoothed, so the whole reads as texture, not static.
+    const rise = Math.max(1, Math.round(rate * Math.min(0.004, ms / 2000)));
+    for (let k = 0; k < n; k++) {
+      const at = Math.floor(Math.random() * len), amp = 0.25 + 0.75 * Math.random() ** 2, f = ring * (0.8 + 0.4 * Math.random());
+      let sm = 0;
+      for (let i = 0; i < tail; i++) {
+        const e = Math.exp((-i * 1000) / (rate * ms)) * Math.min(1, i / rise);
+        sm += 0.35 * (Math.random() * 2 - 1 - sm);
+        // A ringing grain glides up a little, as a bubble does.
+        const v = ring ? Math.sin((2 * Math.PI * f * i * (1 + (0.3 * i) / tail)) / rate) : sm * 1.8;
+        d[(at + i) % len] += amp * e * v;
+      }
+    }
+    this.sparseCache.set(key, b);
+    return b;
+  }
+
+  /** Play a buffer in a loop (from a random point). */
+  loop(buf: AudioBuffer, rate = 1): AudioBufferSourceNode {
+    const s = this.ctx.createBufferSource();
+    s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
+    s.start(this.ctx.currentTime, Math.random() * buf.duration);
+    return s;
   }
 
   noiseSource(brown = false, rate = 1): AudioBufferSourceNode {

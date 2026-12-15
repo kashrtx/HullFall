@@ -2,7 +2,7 @@ import { machinery } from '../ship/titanic/machinery';
 import * as THREE from 'three/webgpu';
 import { color, positionLocal, select } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { ParametricHull } from '../ship/HullForm';
+import { APERTURE, ParametricHull, STERN_POST_X } from '../ship/HullForm';
 import type { HullProfile } from '../ship/HullProfile';
 import type { TriMesh } from '../ship/HullMesh';
 import type { ShipParticulars } from '../ship/titanic/particulars';
@@ -51,7 +51,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   rudderMat.colorNode = select(positionLocal.y.add(RUDDER_Y).lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
   rudderMat.maskNode = reflectionMask();
   const rudder = new THREE.Mesh(rudderGeometry(), rudderMat);
-  rudder.position.set(-0.2, RUDDER_Y, 0);
+  rudder.position.set(STERN_POST_X - 0.45, RUDDER_Y, 0);   // stock just abaft the post [D]
   rudder.castShadow = true;
   group.add(rudder);
   // Shaft bossings: the shell plating swept out round the wing shafts to carry the screws.
@@ -87,7 +87,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   };
   const P = machinery.propellers;
   const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp(P.centre) };
-  // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 4.3 m) into the screw's
+  // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 3.2 m) into the screw's
   // boss, the post swelling round it, and the opening it turns in plated all round.
   {
     const c = P.centre, shaftMat = new THREE.MeshStandardNodeMaterial({ color: 0x2a2826, roughness: 0.5, metalness: 0.8 });
@@ -96,7 +96,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     shaft.position.set(c.x + 1.9, c.y, 0);
     group.add(shaft);
     const ring = new THREE.Mesh(new THREE.LatheGeometry([[0.3, 0], [0.72, 0], [0.86, 0.12], [0.9, 0.5], [0.9, 2], [0.8, 4], [0.6, 6]].map(([r, y]) => new THREE.Vector2(r, y)), 24).rotateZ(-Math.PI / 2), bossMat);
-    ring.position.set(4.05, c.y, 0);
+    ring.position.set(APERTURE.x + APERTURE.hx - 0.25, c.y, 0);
     ring.castShadow = true;
     group.add(ring);
     group.add(new THREE.Mesh(apertureWalls(hull), bossMat));
@@ -120,7 +120,7 @@ type Wreckable = 'starboard' | 'port' | 'centre' | 'rudder';
 export interface OwnPart { mesh: THREE.Mesh; label: string; what: Wreckable | null; anchor: (x: number, y: number, z: number) => boolean }
 
 /** The screw aperture in the deadwood: centre and half sizes (m), corner radius. The shell shader cuts the same opening. */
-export const APERTURE = { x: 2.4, y: 3.7, hx: 1.9, hy: 2.85, r: 0.9 };
+export { APERTURE };
 
 export function inAperture(x: number, y: number) {
   const A = APERTURE, qx = Math.abs(x - A.x) - A.hx + A.r, qy = Math.abs(y - A.y) - A.hy + A.r;
@@ -230,20 +230,26 @@ function propBladeGeometry(R: number, pitch: number, blades: number): THREE.Buff
 }
 
 /** Rudder in its own frame: stock (pivot) at x = 0, blade aft (−x), y from −6.75 to +6.75. */
-const RUDDER_H = 16.9, RUDDER_Y = 0.7 + RUDDER_H / 2;   // blade centre above the keel
+const RUDDER_H = 17.5, RUDDER_Y = 0.7 + RUDDER_H / 2;   // blade centre above the keel
 
 function rudderGeometry(): THREE.BufferGeometry {
   // Blade from just above the sole (0.7 m) right up under the counter's knuckle (17.6 m): the
-  // rudder was 78 ft 8 in overall with its stock, 15 ft 3 in wide. Its aft edge carries the line of
-  // the counter's incline on down (Brady elevations): ≈0.9 m aft of the stock under the counter,
-  // swelling steadily to the full 4.65 m about 5 m above the keel, then rounding into the sole.
+  // rudder was 78 ft 8 in overall with its stock, 15 ft 3 in wide. Its aft edge, measured off the full
+  // scale elevation [D], rakes out in a straight line from ≈0.6 m aft of the stock under the counter
+  // to the full ≈4.7 m about 7 m above the keel, then rounds in to the sole.
   const H = RUDDER_H, yb = -H / 2, yt = H / 2;
-  const t0 = (5 - 0.7) / H;
-  const w = (t: number) => t < t0 ? 1.8 + 2.85 * Math.sqrt(Math.max(0, 1 - ((t0 - t) / t0) ** 2))
-    : 0.9 + 3.75 * (1 - ((t - t0) / (1 - t0)) ** 2.6);
+  const EDGE = [[0.7, 0.35], [0.86, 1.0], [1.43, 2.43], [2.0, 3.14], [2.57, 3.57], [3.71, 4.14], [4.85, 4.45],
+    [6.0, 4.66], [7.1, 4.7], [8.3, 4.55], [9.4, 4.28], [10.6, 3.86], [11.7, 3.4], [12.85, 2.88], [14.0, 2.35],
+    [15.1, 1.82], [16.3, 1.22], [17.6, 0.6], [18.2, 0.45]];
+  const w = (t: number) => {
+    const y = 0.7 + t * H;
+    let i = 1; while (i < EDGE.length - 1 && EDGE[i][0] < y) i++;
+    const [y0, w0] = EDGE[i - 1], [y1, w1] = EDGE[i];
+    return w0 + ((y - y0) / (y1 - y0)) * (w1 - w0);
+  };
   const shape = new THREE.Shape();
   shape.moveTo(0, yt);
-  for (let i = 40; i >= 0; i--) { const t = i / 40; shape.lineTo(-w(t), yb + t * H); }
+  for (let i = 80; i >= 0; i--) { const t = i / 80; shape.lineTo(-w(t), yb + t * H); }
   shape.lineTo(0, yb);
   shape.lineTo(0, yt);
   const parts: THREE.BufferGeometry[] = [];
@@ -251,6 +257,16 @@ function rudderGeometry(): THREE.BufferGeometry {
     .translate(0, 0, -0.225));
   for (const t of [0.05, 0.21, 0.37, 0.53, 0.69, 0.85]) {
     parts.push(new THREE.CylinderGeometry(0.34, 0.34, 0.75, 14).translate(0.05, yb + t * H, 0));
+  }
+  // The arms: a rounded bar across each face at every pintle above the lowest, from the hinge
+  // nearly to the after edge, dipping a little aft (H1514; RistoviÄ‡'s reconstruction).
+  for (const t of [0.21, 0.37, 0.53, 0.69, 0.85]) {
+    const len = w(t) - 0.55, yA = yb + t * H;
+    for (const sz of [1, -1]) {
+      const arm = new THREE.CylinderGeometry(0.17, 0.2, len, 10, 1).rotateZ(Math.PI / 2).scale(1, 1, 0.55)
+        .rotateZ(0.06).translate(-0.3 - len / 2, yA - 0.04 - Math.sin(0.06) * len / 2 + 0.05, sz * 0.4);
+      parts.push(arm);
+    }
   }
   parts.push(new THREE.CylinderGeometry(0.42, 0.42, 3, 14).translate(0, yt + 1.5, 0));   // stock into the counter
   return mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g)), false)!;
