@@ -117,6 +117,19 @@ export class Tools {
     return t;
   }
 
+  private pickBall(far: number) {
+    let best: ReturnType<Thrown['pick']> = null;
+    for (const [ship, launcher] of this.launchers) {
+      const hit = launcher.pick(this.ray.ray, far);
+      if (hit && hit.dist < far) {
+        far = hit.dist;
+        best = hit;
+        this.ship = ship;
+      }
+    }
+    return best;
+  }
+
   updateThrown(dt: number) { for (const t of this.launchers.values()) t.update(dt); }
   shiftOrigin(dx: number, dz: number) { for (const t of this.launchers.values()) t.shiftOrigin(dx, dz); }
   forget(ship: ShipEntity) {
@@ -460,7 +473,7 @@ export class Tools {
 
   private use(e: PointerEvent) {
     const hit = this.pick(e);
-    const ball = this.tool === 'pull' ? this.thrown.pick(this.ray.ray, hit?.dist ?? Infinity) : null;
+    const ball = this.tool === 'pull' ? this.pickBall(hit?.dist ?? Infinity) : null;
     const onIce = !ball && (this.tool === 'hammer' || this.tool === 'slicer' || this.tool === 'pull') ? this.obstacles.pick(this.ray.ray, hit?.dist ?? FAR) : null;
     if (!Tools.CLICK.includes(this.tool)) this.giveLeft(!hit && !ball && !onIce && this.tool !== 'slicer');
     if (onIce?.berg) {
@@ -578,7 +591,7 @@ export class Tools {
     if (this.partPull) this.haulPart(e);
     const hit = this.pick(e);
     this.hover = hit;
-    const over = this.tool === 'pull' && !this.down ? this.thrown.pick(this.ray.ray, hit?.dist ?? Infinity) : null;
+    const over = this.tool === 'pull' && !this.down && !this.ballPull && !this.partPull && !this.dragPull ? this.pickBall(hit?.dist ?? Infinity) : null;
     if (over) {
       this.hover = null;
       this.cursor.visible = false;
@@ -836,7 +849,8 @@ export class Tools {
       ff.knock(i, this.ship.groupAt(ff.xOf(i)), dir.multiplyScalar(speed), `blown off by ${kg < 10 ? kg.toFixed(1) : kg.toFixed(0)} kg of TNT`);
     }
     this.ship.fittings.blast(charge, kg, this.ship.pieceRefs());
-    if (phys.obstacles.mines.length || phys.obstacles.bergs.length) phys.obstacles.blast(this.toV3(charge), kg);
+    const obstacles = this.player.phys.obstacles;
+    if (obstacles.mines.length || obstacles.bergs.length) obstacles.blast(this.toV3(charge), kg);
     this.effects.burst('explosion', charge, kg, underwater, hit.normal);
     this.sounds.explosion(charge, kg, underwater, this.listener());
   }
@@ -895,7 +909,9 @@ export class Tools {
       this.nextHammer = now + 330;
     }
     // Ropes
-    const pulls = [this.player, ...this.traffic].flatMap(ship => ship.phys.pulls.map(p => ({ ship, p })));
+    const pulls = this.traffic.length
+      ? [this.player, ...this.traffic].flatMap(ship => ship.phys.pulls.map(p => ({ ship, p })))
+      : this.player.phys.pulls.map(p => ({ ship: this.player, p }));
     while (this.ropes.children.length < pulls.length) {
       this.ropes.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xe8d07a })));
     }

@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three/webgpu';
 import type { HullSegment, ShipPhysics } from '../ship/ShipPhysics';
 
 // Each physics host owns its own world. Exchange impulses at a common world
