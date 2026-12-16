@@ -410,11 +410,9 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       }
     }
     // Forward electric cranes in the well just ahead of the C-deck front (elevation, photographs):
-    // round pedestals with a buff lower band, a tall post with a rounded head, the jibs stowed level
+    // round pedestals with a buff lower band, a tall post with a rounded head, the jibs stowed
     // across the ship, meeting on a trestle on the centreline.
-    // The crane stands beyond the terrace on a low pedestal with a
-    // braced house â‰ˆ2.9 m tall (top â‰ˆ4.7 m over the well deck); the stowed jib is hidden behind it.
-    const xc = xC + 2.15, yJ = yC + 3.9;
+    const xc = xC + 2.15, yJ = yC + 2.62;
     for (const side of [1, -1]) {
       const z = side * 6.0;
       B.begin('Electric crane');
@@ -428,17 +426,30 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.add('roof', new THREE.CylinderGeometry(0.31, 0.31, 0.32, 16).rotateX(Math.PI / 2).translate(xc, yC + 3.45, face));
       B.add('white', new THREE.CylinderGeometry(0.5, 0.5, 1.4, 12, 1, false, 0, Math.PI).rotateX(Math.PI / 2).rotateY(Math.PI / 2).translate(xc, yC + 4.7, z));
       B.box('machinery', xc - 0.55, xc + 0.55, yC + 1.8, yC + 2.5, z - side * 0.7 - 0.5, z - side * 0.7);   // motor house
-      const z0 = z - side * 0.7, z1 = 0;
-      for (let j = 0; j < 8; j++) {
-        const y = (k: number) => yJ - (k % 2 ? 0.52 : 0.15);
-        bar('whitePlain', [xc, y(j), z0 * j / 8], [xc, y(j + 1), z0 * (j + 1) / 8], 0.07);
+      // Each jib seats separately on the shared crutch. Use the same four
+      // chord endpoints for the lattice so every diagonal meets a rail.
+      const foot = z - side * 0.7, tip = side * 0.19;
+      const joint = (dx: number, t: number, upper: boolean) => [
+        xc + dx, yJ + 0.32 * (1 - t) + (upper ? 0.56 - 0.34 * t : 0), foot + (tip - foot) * t,
+      ];
+      for (const dx of [-0.21, 0.21]) {
+        for (const upper of [false, true]) {
+          bar('white', joint(dx, 0, upper), joint(dx, 1, upper), 0.075);
+          for (let i = 0; i < 7; i++) {
+            bar('whitePlain', joint(dx, i / 7, upper), joint(dx, (i + 1) / 7, !upper), 0.032);
+          }
+        }
+        bar('ironwork', [xc + dx, yC + 4.78, foot], joint(dx, 1, true), 0.019);
       }
-      B.box('white', xc - 0.18, xc + 0.18, yJ - 0.2, yJ + 0.2, Math.min(z0, z1), Math.max(z0, z1));     // jib, stowed
-      B.box('white', xc - 0.18, xc + 0.18, yJ - 0.75, yJ - 0.5, Math.min(z0, z1), Math.max(z0, z1));  // lower chord
+      for (const t of [0, 0.5, 1]) bar('white', joint(-0.21, t, false), joint(0.21, t, false), 0.075);
+      B.add('ironwork', new THREE.CylinderGeometry(0.14, 0.14, 0.34, 12)
+        .rotateZ(Math.PI / 2).translate(xc, yJ + 0.11, tip));
     }
     B.begin('Crane trestle');
-    for (const dx of [-0.6, 0.6]) B.box('white', xc + dx - 0.05, xc + dx + 0.05, yC, yJ - 0.75, -0.05, 0.05);
-    B.box('white', xc - 0.7, xc + 0.7, yJ - 0.95, yJ - 0.75, -0.25, 0.25);
+    for (const dx of [-0.42, 0.42]) {
+      bar('white', [xc + dx * 1.5, yC, 0], [xc + dx, yJ - 0.14, 0], 0.09);
+    }
+    B.box('white', xc - 0.53, xc + 0.53, yJ - 0.16, yJ - 0.035, -0.38, 0.38);
     B.end();
   }
 
