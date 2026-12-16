@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { ShipParticulars } from './titanic/particulars';
 import { ShipPhysics } from './ShipPhysics';
-import { buildShipVisuals, toGeometry } from '../render/ShipVisuals';
+import { buildShipVisuals, screwMounts, toGeometry } from '../render/ShipVisuals';
 import { CutawayView } from '../render/CutawayView';
 import { HullDamageView } from '../render/HullDamageView';
 import { setBend, setCrumple } from '../render/ship/ShipBend';
@@ -167,7 +167,7 @@ export class ShipEntity {
     return (['starboard', 'port', 'centre'] as const).map((w) => {
       const g = this.props[w], s = this.fittings.screwState(g.children[0])!, rpm = this.screwRpm(w);
       return {
-        key: w, rpm, at: machinery.propellers[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
+        key: w, rpm, at: screwMounts[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
         torn: s.left.some((f) => f > 0.02 && f < 0.985), load: Math.min(1.2, Math.abs(s.spec.omega()) / s.spec.full),
       };
     });

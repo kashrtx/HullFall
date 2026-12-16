@@ -355,7 +355,7 @@ export class ShipPhysics {
     this.profile = new HullProfile(this.hull, p.exterior);
     const coarse = buildHullMeshes(this.hull.toOffsets(90, 22)); // physics (~8k triangles)
     this.closedMesh = coarse.closed;
-    this.renderMeshes = opts.renderMeshes === false ? coarse : buildHullMeshes(this.hull.toOffsets(360, 56, (x) => this.profile.topY(x), this.profile.steps())) /* visible deck-edge line; fine enough to show dents */;
+    this.renderMeshes = opts.renderMeshes === false ? coarse : buildHullMeshes(this.profile.visualOffsets()) /* visible deck-edge line; fine enough to show dents */;
 
     // Loaded condition: weight = published displacement, LCG over LCB (level trim), KG from target GM.
     const kg = this.design.kb + this.design.bmt - p.targetGM;

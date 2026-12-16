@@ -30,6 +30,7 @@ describe('Titanic exterior', () => {
 
   it('steps in around the mainmast and follows sheer across the entire boat deck', () => {
     const y = profile.aDeckY(42);
+    expect(floor(37, 3, profile.aDeckY(37))).toBeCloseTo(profile.aDeckY(37), 2);
     expect(floor(42, 3, y)).toBeCloseTo(y, 2);
     expect(floor(42, 9, y)).toBeLessThan(y - 2);
     for (let x = 58; x < 198; x += 2) {
@@ -76,6 +77,17 @@ describe('side elevation registration', () => {
       const x = end + bd.frontSweep * i / 16;
       expect(height(x)).toBeLessThan(height(x - bd.frontSweep / 16));
     }
+  });
+
+  it('brackets the bow name with one sidelight clear of each end', () => {
+    const p = new HullProfile(ParametricHull.fitted(titanic), titanic.exterior);
+    const row = hullOpenings.find(r => r.name === 'FC')!;
+    const lights = row.at.filter(([x]) => x > p.ex.forecastle.xAft);
+    const centre = p.hull.LBP - 14;
+    expect(lights).toHaveLength(2);
+    expect(lights[0][0] + row.hw).toBeLessThan(centre - 3.2);
+    expect(lights[1][0] - row.hw).toBeGreaterThan(centre + 3.2);
+    expect(lights.map(openingHeights(p, row))).toEqual([-0.78, -0.78]);
   });
 
   it('keeps windows on plating and the paired midship D lights vertically aligned', () => {

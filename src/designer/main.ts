@@ -32,7 +32,7 @@ async function start() {
   // Her visual model exactly as the game builds it (no damage map, no interior).
   const hull = ParametricHull.fitted(titanic);
   const profile = new HullProfile(hull, titanic.exterior);
-  const shell = buildHullMeshes(hull.toOffsets(360, 56, (x) => profile.topY(x), profile.steps())).shell;
+  const shell = buildHullMeshes(profile.visualOffsets()).shell;
   const vis = buildShipVisuals(titanic, hull, profile, shell);
   const ship = vis.group;
   scene.add(ship);

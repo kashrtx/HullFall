@@ -48,8 +48,8 @@ const STEM_HEAD = 26.7, STEM_RAKE = 1.59 / (STEM_HEAD - 9.71);
  * from the knuckle at ≈18.1 m to ≈21 m, steepening into the short counter face under the poop.
  */
 export const STERN_POST_X = -1.0;
-/** The screw aperture in the deadwood just forward of the post: centre, half sizes, corner radius (x -0.6…3.2, y 0.95…6.85) [D]. */
-export const APERTURE = { x: 1.3, y: 3.9, hx: 1.9, hy: 2.95, r: 0.9 };
+/** The screw aperture in the deadwood just forward of the post: centre, half sizes, end radii and shaft recess (m) [D]. */
+export const APERTURE = { x: 1.45, y: 3.9, hx: 2.05, hy: 3.05, crown: 1.95, heel: 1.23, shaft: 3.7, inset: 0.73, spread: 1.44 };
 const COUNTER: readonly (readonly [number, number])[] = [
   [18.1, -1.0], [18.47, -1.85], [18.89, -2.71], [19.51, -4.15], [20.14, -5.56], [20.76, -6.93],
   [21.18, -7.71], [21.59, -8.13], [22.01, -8.54], [22.42, -8.96], [22.84, -9.37], [23.26, -9.75],

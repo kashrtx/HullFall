@@ -27,6 +27,7 @@ export function setHullOpenings(rows: readonly OpeningRow[]) { for (const f of o
 export function openingHeights(prof: HullProfile, row: OpeningRow): (o: readonly [number, number]) => number {
   if (row.name === 'B') return (o) => prof.aDeckY(o[0]) - 0.98 - prof.blackTopY(o[0]);   // centres 3.55 m over the gilt amidships (Brady)
   if (row.exact) return (o) => o[1];
+  if (row.name === 'FC') return ([x, y]) => x > prof.ex.forecastle.xAft ? y : -0.87;
   if (row.name === 'C') return ([x]) => x < prof.ex.poop.xFwd ? 0.68 : x > prof.ex.forecastle.xAft ? 0.75 : 0.52;
   const ys = row.at.map((o) => o[1]).sort((a, b) => a - b), level = ys[ys.length >> 1];
   return () => level;
@@ -120,9 +121,9 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const rivet = (along: any, across: any, pitch: number) => {
     const a = fract(along.div(pitch)).sub(0.5).mul(pitch);
     const r = length(vec2(a, across));
-    const inR = step(r, RIVET_R);
+    const inR = smoothstep(RIVET_R * 1.08, RIVET_R * 0.82, r);
     const k = float(1).div(sqrt(max(float(RIVET_R * RIVET_R).sub(r.mul(r)), 1e-6))).mul(inR).mul(0.6);
-    return vec2(a.mul(k), across.mul(k)); // slope along, slope across (outward bulge)
+    return vec3(a.mul(k), across.mul(k), smoothstep(RIVET_R * 1.36, RIVET_R, r).mul(smoothstep(RIVET_R * 0.55, RIVET_R, r))); // slope along, slope across (outward bulge)
   };
   const nearRow = (d: any, rows: number[]) => {
     let best: any = d.sub(rows[0]);
@@ -136,13 +137,20 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   dhdy = dhdy.add(rl.y.mul(onLap));
   const buttRow = nearRow(toButt, [0.05, 0.13, 0.21]);
   const rb = rivet(y, buttRow, RIVET_PITCH);
-  const onButt = step(abs(buttRow), RIVET_R * 1.5).mul(step(toButt, 0.3));
+  // Let the lap rows continue through intersections. Test the centre of the
+  // vertical rivet so a whole head is omitted where two rows would coincide.
+  const clearLap = (pitch: number) => {
+    const centre = fy.sub(fract(y.div(pitch)).sub(0.5).mul(pitch));
+    const edge = TSL.min(centre, float(STRAKE).sub(centre));
+    return float(1).sub(outer.mul(step(edge, 0.18)));
+  };
+  const onButt = step(abs(buttRow), RIVET_R * 1.5).mul(step(toButt, 0.3)).mul(clearLap(RIVET_PITCH));
   const sgn = select(bx.greaterThan(0), float(1), float(-1));
   dhdx = dhdx.add(rb.y.mul(onButt).mul(sgn).negate());
   dhdy = dhdy.add(rb.x.mul(onButt));
   const fr = fract(x.div(FRAME)).sub(0.5).mul(FRAME);
   const rf = rivet(y, fr, 0.2);
-  const onFrame = step(abs(fr), RIVET_R * 1.5).mul(step(toButt, 0.3).oneMinus()).mul(0.7);
+  const onFrame = step(abs(fr), RIVET_R * 1.5).mul(step(toButt, 0.3).oneMinus()).mul(0.7).mul(clearLap(0.2));
   dhdx = dhdx.add(rf.y.mul(onFrame));
   dhdy = dhdy.add(rf.x.mul(onFrame));
   // Only on the steel sides; fade with distance.
@@ -150,6 +158,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // there the x/y-based rivet rows crowd together into moiré.
   const facing = smoothstep(0.35, 0.75, abs(n0.z));
   const reliefOn = relief.mul(facing);
+  const contact = max(rl.z.mul(onLap), max(rb.z.mul(onButt), rf.z.mul(onFrame)));
+  c = c.mul(float(1).sub(contact.mul(reliefOn).mul(0.35)));
   dhdx = dhdx.mul(reliefOn);
   dhdy = dhdy.mul(reliefOn);
   // Seam lines (shadow under each lap, the butts) and a faint tone per plate, for mid distances.
@@ -356,9 +366,14 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // which the centre screw turns (tall, round-cornered; H&W photos H1511/H1514). Cut in the shader:
   // the offsets-based shell (shared with the physics) keeps its solid skeg.
   // Screw aperture between the stern post and the propeller post, measured off [D]:
-  // APERTURE (x -0.6–3.2 m, y 0.95–6.85 m, the sole piece below it), corners rounded.
-  const A = APERTURE, ax = x.sub(A.x).abs().sub(A.hx - A.r), ay = y.sub(A.y).abs().sub(A.hy - A.r);
-  const ap = TSL.vec2(ax, ay).max(0).length().add(TSL.max(ax, ay).min(0)).sub(A.r);
+  // Elliptical crown and heel, narrowing at the shaft. Match apertureSpan in ShipVisuals.
+  const A = APERTURE, dy = y.sub(A.y);
+  const h = select(dy.greaterThan(0), float(A.crown), float(A.heel));
+  const v = dy.abs().sub(A.hy).div(h).add(1).max(0);
+  const span = sqrt(float(1).sub(v.mul(v)).max(0)).mul(A.hx);
+  const d = y.sub(A.shaft).div(A.spread);
+  const k = float(1).sub(d.mul(d)).max(0);
+  const ap = max(float(A.x).sub(x), x.sub(A.x).add(k.mul(k).mul(A.inset))).sub(span);
   const inAperture = ap.lessThan(0).and(z.abs().lessThan(2.2));
   hullMat.maskNode = reflectionMask().and(inAperture.not());
   return hullMat;

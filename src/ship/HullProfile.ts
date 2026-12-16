@@ -83,6 +83,36 @@ export class HullProfile {
   }
 
   /** Half-breadth of the hull at x, height y (the same outline as the shell mesh, so decks and rails meet its edge). */
-  hb(x: number, y: number) { return this.hull.halfBreadth(x, y); }
+  hb(x: number, y: number) {
+    const b = this.hull.halfBreadth(x, y);
+    if (y <= 11 || x < this.hull.LBP - 56) return b;
+    const u = (this.hull.xFwdEnd(y) - x) / 54;
+    const t = Math.min(1, (y - 11) / 13);
+    return u <= 0 || u >= 1 ? b : b + 0.48 * 6.75 * u * (1 - u) ** 2 * t * t * (3 - 2 * t);
+  }
+
+  /** Fine skin only. The hydrostatic offsets keep their calibrated keel datum.
+   * The sole dips under the turbine screw, rising to the heel and the run forward. */
+  visualOffsets() {
+    const extra = this.steps();
+    for (let i = -8; i <= 56; i++) extra.push(i / 8);
+    for (let i = 1; i <= 60; i++) extra.push(this.hull.LBP - i / 10);
+    const table = this.hull.toOffsets(360, 56, x => this.topY(x), extra);
+    for (const { x, y, hb } of table.sections) {
+      if (x < -1 || (x > 20 && x < this.hull.LBP - 56)) continue;
+      const t = Math.min(1, Math.max(0, (x - 5) / 15));
+      const sole = x < 1.4 ? 0.08 + 0.59 * ((x - 1.4) / 2.4) ** 2
+        : x < 5 ? 0.08 + 0.53 * Math.sin((x - 1.4) * Math.PI / 7.2) ** 2
+        : 0.61 * (1 - t * t * (3 - 2 * t));
+      for (let i = 0; i < y.length; i++) {
+        if (y[i] < 0.9) y[i] += sole * (1 - y[i] / 0.9);
+        // Ease the underside across the width of the forging as well as in profile.
+        const rise = Math.min(1, (y[i] - sole) / 0.28);
+        const round = 1 - Math.sqrt(Math.max(0, rise * (2 - rise)));
+        hb[i] = this.hb(x, y[i]) * (1 - (1 - t) * round);
+      }
+    }
+    return table;
+  }
 }
 
