@@ -180,7 +180,7 @@ export class SettingsMenu {
         check('graphics', 'shadows', 'Shadows');
         select('graphics', 'shadowRes', 'Shadow detail', [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], 'Sun shadow map size (GPU memory and fill rate)');
         select('graphics', 'oceanDetail', 'Ocean detail', [['192', 'Low'], ['256', 'Medium'], ['384', 'High'], ['512', 'Ultra']], 'Wave mesh vertices, computed on the GPU');
-        select('graphics', 'water', 'Water', [['drawn', 'Effects (lighter)'], ['simulated', 'Simulated (strong PCs)']], 'Simulated: the bow pushes real waves, the screws cavitate, water pours and sloshes inside her. High and Ultra; needs WebGPU');
+        select('graphics', 'water', 'Water', [['drawn', 'Effects (lighter)'], ['simulated', 'Simulated (strong PCs)']], 'Simulated: the bow pushes real waves, the screws cavitate, water pours and sloshes inside her. High and Ultra. WebGPU adds the interactive wave grid.');
         select('graphics', 'reflections', 'Water reflections', [['0', 'Off (sky only)'], ['0.35', 'Low'], ['0.5', 'Medium'], ['0.75', 'High']], 'Mirror image of the ship, sky and lit portholes on the sea');
         select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
         slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');

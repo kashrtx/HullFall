@@ -91,6 +91,7 @@ const CSS = `
 #bridge .btn { cursor: pointer; font: 14px/1.2 Georgia, serif; color: #2a1a0c; text-shadow: 0 1px 0 rgba(255,240,200,.55); border: 1px solid #3d2a10; border-radius: 4px; padding: 7px 4px 6px; touch-action: none; white-space: nowrap;
   background: linear-gradient(175deg, #f6dfa0, #d4ae5e 38%, #b58f45 62%, #8f6c2e); box-shadow: inset 0 1px 0 rgba(255,250,225,.75), inset 0 -2px 3px rgba(70,45,10,.5), 0 2px 0 #4a3414, 0 4px 7px rgba(0,0,0,.55); }
 #bridge .btn small { display: block; font-size: 12px; color: #4b3214; }
+#bridge .btn.anchor { display:flex; align-items:center; justify-content:space-between; padding:5px 10px; }
 #bridge .btn:hover { filter: brightness(1.07); } #bridge .btn:active { transform: translateY(2px); box-shadow: inset 0 2px 5px rgba(50,30,5,.6), 0 0 0 #4a3414, 0 1px 2px rgba(0,0,0,.5); }
 #bridge .btn:focus-visible { outline: 2px solid #fff0c8; outline-offset: 2px; }
 #bridge .lamp { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3a2a1a; border: 1px solid #1a0f04; margin-right: 5px; vertical-align: -1px; box-shadow: inset 0 1px 1px rgba(255,255,255,.5); }
@@ -213,6 +214,7 @@ export class Bridge {
   private compassText: HTMLDivElement;
   private clino: SVGGElement;
   private readouts: Record<string, HTMLDivElement> = {};
+  private anchorBtn: HTMLButtonElement;
   private doorBtn: HTMLButtonElement;
   private doorLamp: HTMLSpanElement;
   private whistleBtn: HTMLButtonElement;
@@ -266,6 +268,7 @@ export class Bridge {
             <div class="readout" data-r="heel">0.0°</div></div>
           <dl><dt>Speed</dt><dd class="readout" data-r="spd">0.0 kn</dd><dt>Turbine</dt><dd class="readout" data-r="rpmT">0 rpm</dd><dt>Steam</dt><dd class="readout" data-r="steam">100 %</dd></dl>
         </div>
+        <button class="btn anchor" title="Signals Stop to both engines. Up to 330 m of chain."><span>Drop anchor</span><small>Stowed</small></button>
         <div class="btns">
           <button class="btn" data-b="doors">Watertight doors<small><span class="lamp green"></span><span class="st">Open</span></small></button>
           <button class="btn" data-b="whistle">Steam whistle<small></small></button>
@@ -351,6 +354,12 @@ export class Bridge {
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) wheel.addEventListener(ev, () => { this.dragging = null; });
     wheel.addEventListener('dblclick', () => this.setHelm(0));
     this.said = { port: q('[data-o="tele-port"]'), starboard: q('[data-o="tele-stbd"]') };
+    this.anchorBtn = q('.anchor');
+    this.anchorBtn.onclick = () => {
+      const a = this.phys.anchor;
+      a.deployed = !a.deployed;
+      if (a.deployed) { this.ring('port', 'STOP'); this.ring('starboard', 'STOP'); }
+    };
     this.doorBtn = q('[data-b="doors"]');
     this.doorLamp = this.doorBtn.querySelector('.lamp') as HTMLSpanElement;
     this.doorBtn.addEventListener('click', () => this.onDoors?.(!this.doorsOpen()));
@@ -448,6 +457,10 @@ export class Bridge {
       this.shafts[key].update(this.screw(key), driven, rpm);
     }
     r.steam.textContent = fault ? 'None' : `${(pr.steamAvailable * 100).toFixed(0)} %`;
+    const a = this.phys.anchor;
+    this.anchorBtn.firstElementChild!.textContent = a.deployed ? 'Weigh anchor' : 'Drop anchor';
+    const state = a.deployed && a.status === 'Stowed' ? 'Lowering' : !a.deployed && a.length ? 'Weighing' : a.status;
+    this.anchorBtn.lastElementChild!.textContent = state + (a.length ? ' · ' + Math.round(a.length) + ' m' : '');
     const open = this.doorsOpen();
     this.doorLamp.className = `lamp ${open ? 'green' : 'red'}`;
     this.doorBtn.querySelector('.st')!.textContent = open ? 'Open' : 'Closed';

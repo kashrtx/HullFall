@@ -71,6 +71,12 @@ Each liner has its own machinery, flooding, structural damage and breakable fitt
 
 **Keep on reload** remembers the lineup and spawn orders on this device. Resetting the sandbox or reloading restores fresh ships in formation. Damage and the progress of a voyage are temporary.
 
+### Anchoring and water on deck
+
+**Drop anchor** on the helm orders both engines to Stop. The chain pays out gradually, up to 330 m. In shallow water the anchor takes up slack, holds or drags under load. Beyond reach, only hydrodynamic drag slows the ship. **Weigh anchor** recovers the chain. Restart the engines manually.
+
+Water can wash over the weather decks, run downhill as the ship heels and drain through deck openings. The model uses a coarse grid with simplified drainage and deck geometry. Simulated water draws the moving sheet, breach jets and bulkhead cascades. WebGPU adds the interactive sea grid. Propellers throw spray as blades enter and leave the water, and a fully exposed disk stops generating fresh wash.
+
 ### Physics
 - **Buoyancy** comes from pressure integrated over the hull against the actual wave surface, so she heaves, rolls and pitches in any sea.
 - **Flooding:** water pours in through holes, flows through open doors and torn bulkheads, spills over bulkhead tops, and runs to the low end as she trims and lists.

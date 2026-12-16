@@ -59,7 +59,8 @@ export function floodFlows(f: FloodingSystem, levels: readonly Level[], sea: (c:
     if (!o.open || o.area <= 0 || (o.kind === 'scuttle' && f.damageTime === null)) continue;
     const c = o.compartment, { x, y, z } = o.pos, w = height(c, x, y, z);
     if (f.state[c].volume >= f.comps[c].capacity * 0.999) continue;
-    const dh = Math.max(0, sea(c, x, y, z) - w) - inside(c, w);
+    const head = Math.max(0, sea(c, x, y, z) - w);
+    const dh = (!head && o.kind === 'deck' && f.wash ? f.wash.depth(f.wash.center(x)) : head) - inside(c, w);
     if (dh <= 0.002) continue;
     const v = Math.sqrt(2 * G * dh);
     // In from the side it is in; up through the bottom, down through a deck.

@@ -1,3 +1,4 @@
+import { FlowSheets } from './FlowSheets';
 import * as THREE from 'three/webgpu';
 import { levelsOf, floodFlows, type Inlet } from '../../sim/FloodFlows';
 import { FloodSurface } from '../../sim/FloodSurface';
@@ -10,6 +11,7 @@ import type { CompartmentStrip } from '../../ui/CompartmentStrip';
 import { CavitationTrails } from './CavitationTrails';
 import { FloodWater } from './FloodWater';
 import { GashWater } from './GashWater';
+import { DeckSheet } from './DeckSheet';
 import { SpillFx } from './SpillFx';
 
 /** How often where the water comes in is worked out again (real s). */
@@ -18,7 +20,7 @@ const FLOWS_EVERY = 0.1;
 /**
  * The simulated water (PLAN.md, "Fluid water"), for the High and Ultra presets: the sea round her, the screws'
  * cavitation, water spilling into her and lying in her, and the compartment diagram's moving water. All of it is
- * for the eye: the physics never reads it. Low and Medium keep the drawn water, and none of this runs there.
+ * for display. Deck runoff and flooding are solved independently in ShipPhysics at every graphics setting.
  */
 export class DynamicWater {
   readonly group = new THREE.Group();
@@ -26,6 +28,8 @@ export class DynamicWater {
   /** Milliseconds of CPU it takes a frame, smoothed. */
   cpuMs = 0;
   sea: WaveGrid | null = null;
+  private sheet: DeckSheet;
+  private streamsView = new FlowSheets();
   readonly spill = new SpillFx();
   readonly trails = new CavitationTrails();
   readonly gash: GashWater;
@@ -45,7 +49,8 @@ export class DynamicWater {
     this.surface = new FloodSurface(phys.compartments);
     this.flood = new FloodWater(phys.compartments, this.surface, phys.hull, (x, y, side) => ship.damageView.inwardAt(x, y, side));
     this.gash = new GashWater(phys, ship.damageView, ship.crumple);
-    this.group.add(this.trails.mesh, this.spill.group, this.gash.mesh);
+    this.sheet = new DeckSheet(ship);
+    this.group.add(this.streamsView.mesh, this.sheet.mesh, this.trails.mesh, this.spill.group, this.gash.mesh);
     this.group.visible = false;
     phys.damage.onVisual.push((v) => {
       if (v.type !== 'reset') return;
@@ -56,17 +61,17 @@ export class DynamicWater {
     });
   }
 
-  /** Whether this browser can run it at all (the sea is compute shaders: WebGPU). */
+  /** Only the wave grid requires WebGPU. */
   get possible() { return !!(this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend; }
 
   setOn(want: boolean) {
-    const on = want && this.possible;
+    const on = want;
     if (on === this.on) return;
     this.on = on;
     this.group.visible = on;
     this.ship.cutaway.setSurface(on ? this.flood : null);
     this.strip.setLive(on);
-    if (on) { void this.buildSea(); return; }
+    if (on) { if (this.possible) void this.buildSea(); return; }
     this.surface.reset();
     this.spill.clear();
     this.inlets = [];
@@ -128,6 +133,8 @@ export class DynamicWater {
         }
       }
     } else { this.inlets.length = 0; this.streams.length = 0; this.rushing.length = 0; }
+    this.sheet.update();
+    this.streamsView.update(simDt, this.streams, pieceOf);
     this.sea?.setInflows(this.rushing);
 
     if (simDt > 0) this.surface.update(simDt, (c) => f.state[c].volume, up, this.inlets);

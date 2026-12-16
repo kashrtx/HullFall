@@ -3,6 +3,8 @@ import { G, RHO_SEA, rng, rotate, rotateInv, smoothstep, v3, type Quat, type Vec
 import { ParametricHull, type FormHydrostatics } from './HullForm';
 import { HullProfile } from './HullProfile';
 import { buildHullMeshes, buildSegmentMesh, signedVolume, type TriMesh } from './HullMesh';
+import { DeckWash } from '../sim/DeckWash';
+import { Anchor } from '../sim/Anchor';
 import type { ShipParticulars } from './titanic/particulars';
 import { DAMAGE_1912, titanicSubdivision } from './titanic/subdivision';
 import { HydrostaticSolver, type HydroResult, type PressureField, type Pose, type StationBins } from '../sim/Hydrostatics';
@@ -398,6 +400,8 @@ export class ShipPhysics {
     const at = (name: string) => geom.compartments.find((c) => c.name === name)!;
     const er = at('Reciprocating engine room'), dy = at('Electric engine room');
     this.plant = { boilersFwd: at('Boiler room 6').xFwd, engineX: (er.xAft + er.xFwd) / 2, dynamoX: (dy.xAft + dy.xFwd) / 2 };
+    this.wash = new DeckWash(this);
+    this.flooding.wash = this.wash;
     this.addSidelightOpenings();
     this.setWardPorts(!!p.portsOpen);
     this.damage = new HullDamage(this.hull, this.flooding, geom.compartments);
@@ -675,7 +679,12 @@ export class ShipPhysics {
     this.seabed.setTranslation({ x: t.x, y: this.bedY - 2000, z: t.z });
   }
 
+  readonly wash: DeckWash;
+  readonly anchor = new Anchor();
+
   reset() {
+    this.wash.reset();
+    this.anchor.reset();
     const T = this.p.designDraft;
     this.mend();
     this.clearWear();
@@ -880,6 +889,7 @@ export class ShipPhysics {
     this.obstacles.step(dt, simTime);
     const poses = this.segments.map((sg) => this.poseOf(sg));
     if (this.flooding.damageTime !== null && this.tick % 10 === 0) this.stoveIn(simTime);
+    this.wash.step(this, field, dt);
     this.flooding.step(dt, poses[0], field, simTime, poses);
     for (const sg of this.segments) {
       if (!sg.ends) continue;
@@ -958,6 +968,8 @@ export class ShipPhysics {
     } else {
       this.stepHinge(dt, simTime);
     }
+
+    this.anchor.step(this, dt);
 
     // Windage on hull, superstructure and funnels (relative wind; also gives air drag under way).
     // After the break each piece catches the wind on its own share of the length.

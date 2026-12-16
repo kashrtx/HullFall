@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { cos, instancedBufferAttribute, positionGeometry, sin, texture, uniform, uv, varying, vec3 } from 'three/tsl';
 import type { WaveField } from '../world/Waves';
+import { wetDisk } from '../world/water/Immersion';
 import { staticWater } from '../world/ShipWater';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import { machinery } from '../ship/titanic/machinery';
@@ -528,6 +529,29 @@ export class Effects {
       s.tips.forEach((t, k) => {
         if (!t) return;
         const v = Math.abs(s.omega) * Math.hypot(t.y, t.z);
+        // Sample the swept blade at the waterline. An entry drives a trough;
+        // a rising blade flings a sheet along its tangent, then sheds droplets.
+        if (Math.abs(depth) < s.at.diameter * 0.5 + 0.5 && v > 1) {
+          const phase = s.angle - 0.5 * s.omega * step;
+          const y = t.y * Math.cos(phase) - t.z * Math.sin(phase);
+          const z = t.y * Math.sin(phase) + t.z * Math.cos(phase);
+          const p = toWorld(s.at.x + t.x, s.at.y + y, s.at.z + z);
+          const tangent = toWorld(s.at.x + t.x, s.at.y + y - z * s.omega, s.at.z + z + y * s.omega).sub(p);
+          const line = surf(p.x, p.z), band = 0.38 + Math.abs(tangent.y) * step / 2;
+          const contact = Math.max(0, 1 - Math.abs(p.y - line) / band);
+          if (contact > 0) {
+            const lift = Math.min(13, Math.abs(tangent.y) * (tangent.y > 0 ? 0.47 : 0.26));
+            const n = this.rate('blade' + s.key + k, 330 * contact * Math.min(1, v / 12), step);
+            if (n) this.onDisturb?.(p.x, p.z, 2.6, Math.sign(tangent.y) * Math.min(0.32, lift * step) * contact);
+            for (let j = 0; j < n; j++) {
+              const vx = av.x * 0.7 + tangent.x * 0.27 - fwd.x * race + R() * 5;
+              const vz = av.z * 0.7 + tangent.z * 0.27 - fwd.z * race + R() * 5;
+              const rise = 1 + lift * (0.4 + Math.random() * 0.6);
+              this.spray.emit(p.x + R(), line + 0.14, p.z + R(), vx, rise, vz, rise * 0.23 + 0.1, 0.22 + Math.random() * 0.42, 0.42, 0.85);
+              if (j % 3 === 0) this.foam.emit(p.x, line, p.z, vx * 0.65, 0, vz * 0.65, 2 + Math.random(), 0.6, 0.65, 0.78);
+            }
+          }
+        }
         const cav = smooth(0.2, 1.8, ((v * v) / (2 * 9.81 * (10 + Math.max(0, depth)))) * (s.torn ? 1.6 : 1));
         if (cav <= 0) return;
         for (let n = this.rate(`tip${s.key}${k}`, 75 * cav, step); n > 0; n--) {
@@ -585,7 +609,7 @@ export class Effects {
       const hub = toWorld(s.at.x, s.at.y, s.at.z);
       const depth = surf(hub.x, hub.z) - hub.y;
       if (depth > 18 || depth < -s.at.diameter / 2) continue;   // too deep to break the surface (sinking stern), or out of the water
-      const vis = clamp(1.2 - depth / 14, 0, 1);      // shallower → whiter
+      const vis = clamp(1.2 - depth / 14, 0, 1) * wetDisk(depth, s.at.diameter * 0.5 * Math.sqrt(Math.max(0, 1 - aftFwd.y ** 2)));      // shallower → whiter
       const dir = Math.sign(s.rpm);
       const jet = (2 + 6 * load) * dir;               // slipstream speed relative to the ship
       const n = this.rate(s.key, 45 * load * vis, dt);

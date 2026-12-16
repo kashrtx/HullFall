@@ -22,6 +22,7 @@ export interface Controls {
   seabedDepth: number;
   wind: { speed: number; fromDeg: number };
   instantResponse: boolean;
+  anchorDown: boolean;
   helmCommand: number;
   waterTempC: number;
   source: number[];
@@ -72,7 +73,7 @@ export interface ShipStateMsg {
   totalEnergy: number;
   girder: Record<string, number | boolean | Float64Array>;
   prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; fires: number[]; thrust: { port: number; starboard: number; centre: number } };
-  ship: { boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
+  ship: { deckWater?: Float32Array; rode: number; anchorStatus: string; boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
   pullForces: [number, number][];
   /** Icebergs and mines (null: there are none). */
   obstacles: ObstacleState | null;
@@ -144,7 +145,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     totalEnergy: phys.damage.totalEnergy,
     girder,
     prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, fires: [...pr.fires], thrust: pr.thrust },
-    ship: { boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
+    ship: { deckWater: phys.wash.volume.some(v => v > 0) ? phys.wash.volume.slice() : undefined, rode: phys.anchor.length, anchorStatus: phys.anchor.status, boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
     pullForces: phys.pulls.map((p) => [p.id, p.force]),
     obstacles: phys.obstacles.state(),
   };
@@ -246,6 +247,9 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
 
   phys.boilerPressure = s.ship.boilerPressure;
   phys.lights = s.ship.lights;
+  if (s.ship.deckWater) phys.wash.volume.set(s.ship.deckWater); else phys.wash.volume.fill(0);
+  phys.anchor.length = s.ship.rode;
+  phys.anchor.status = s.ship.anchorStatus;
   phys.founderedAt = s.ship.founderedAt;
   phys.dbPull = s.ship.dbPull;
   phys.seabedY = s.ship.seabedY;
@@ -263,6 +267,7 @@ export function readControls(phys: ShipPhysics, timeScale: number, paused: boole
     seabedDepth: phys.seabedDepth,
     wind: { ...phys.wind },
     instantResponse: phys.propulsion.instantResponse,
+    anchorDown: phys.anchor.deployed,
     helmCommand: phys.propulsion.helmCommand,
     waterTempC: phys.damage.waterTempC,
     source: phys.flooding.state.map((s) => s.source),
@@ -279,6 +284,7 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
   phys.seabedDepth = c.seabedDepth;
   phys.wind.speed = c.wind.speed; phys.wind.fromDeg = c.wind.fromDeg;
   phys.propulsion.instantResponse = c.instantResponse;
+  phys.anchor.deployed = c.anchorDown;
   phys.propulsion.helmCommand = c.helmCommand;
   phys.damage.waterTempC = c.waterTempC;
   phys.flooding.state.forEach((s, i) => { s.source = c.source[i] ?? 0; s.drain = c.drain[i] ?? 0; });

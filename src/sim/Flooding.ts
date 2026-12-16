@@ -51,6 +51,7 @@ const LIMIT = 0.8;               // never move more than this share of the volum
  */
 export class FloodingSystem {
   state: CompartmentState[];
+  wash?: import('./DeckWash').DeckWash;
   openings: Opening[] = [];
   doors: Door[] = [];
   damageTime: number | null = null;
@@ -170,7 +171,11 @@ export class FloodingSystem {
       const i = o.compartment;
       pose = poseOf(i);
       const w = toWorld(o.pos);
-      const out = Math.max(0, field.head(w.x, w.y, w.z));
+      const sea = Math.max(0, field.head(w.x, w.y, w.z));
+      // A passing crest can leave a pool over a hatch after the sea falls away.
+      const sheet = o.kind === 'deck' && !sea ? this.wash : undefined;
+      const cell = sheet?.center(o.pos.x) ?? 0;
+      const out = sheet ? sheet.depth(cell) : sea;
       const inn = innerHead(i, w.y);
       const dh = out - inn;
       if (Math.abs(dh) < 1e-6) continue;
@@ -178,6 +183,10 @@ export class FloodingSystem {
       const eq = LIMIT * Math.abs(dh) * area(i);
       if (q > 0) q = Math.min(q, eq, free(i));
       else q = -Math.min(-q, eq, avail(i));
+      if (sheet && q > 0) {
+        q = Math.min(q, sheet.volume[cell]);
+        sheet.volume[cell] -= q;
+      }
       if (q === 0) continue;
       d[i] += q;
       seaIn += q;

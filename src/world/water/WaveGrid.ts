@@ -1,3 +1,4 @@
+import { wetDisk } from './Immersion';
 import * as THREE from 'three/webgpu';
 import type { WaveField } from '../Waves';
 import type { WaterSim } from '../WaterSim';
@@ -135,11 +136,14 @@ export class WaveGrid implements WaterSim {
       if (load < 0.03) continue;
       const g = holding(s.at.x).m, e = g.elements, hub = this.v.set(s.at.x, s.at.y, s.at.z).applyMatrix4(g);
       // (Deep under, her race does not whiten the surface.)
-      const shown = clamp01(1.35 + hub.y / 13), dir = Math.sign(s.rpm), far = 14 + 10 * load;
+      const depth = this.waves.height(hub.x, hub.z, t) - hub.y;
+      const radius = s.at.diameter * 0.5 * Math.max(0.01, Math.hypot(e[5], e[9]));
+      const wet = wetDisk(depth, radius);
+      const shown = wet * clamp01(1.35 - depth / 13), dir = Math.sign(s.rpm), far = 4 + (10 + 10 * load) * wet;
       if (!shown) continue;
       races.push({
         x0: hub.x - e[0] * dir * 3, z0: hub.z - e[2] * dir * 3, x1: hub.x - e[0] * dir * far, z1: hub.z - e[2] * dir * far,
-        radius: s.at.diameter * 0.75, foam: 0.75 * load * shown, milk: 0.3 * load * shown,
+        radius: s.at.diameter * (0.28 + 0.28 * wet), foam: 0.54 * load * shown, milk: 0.18 * load * shown,
       });
     }
     for (const f of this.inflows) {
