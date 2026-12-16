@@ -1,3 +1,4 @@
+import { MudRidges } from './render/MudRidges';
 import { Fleet } from './world/Fleet';
 import { loadEnv } from './world/EnvPresets';
 import * as THREE from 'three/webgpu';
@@ -161,7 +162,8 @@ async function main() {
   const terrain = new TerrainView(phys.ground);
   const obstacles = new ObstacleView(phys.obstacles, phys.ground, (x, z, t) => waves.height(x, z, t));
   const objects = new WorldObjects(phys);
-  scene.add(terrain.group, obstacles.group);
+  const mud = new MudRidges();
+  scene.add(terrain.group, obstacles.group, mud.mesh);
   host.onState = () => { ship.snapshot(host.simTime); obstacles.snapshot(host.simTime); };
   host.onError = (msg) => hud.toast(`Physics stopped: ${msg}. Reload the page, or use ?physics=main.`);
   const stats: SimStats = { stepMs: 0, oceanMs: 0, renderMs: 0, fps: 0, renderScale: 1, backend: `${backend} · physics ${physMode === 'worker' ? 'worker thread' : 'main thread'}`, stepDt: FIXED_DT, achievedScale: 1 };
@@ -473,7 +475,7 @@ async function main() {
   window.addEventListener('keydown', onGesture);
   checkSound();
   const sinkingFx = new SinkingFx(ship, effects, waves);
-  ship.onReset.push(() => { effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
+  ship.onReset.push(() => { mud.reset(); effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
   ship.funnels.surface = (x, z) => waves.height(x, z, host.renderTime());
@@ -1131,6 +1133,11 @@ async function main() {
     toolsUi.update();
     obstacles.update(renderT, env.hemi.color, env.hemi.intensity, env.sun.color, env.sun.intensity * Math.max(0, env.keyDir.y), rig.underwater, env.night);
     ocean.surf.value = settings.data.world.land !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
+    mud.update(phys);
+    for (const npc of fleet.ships) mud.update(npc.phys, phys.ground);
+    const drag = phys.groundDrag;
+    worldSounds.scrape('bottom', drag?.at ?? iceAt, sim.paused || !drag ? 0 :
+      Math.min(1, Math.sqrt(drag.load / 3e7) * Math.min(1, drag.speed / 3)));
     iceScrape *= Math.exp(-4 * frameDt);
     worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;

@@ -16,6 +16,9 @@ const STEP = 6;
 const ROCK = [6e7, 5e7, 0], MUD = [3e5, 8e5, 3.5e5];
 /** Under this much water (m) the bottom is sediment, whatever its shape; rock and packed sand are for shores and shoals. */
 const SEDIMENT_DEPTH = 120;
+export function isSediment(flat: boolean, y: number, normalY: number) {
+  return flat || y < -SEDIMENT_DEPTH || (normalY > 0.98 && y < 2);
+}
 /**
  * What her structure bears at one point before it is crushed (N): the floors and frames of her bottom and sides, which get
  * stiffer as they fold up solid (per metre already crushed); her deckhouses, far less.
@@ -108,8 +111,9 @@ export class GroundContact {
     // Far from any ground: not looked at again before she can have come near it.
     if (left > 0) { this.rest.set(sg, left - dt * (Math.hypot(lv.x, lv.y, lv.z) + 150 * Math.hypot(av.x, av.y, av.z) + 0.5)); this.flush(sg); return null; }
     const t = b.translation(), r = b.rotation() as Quat, p = this.p, P = v3(), q = v3(), g = this.ground, cl = rotate(r, sg.massProps.com), c = v3(cl.x + t.x, cl.y + t.y, cl.z + t.z);
-    const bed = (y: number) => (g.flat || y < -SEDIMENT_DEPTH ? MUD : ROCK);
-    interface C { i: number; w: Vec3; l: Vec3; rx: number; ry: number; rz: number; n: Vec3; d: number; k: number; most: number; ground: number; steel: number; Jn: number; tx: number; ty: number; tz: number; kt: number; out: number; un0: number; bv: number; mud: boolean; crushed: number }
+    // Gently shelving beaches carry sediment too. Steep faces remain hard.
+    const bed = (y: number, ny: number) => isSediment(g.flat, y, ny) ? MUD : ROCK;
+    interface C { i: number; w: Vec3; l: Vec3; rx: number; ry: number; rz: number; n: Vec3; d: number; k: number; most: number; ground: number; steel: number; Jn: number; tx: number; ty: number; tz: number; kt: number; out: number; un0: number; bv: number; friction: number; mud: boolean; crushed: number }
     const cs: C[] = [];
     let gap = 1e9;
     for (let i = 0; i < p.length; i += 3) {
@@ -123,8 +127,8 @@ export class GroundContact {
       if (over > Math.max(0, -vy * dt) + 0.05) { if (over > 0.5) this.dug[i / 3] = 0; continue; }
       const n = g.normal(x, z, v3()), d = Math.max(0, -over * n.y);
       const crushed = this.field?.crumpled ? Math.hypot(l.x - p[i], l.y - p[i + 1], l.z - p[i + 2]) : 0;
-      const [B0, B1, BV] = bed(y);
-      cs.push({ i: i / 3, w: v3(x, y, z), l, rx, ry, rz, n, d, k: 0, most: 0, ground: B0 + B1 * d, steel: this.bears(i, crushed), Jn: 0, tx: 0, ty: 0, tz: 0, kt: 0, out: 0, un0: 0, bv: BV, mud: true, crushed });
+      const [B0, B1, BV] = bed(y - over, n.y);
+      cs.push({ i: i / 3, w: v3(x, y, z), l, rx, ry, rz, n, d, k: 0, most: 0, ground: B0 + B1 * d, steel: this.bears(i, crushed), Jn: 0, tx: 0, ty: 0, tz: 0, kt: 0, out: 0, un0: 0, bv: BV, friction: BV ? MU_CLAY : MU, mud: true, crushed });
       if (over > 0) cs[cs.length - 1].out = -over / dt;
     }
     // (Ground is seldom steeper than 2 in 1.)
@@ -141,6 +145,11 @@ export class GroundContact {
       o.kt = (inv(o, 1, 0, 0) + inv(o, 0, 0, 1)) / 2;
       if (o.d > 0) o.out = Math.min(OUT, (0.1 * Math.max(0, o.d - this.dug[o.i] - SLOP)) / dt);
       o.un0 = normalVel(o);
+      // Pulling downslope through disturbed sediment costs less than cutting a fresh furrow.
+      // Use the free velocity so a small astern thrust can overcome static friction.
+      if (o.bv && vx * o.n.x + vz * o.n.z > 0) {
+        o.friction *= 1 - 0.55 * Math.min(1, 20 * Math.hypot(o.n.x, o.n.z));
+      }
       const ground = o.ground + o.bv * Math.min(o.un0, 0) ** 2;
       // (Clay crushes her only as she is driven into it: a wreck settling slowly in it sinks in instead, however deep.)
       o.mud = ground <= o.steel || (o.bv > 0 && o.un0 > -CLAY_CRUSH_SPEED);
@@ -160,7 +169,7 @@ export class GroundContact {
       ux = vx + wy * o.rz - wz * o.ry; uy = vy + wz * o.rx - wx * o.rz; uz = vz + wx * o.ry - wy * o.rx;
       const s = ux * n.x + uy * n.y + uz * n.z, ox = o.tx, oy = o.ty, oz = o.tz;
       let x = ox - (ux - s * n.x) / o.kt, y = oy - (uy - s * n.y) / o.kt, z = oz - (uz - s * n.z) / o.kt;
-      const l = Math.hypot(x, y, z), lim = (o.bv > 0 ? MU_CLAY : MU) * o.Jn;
+      const l = Math.hypot(x, y, z), lim = o.friction * o.Jn;
       if (l > lim) { x *= lim / l; y *= lim / l; z *= lim / l; }
       o.tx = x; o.ty = y; o.tz = z;
       give(o, x - ox, y - oy, z - oz);

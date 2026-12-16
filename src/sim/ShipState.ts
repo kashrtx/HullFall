@@ -73,7 +73,7 @@ export interface ShipStateMsg {
   totalEnergy: number;
   girder: Record<string, number | boolean | Float64Array>;
   prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; fires: number[]; thrust: { port: number; starboard: number; centre: number } };
-  ship: { deckWater?: Float32Array; rode: number; anchorStatus: string; boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
+  ship: { groundDrag: ShipPhysics['groundDrag']; deckWater?: Float32Array; rode: number; anchorStatus: string; boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
   pullForces: [number, number][];
   /** Icebergs and mines (null: there are none). */
   obstacles: ObstacleState | null;
@@ -145,7 +145,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     totalEnergy: phys.damage.totalEnergy,
     girder,
     prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, fires: [...pr.fires], thrust: pr.thrust },
-    ship: { deckWater: phys.wash.volume.some(v => v > 0) ? phys.wash.volume.slice() : undefined, rode: phys.anchor.length, anchorStatus: phys.anchor.status, boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
+    ship: { groundDrag: phys.groundDrag, deckWater: phys.wash.volume.some(v => v > 0) ? phys.wash.volume.slice() : undefined, rode: phys.anchor.length, anchorStatus: phys.anchor.status, boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
     pullForces: phys.pulls.map((p) => [p.id, p.force]),
     obstacles: phys.obstacles.state(),
   };
@@ -252,6 +252,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   phys.anchor.status = s.ship.anchorStatus;
   phys.founderedAt = s.ship.founderedAt;
   phys.dbPull = s.ship.dbPull;
+  phys.groundDrag = s.ship.groundDrag;
   phys.seabedY = s.ship.seabedY;
   phys.obstacles.apply(s.obstacles, settled);
   phys.crack = s.ship.crack ? { ...s.ship.crack } : null;

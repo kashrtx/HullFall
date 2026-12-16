@@ -78,3 +78,24 @@ it('a wreck lying on the bottom is not "struck" every step at high time scales',
   expect(strikes).toBeLessThan(5);
   expect(ship.damage.totalEnergy - energy).toBeLessThan(5e6);
 }, 240_000);
+
+it('registers keel drag in both directions and clears it when the ship floats free', () => {
+  const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
+  const dt = world.timestep = 0.05;
+  const ship = new ShipPhysics(titanic, world, { renderMeshes: false });
+  ship.seabedDepth = 10;
+  ship.seabedY = -10;
+  for (const speed of [2, -2, 0]) {
+    ship.body.setTranslation({ x: 0, y: speed ? -10.2 : -8, z: 0 }, true);
+    ship.body.setLinvel({ x: speed, y: -0.5, z: 0 }, true);
+    ship.preStep(dt, stillWater, 0);
+    world.step(ship.events);
+    ship.postStep(dt, 0);
+    if (speed) {
+      expect(ship.groundDrag?.load).toBeGreaterThan(0);
+      expect(Math.cos(ship.groundDrag!.yaw)).toBeCloseTo(Math.sign(speed));
+      expect(Math.abs(ship.body.linvel().x)).toBeLessThan(Math.abs(speed));
+    } else expect(ship.groundDrag).toBeNull();
+  }
+  world.free();
+});

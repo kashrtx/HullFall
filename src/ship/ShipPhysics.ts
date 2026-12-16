@@ -683,6 +683,7 @@ export class ShipPhysics {
   readonly anchor = new Anchor();
 
   reset() {
+    this.groundDrag = null;
     this.wash.reset();
     this.anchor.reset();
     const T = this.p.designDraft;
@@ -1093,6 +1094,7 @@ export class ShipPhysics {
       if (!m) this.preStepVel.set(sg, (m = { lin: v3(), ang: v3() }));
       m.lin.x = l.x; m.lin.y = l.y; m.lin.z = l.z; m.ang.x = a.x; m.ang.y = a.y; m.ang.z = a.z;
     }
+    this.groundDrag = null;
     this.aground.clear();
     this.contact ??= new GroundContact(this.hull, this.ground, this.p.lengthBP, this.damage.field,
       (x) => (x > 40 && x < 205 ? Math.max(this.profile.topY(x), UPPER_TOP) : 0), (c) => this.damage.crush(c));
@@ -1225,8 +1227,8 @@ export class ShipPhysics {
         }
         // Dragged along the bottom: the friction tears at her plating as she goes.
         const slide = Math.hypot(pre.lin.x, pre.lin.z);
-        if (slide > 0.7) {
-          const g = (this.scraped.get(sg) ?? 0) + 0.1 * J * slide;
+        if (slide > 0.15) {
+          const g = (this.scraped.get(sg) ?? 0) + 0.1 * J * slide * Math.min(1, slide / 0.7);
           this.scraped.set(sg, g);
           if (g > 3e6) {
             this.scraped.set(sg, 0);
@@ -1296,6 +1298,7 @@ export class ShipPhysics {
     }
   }
   /** Force between the (whole) hull and rough ground this step (N), and as the girder feels it. */
+  groundDrag: { at: Vec3; speed: number; load: number; left: Vec3; right: Vec3; yaw: number } | null = null;
   private pressing = 0;
   private borne = 0;
   private lies: Touch | null = null;
@@ -1310,8 +1313,18 @@ export class ShipPhysics {
     const way = Math.hypot(v.x, v.z), climb = way > 0.1 ? -(v.x * up.x + v.z * up.z) / way / Math.max(0.2, up.y) : 0;
     const mass = sg.massProps.mass, b = sg.body, at = v3();
     for (const p of pts) { at.x += p.x / pts.length; at.y += p.y / pts.length; at.z += p.z / pts.length; }
+    if (way > 0.08 && this.pressing > (this.groundDrag?.load ?? 0)) {
+      // Outermost bearing points across the track, including when sliding broadside.
+      const across = (p: Vec3) => v.x * p.z - v.z * p.x;
+      let left = pts[0], right = left;
+      for (const p of pts) {
+        if (across(p) < across(left)) left = p;
+        if (across(p) > across(right)) right = p;
+      }
+      this.groundDrag = { at, speed: way, load: this.pressing, left, right, yaw: Math.atan2(-v.z, v.x) };
+    }
     if (way < 0.4 || climb < 0.01 || -v.y > way) return;
-    const F = Math.min(GROUND_MAX, Math.max(GROUND_MIN, (0.5 * mass * way * way * climb) / GROUND_RISE)), J = Math.min(F * dt, 0.5 * mass * way);
+    const F = Math.min(GROUND_MAX, Math.max(GROUND_MIN * Math.min(1, (way / 4) ** 2) * Math.min(1, climb / 0.1), (0.5 * mass * way * way * climb) / GROUND_RISE)), J = Math.min(F * dt, 0.5 * mass * way);
     // (The push is against her whole length, near enough level with her middle: it stops her, it does not trip her up.)
     const c = this.worldCom(sg);
     b.applyImpulseAtPoint({ x: (-v.x / way) * J, y: 0, z: (-v.z / way) * J }, { x: at.x, y: c.y, z: at.z }, true);

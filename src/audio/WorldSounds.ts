@@ -313,7 +313,7 @@ export class WorldSounds {
       const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; g.connect(em.input); return g; };
       // Grinding: the bulk of it, low and rough.
       const grind = gain();
-      a.recordings.bed('grind', grind, 0.85, 0.96);
+      a.recordings.bed('grind', grind, 0.85, id === 'bottom' ? 0.64 : 0.96);
       const gl = ctx.createBiquadFilter(); gl.type = 'lowpass'; gl.frequency.value = 420;
       a.noiseSource(true, 1.2).connect(gl).connect(grind);
       // The plating: a narrow shriek that wanders in pitch and catches and lets go.
@@ -335,15 +335,15 @@ export class WorldSounds {
       s = { em, grind, screech, squeal, crackle, pops, wob };
       this.scrapes.set(id, s);
     }
-    if (intensity > 0 && s.grind.gain.value < 0.05) this.audio.caption('[Ice grinding along the hull, plating shrieking, rivets popping]', 3);
+    if (intensity > 0 && s.grind.gain.value < 0.05) this.audio.caption(id === 'bottom' ? '[Keel dragging across the bottom]' : '[Ice grinding along the hull, plating shrieking, rivets popping]', 3);
     const k = clamp(intensity, 0, 1.5);
     s.em.setPosition(pos);
     s.em.setLevel(k > 0 ? 1 : 0, 0.05);
     s.grind.gain.setTargetAtTime(0.9 * k, t, 0.12);
-    s.screech.gain.setTargetAtTime(0.3 * k, t, 0.2);
+    s.screech.gain.setTargetAtTime((id === 'bottom' ? 0.015 : 0.3) * k, t, 0.2);
     s.squeal.frequency.setTargetAtTime(730 + 210 * Math.sin(4 * t) + 110 * Math.sin(11 * t) + 480 * k, t, 0.4);
     s.wob.frequency.setTargetAtTime(1.5 + 2.5 * Math.random(), t, 0.6);
-    s.crackle.gain.setTargetAtTime(0.4 * k, t, 0.1);
+    s.crackle.gain.setTargetAtTime((id === 'bottom' ? 0.06 : 0.4) * k, t, 0.1);
     s.pops.gain.setTargetAtTime(0.025 * Math.min(1, k), t, 0.1);
   }
 
