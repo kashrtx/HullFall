@@ -100,7 +100,7 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Cameras:** orbit, chase, bridge and free. Once she breaks, go to the bow or the stern, or fly freely: close to a piece on its way down the free camera falls along with it. Outlines and dashed paths show where each half is and where it will land.
 - **Simulated water (High and Ultra, WebGPU):** her hull pushes the sea aside into a real bow wave, Kelvin wake and stern waves, which wash back off her side and are dented by blasts and falling wreckage. Blade tips cavitate by their speed and depth. The sea's surface carries on through holes at the waterline and broken ends, over the lip and down to the water inside. Where it rushes in it is drawn down and foams, and the air driven out rises in bubbles and froth. Water jets in through the damage, pours over bulkheads and sloshes to the low side, in the cutaway and in the animated compartment diagram. Low and Medium keep the lighter effects.
 - **Screws:** each makes its own wash, wake and tip-vortex bubbles while it turns and has blades to do it with. The slicer takes them off blade by blade (across the boss, the whole screw). One torn and still driven fast shakes out of balance and throws its blades.
-- **Music:** "The Titanic Curse" plays softly, with waves breaking under it, on the loading screen and the main menu (Play or Continue), and nowhere else. Its volume is on the menu and under Settings → Audio.
+- **Music** — Departure opens on the loading screen and swells into Grand Staircase as the main menu appears. Promenade accompanies the voyage. Adjust the score on the menu or in Settings → Audio.
 - **Ambience:** the open sea swells and draws back even in a flat calm, waves wash along her side as you come near, and right by a funnel you can just hear its smoke breathe. Under water the sea is muffled overhead and fades as you go down.
 - **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. Steel groans as the hull nears its limit and crashes as it parts; funnels and wreckage hit the sea with a splash. The whistle needs steam: it weakens as the boilers die and is silent once they are cold or it is under water. Recorded layers follow the ship’s motion and damage. The original piano and strings score “North Atlantic” fades in during play. The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
 
@@ -216,7 +216,6 @@ Hullfall is a fan-made game. It is not affiliated with or endorsed by any compan
 
 Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
 
-The menu music in `public/music/` mixes "The Titanic Curse" (no copyright) with a public-domain (CC0) recording of waves, which is also the sea's ambience (`public/audio/`). Neither needs a credit, and neither is claimed under this project's license.
-The gameplay score uses [sampled instruments and recorded effects](public/audio/CREDITS.txt). The credits list the sources, changes and licenses.
+The original score uses CC0 instrument recordings. See [audio source notes](public/audio/CREDITS.txt) for the sample licenses.
 
 The libraries it uses keep their own licenses: three.js and Tweakpane (MIT), Rapier (Apache 2.0).

@@ -1,10 +1,12 @@
-HullFall — North Atlantic
-Original gameplay composition in D minor for sampled piano, cello and violin.
-Performed with retuned, layered and spatially mixed instrument samples from
-N. Brosowsky's Tone.js instrument collection
-https://github.com/nbrosowsky/tonejs-instruments (CC BY 3.0)
-https://creativecommons.org/licenses/by/3.0/
+HullFall orchestral suite
+Original music for loading (Departure), title (Grand Staircase) and play
+(Promenade). Instrument recordings from VSCO 2 Community Edition, CC0 1.0.
+https://github.com/sgossner/VSCO-2-CE/blob/440300901dfe9275fd84e0b7763af1f8443ae62e/LICENSE
 
+Source notes for CC0 recordings (no attribution required)
+Sea from BigSoundBank #2570 https://bigsoundbank.com/cliff-1-s2570.html
+Snow texture https://freesound.org/s/94337/
+Mechanical and timber transients https://freesound.org/s/476113/
 Edited effects include the existing ocean-waves recording and CC0 recordings
 sourced through https://github.com/luanti-org/minetest_game/tree/master/mods
 Water by Yuval https://freesound.org/s/197023/

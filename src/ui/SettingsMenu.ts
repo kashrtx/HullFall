@@ -161,7 +161,7 @@ export class SettingsMenu {
       }
       case 'audio':
         slider('audio', 'master', 'Master volume', 0, 1, 0.01);
-        slider('audio', 'music', 'Music', 0, 1, 0.01, 'North Atlantic during play and The Titanic Curse on the menus');
+        slider('audio', 'music', 'Music', 0, 1, 0.01, 'Departure and Grand Staircase on the menus, Promenade at sea');
         slider('audio', 'engines', 'Engines & machinery', 0, 1.5, 0.01, 'Engines, turbine, and the funnels\' breath close by');
         slider('audio', 'water', 'Water', 0, 1.5, 0.01, 'Water lapping her side, bow wave, wash, screws, flooding');
         slider('audio', 'collisions', 'Collisions & damage', 0, 1.5, 0.01);

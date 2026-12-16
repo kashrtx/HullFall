@@ -867,6 +867,7 @@ export class Tools {
     // Ice grinding sound decays when the drag stops.
     this.iceSound *= 0.85;
     if (this.hover) this.sounds.scrape('ice-tool', this.hover.world, this.tool === 'ice' && this.down ? this.iceSound : 0);
+    else this.sounds.stopScrape('ice-tool');
     // Live stat line
     if (this.statEl) {
       const d = this.ship.phys.damage;

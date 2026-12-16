@@ -35,6 +35,11 @@ export class AudioEngine {
   readonly music: GainNode;
   private hiddenMute = 1;
   private duck = 1;
+  private readonly activity: AnalyserNode;
+  private readonly samples = new Float32Array(2048);
+  private readonly scoreTrim: GainNode;
+  private readonly bedTrim: GainNode;
+  private lastMeter = -1;
 
   constructor() {
     // (48 kHz whatever the device runs at: nothing here reaches higher, and at 96 kHz every panner and filter costs
@@ -65,9 +70,23 @@ export class AudioEngine {
     this.master.connect(this.underwater).connect(this.limiter).connect(this.ceiling).connect(round).connect(this.ctx.destination);
     this.music = this.ctx.createGain();
     this.music.gain.value = 0;
-    this.music.connect(this.limiter);
+    this.scoreTrim = this.ctx.createGain();
+    this.music.connect(this.scoreTrim).connect(this.limiter);
     const g = (): GainNode => { const n = this.ctx.createGain(); n.connect(this.master); return n; };
     this.groups = { engines: g(), water: g(), collisions: g(), horns: g(), ambience: g(), people: g(), ui: g() };
+
+    // Meter the spatial mix after propagation and category volume. Silent or
+    // distant impacts should leave the score alone, even during rapid input.
+    this.activity = this.ctx.createAnalyser();
+    this.activity.fftSize = this.samples.length;
+    this.groups.collisions.connect(this.activity);
+    this.groups.horns.connect(this.activity);
+    this.bedTrim = this.ctx.createGain();
+    this.bedTrim.connect(this.master);
+    for (const group of [this.groups.ambience, this.groups.water]) {
+      group.disconnect(this.master);
+      group.connect(this.bedTrim);
+    }
 
     // 4 s white and brown noise loops.
     const len = this.ctx.sampleRate * 4;
@@ -119,6 +138,20 @@ export class AudioEngine {
 
   caption(text: string, secs = 3) {
     if (settings.data.accessibility.subtitles) this.onCaption?.(text, secs);
+  }
+
+  /** Bounded reduction with a slow recovery between successive blasts. */
+  updateMix() {
+    const t = this.ctx.currentTime;
+    if (t - this.lastMeter < 0.04) return;
+    this.lastMeter = t;
+    this.activity.getFloatTimeDomainData(this.samples);
+    let energy = 0;
+    for (const v of this.samples) energy += v * v;
+    const amount = Math.min(1, Math.max(0, (Math.sqrt(energy / this.samples.length) - 0.012) * 9));
+    const trim = (g: AudioParam, target: number) => g.setTargetAtTime(target, t, target < g.value ? 0.055 : 0.85);
+    trim(this.scoreTrim.gain, 1 - amount * 0.64);
+    trim(this.bedTrim.gain, 1 - amount * 0.38);
   }
 
   /** Listener pose (camera). */

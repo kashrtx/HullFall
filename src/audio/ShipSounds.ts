@@ -6,7 +6,7 @@ import { clamp, smoothstep } from '../core/math';
 type ToWorld = (x: number, y: number, z: number) => P3;
 
 /**
- * Ship-borne sounds, all procedural:
+ * Ship-borne sounds, sampled and procedural:
  *  - Reciprocating engines: four-crank triple-expansion beat (cranks at 90°), one "chuff" per stroke,
  *    heard through the engine-room casing; turbine whine and screw thrum at the stern.
  *    They carry along the ship, with an attention boost when the camera looks at the source.
@@ -109,9 +109,13 @@ export class ShipSounds {
     this.whistle = new Whistle(audio);
   }
 
+  private lastGong = -Infinity;
+
   /** Telegraph gong (struck bell, inharmonic partials). Two strokes for an order, one for the reply. */
   gong(strokes = 2, pitch = 1) {
     const ctx = this.audio.ctx;
+    if (ctx.currentTime - this.lastGong < 0.18) return;
+    this.lastGong = ctx.currentTime;
     for (let s = 0; s < strokes; s++) {
       const t0 = ctx.currentTime + s * 0.22;
       for (const [f, a, d] of [[1, 0.5, 1.4], [2.32, 0.28, 0.9], [4.25, 0.16, 0.5], [6.63, 0.08, 0.3]]) {
@@ -162,8 +166,9 @@ export class ShipSounds {
         const interval = 60 / (rpm * 4);
         if (this.beatNext[i] < ctx.currentTime) this.beatNext[i] = ctx.currentTime + 0.02 + i * interval * 0.37;
         while (this.beatNext[i] < ctx.currentTime + 0.12) {
-          const accent = this.beatIdx[i] % 4 === 0 ? 1 : 0.85;
-          this.chuff(em, this.beatNext[i], accent * (0.5 + 0.5 * rpm / machinery.maxRpm), rpm);
+          const beat = this.beatIdx[i] % 4;
+          const accent = [1, 0.66, 0.86, 0.61][beat];
+          this.chuff(em, this.beatNext[i], accent * (0.5 + 0.5 * rpm / machinery.maxRpm), rpm, beat % 2 === 1);
           this.beatNext[i] += interval;
           this.beatIdx[i]++;
         }
@@ -278,16 +283,16 @@ export class ShipSounds {
   }
 
   /** One exhaust stroke: a soft, low whoosh of steam that rises and falls. A steady rhythm, never a bang. */
-  private chuff(em: Emitter, t: number, amp: number, rpm: number) {
+  private chuff(em: Emitter, t: number, amp: number, rpm: number, returning: boolean) {
     const ctx = this.audio.ctx;
     const src = ctx.createBufferSource();
-    this.audio.recordings.hit('stroke', em.input, t, amp * 0.23, 0.78 + rpm * 0.003);
+    this.audio.recordings.hit(returning ? 'return' : 'stroke', em.input, t, amp * 0.57, 0.76 + rpm * 0.006);
     src.buffer = this.audio.noise;
     const bp = ctx.createBiquadFilter(); bp.type = 'lowpass'; bp.frequency.value = 380 + rpm * 1.5;
     const g = ctx.createGain();
     const dur = Math.min(0.5, (60 / (Math.max(rpm, 1) * 4)) * 1.1);
     g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(amp * 0.5, t + dur * 0.3);
+    g.gain.linearRampToValueAtTime(amp * 0.31, t + dur * 0.3);
     g.gain.linearRampToValueAtTime(0, t + dur);
     src.connect(bp).connect(g).connect(em.input);
     src.start(t, Math.random() * 3); src.stop(t + dur + 0.02);

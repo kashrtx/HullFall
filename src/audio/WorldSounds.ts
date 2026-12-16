@@ -92,7 +92,7 @@ export class WorldSounds {
     } catch (e) { console.error('waves not loaded', e); return null; }
   }
 
-  /** @param onMenu a menu is up, whose music has waves of its own */
+  /** @param onMenu a menu is up, keep a quiet wash beneath the orchestra */
   update(dt: number, env: EnvSettings, hs: number, cameraHeight: number, onMenu: boolean) {
     if (!this.audio.running) return;
     const t = this.audio.ctx.currentTime;
@@ -103,7 +103,7 @@ export class WorldSounds {
     // Just under, it is still heard softly overhead, muffled (AudioEngine.setUnderwater).
     const down = Math.min(0, cameraHeight), above = Math.max(Math.exp(down / 5), 0.4 * Math.exp(down / 70));
     const sea = (0.38 + 0.34 * Math.pow(Math.min(1, hs / 5), 0.7)) * near * above;
-    this.sea.gain.gain.setTargetAtTime(onMenu ? 0 : sea, t, onMenu ? 0.15 : 0.8);
+    this.sea.gain.gain.setTargetAtTime(onMenu ? 0.22 : sea, t, onMenu ? 0.15 : 0.8);
     // A calm sea only laps, dull and soft; a rough one breaks white and bright.
     this.sea.lp.frequency.setTargetAtTime(1000 + Math.min(hs, 7) * 580, t, 0.5);
     this.gustPhase += dt;
@@ -171,7 +171,7 @@ export class WorldSounds {
     const shot = this.once('impact', pos, listener, 20, 15000, dur * 1.5 + 0.15);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
-    this.audio.recordings.hit(material === 'ice' ? 'fracture' : 'plate', em.input, t, loud * 0.83, material === 'wood' ? 0.63 : 1.16 - 0.34 * loud);
+    this.audio.recordings.hit(material === 'ice' ? 'fracture' : material === 'wood' ? 'timber' : 'plate', em.input, t, loud * 0.61, material === 'wood' ? 0.97 : 1.16 - 0.34 * loud);
     const src = this.audio.noiseSource(material !== 'steel');
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = material === 'ice' ? 2500 : 1400;
     const g = this.shut();
@@ -179,16 +179,16 @@ export class WorldSounds {
     src.connect(lp).connect(g).connect(em.input);
     src.stop(t + dur + 0.1);
     const o = ctx.createOscillator(); o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(30, t + dur);
-    const og = this.shut(); og.gain.setValueAtTime(loud * 0.8, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    const og = this.shut(); og.gain.setValueAtTime(loud * 0.38, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(og).connect(em.input); o.start(t); o.stop(t + dur + 0.1);
     if (material === 'steel') {
       for (const f of [212, 347, 589]) {
         const r = ctx.createOscillator(); r.frequency.value = f * (0.95 + Math.random() * 0.1);
-        const rg = this.shut(); rg.gain.setValueAtTime(loud * 0.05, t); rg.gain.exponentialRampToValueAtTime(0.0005, t + dur * 1.5);
+        const rg = this.shut(); rg.gain.setValueAtTime(loud * 0.013, t); rg.gain.exponentialRampToValueAtTime(0.0005, t + dur * 1.5);
         r.connect(rg).connect(em.input); r.start(t); r.stop(t + dur * 1.5 + 0.1);
       }
     }
-    this.audio.caption(material === 'ice' ? '[Grinding crash of ice]' : '[Heavy metallic impact]', 2);
+    this.audio.caption(material === 'ice' ? '[Grinding crash of ice]' : material === 'wood' ? '[Timber cracking]' : '[Heavy metallic impact]', 2);
   }
 
   /**
@@ -284,12 +284,16 @@ export class WorldSounds {
     const shot = this.once('cutting', pos, listener, 10, 3000, 1.05);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
-    this.audio.recordings.hit('fracture', em.input, t, 0.46, 1.37);
+    this.audio.recordings.hit('strain', em.input, t, 0.29, 1.85);
     const src = this.audio.noiseSource(false, 1.3);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 2;
     const g = this.shut(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.9);
     src.connect(bp).connect(g).connect(em.input); src.stop(t + 1);
     this.audio.caption('[Steel plate shearing]', 1.5);
+  }
+
+  stopScrape(id: string) {
+    this.scrapes.get(id)?.em.setLevel(0, 0.08);
   }
 
   /**
@@ -300,16 +304,20 @@ export class WorldSounds {
     if (!this.audio.running) return;
     const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
     let s = this.scrapes.get(id);
+    if (intensity <= 0) {
+      s?.em.setLevel(0, 0.08);
+      return;
+    }
     if (!s) {
       const em = new Emitter(a, 'collisions', { refDistance: 30, rolloff: 1, maxDistance: 8000 });
       const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; g.connect(em.input); return g; };
       // Grinding: the bulk of it, low and rough.
       const grind = gain();
-      a.recordings.bed('grind', grind, 0.66, 0.82);
+      a.recordings.bed('grind', grind, 0.85, 0.96);
       const gl = ctx.createBiquadFilter(); gl.type = 'lowpass'; gl.frequency.value = 420;
-      a.noiseSource(true, 1.6).connect(gl).connect(grind);
+      a.noiseSource(true, 1.2).connect(gl).connect(grind);
       // The plating: a narrow shriek that wanders in pitch and catches and lets go.
-      const screech = gain(), squeal = ctx.createBiquadFilter(); squeal.type = 'bandpass'; squeal.frequency.value = 800; squeal.Q.value = 3.5;
+      const screech = gain(), squeal = ctx.createBiquadFilter(); squeal.type = 'bandpass'; squeal.frequency.value = 800; squeal.Q.value = 8;
       const sg = ctx.createGain(); sg.gain.value = 0.5;
       a.noiseSource(false, 1).connect(squeal).connect(sg).connect(screech);
       const wob = ctx.createOscillator(); wob.frequency.value = 2.5;
@@ -333,10 +341,10 @@ export class WorldSounds {
     s.em.setLevel(k > 0 ? 1 : 0, 0.05);
     s.grind.gain.setTargetAtTime(0.9 * k, t, 0.12);
     s.screech.gain.setTargetAtTime(0.3 * k, t, 0.2);
-    s.squeal.frequency.setTargetAtTime(650 + 250 * Math.random() + 150 * k, t, 0.4);
+    s.squeal.frequency.setTargetAtTime(730 + 210 * Math.sin(4 * t) + 110 * Math.sin(11 * t) + 480 * k, t, 0.4);
     s.wob.frequency.setTargetAtTime(1.5 + 2.5 * Math.random(), t, 0.6);
     s.crackle.gain.setTargetAtTime(0.4 * k, t, 0.1);
-    s.pops.gain.setTargetAtTime(0.15 * Math.min(1, k), t, 0.1);
+    s.pops.gain.setTargetAtTime(0.025 * Math.min(1, k), t, 0.1);
   }
 
   /**

@@ -912,6 +912,7 @@ async function main() {
     const warmFrame = async () => {
       const s = stages[n++];
       if (s) await prepare(s[0], s[1], s[2]);
+      if (n === stages.length) music.arrive();
       await loading.step(s ? s[1] : 0.95, s ? 'Shadows, reflections and light' : 'Casting off');
       frames?.update(); postFx.render();
     };
@@ -1093,7 +1094,7 @@ async function main() {
     obstacles.update(renderT, env.hemi.color, env.hemi.intensity, env.sun.color, env.sun.intensity * Math.max(0, env.keyDir.y), rig.underwater, env.night);
     ocean.surf.value = settings.data.world.land !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
     iceScrape *= Math.exp(-4 * frameDt);
-    if (iceScrape > 0.005) worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
+    worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;
     if (wrecks.length) guard('wreck effects', () => effects.wreck.update(simAdvance, phys, pieces, groundY, effects.particleScale));
     effects.updateUnderwater(simAdvance, !clearView() ? 0.15 + 0.6 * (1 - env.night) : 0.55 + 0.4 * (1 - env.night));
@@ -1217,6 +1218,7 @@ async function main() {
     // Audio follows the camera.
     camera.getWorldDirection(camFwd);
     camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    audio.updateMix();
     audio.setListener(camera.position, camFwd, camUp);
     audio.setUnderwater(waves.height(camera.position.x, camera.position.z, renderT) - camera.position.y);
     {
