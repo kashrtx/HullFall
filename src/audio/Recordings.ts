@@ -34,8 +34,14 @@ export class Recordings {
 
   bed(key: Clip, output: AudioNode, gain: number, rate = 1) {
     void this.ready.get(key)?.then(() => {
-      const src = this.source(key, output, gain, rate);
+      // Decode can finish with the engine already at speed. Fade in from
+      // silence even when the random loop offset lands on a pressure peak.
+      const fade = this.ctx.createGain();
+      fade.gain.value = 0;
+      const src = this.source(key, fade, gain, rate);
       if (!src) return;
+      fade.connect(output);
+      fade.gain.setTargetAtTime(1, this.ctx.currentTime, 0.08);
       src.loop = true;
       src.start(0, Math.random() * src.buffer!.duration);
     });

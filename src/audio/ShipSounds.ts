@@ -74,11 +74,9 @@ export class ShipSounds {
       const wander = ctx.createGain(); wander.gain.value = 0.35;
       audio.noiseSource(true, 0.05).connect(wander).connect(cg.gain);
       audio.noiseSource(false, 1).connect(churn).connect(cg).connect(synth);
-      // Bubbles: little rising pops.
-      const bub = ctx.createBiquadFilter(); bub.type = 'lowpass'; bub.frequency.value = 900;
-      const bg = ctx.createGain(); bg.gain.value = 0.22;
-      audio.loop(audio.sparse(50, 25, 420)).connect(bub).connect(bg).connect(synth);
-      audio.recordings.bed('foam', em.input, 0.25);
+      // Continuous aerated water, pulsed by blade passage through the same
+      // modulation as the low thrum. No discrete transients in the screw wash.
+      audio.recordings.bed('foam', mod, 0.53);
       audio.recordings.bed('wake', em.input, 0.23, 0.64);
       this.screws = { em, lfo, lfoGain, filt, churn };
     }
@@ -309,6 +307,7 @@ export class Whistle {
   private gate: GainNode;
   private breathGate: GainNode;
   private oscs: OscillatorNode[] = [];
+  private bells: GainNode[] = [];
   blowing = false;
   /** Fired when the valve opens/closes (drives the visible steam plume). */
   onChange: ((on: boolean) => void) | null = null;
@@ -341,12 +340,18 @@ export class Whistle {
       pressure.type = 'bandpass'; pressure.frequency.value = f * 3; pressure.Q.value = 11;
       audio.recordings.bed('gust', pressure, 0.9, 1.1 + i * 0.32);
       pressure.connect(g);
-      o.connect(g).connect(mix); o.start();
+      o.connect(g); o.start();
       this.oscs.push(o);
       // Each bell also rings with the steam rushing over its lip: noise focused on its note.
       const ring = ctx.createBiquadFilter(); ring.type = 'bandpass'; ring.frequency.value = f * 2; ring.Q.value = 18;
       const rg = ctx.createGain(); rg.gain.value = 0.5;
-      audio.noiseSource(false, 1).connect(ring).connect(rg).connect(mix);
+      audio.noiseSource(false, 1).connect(ring).connect(rg);
+      // The smaller bells catch first. Each has its own pressure envelope.
+      const bell = ctx.createGain();
+      bell.gain.value = 0;
+      g.connect(bell).connect(mix);
+      rg.connect(bell);
+      this.bells.push(bell);
     });
     const soft = ctx.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 3200; soft.Q.value = 0.4;
     mix.connect(soft).connect(this.gate);
@@ -401,17 +406,22 @@ export class Whistle {
     // Hold each where it is now, mid-ramp or not (reading .value and setting it can jump, and a jump clicks).
     const hold = (p: AudioParam) => { if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t); else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); } };
     hold(g); hold(b);
+    this.bells.forEach((bell, i) => {
+      hold(bell.gain);
+      const size = 1 / (i + 1);
+      bell.gain.setTargetAtTime(on ? 1 : 0, t + (on ? size * 0.085 : 0), 0.045 + size * 0.09);
+    });
     for (const o of this.oscs) hold(o.detune);
     if (on) {
       // The valve opens: a rush of steam first, then the bells catch, a shade flat and settling to pitch as pressure builds.
       // (Only a shade, and while the note is still coming up: a big bend through the echo sounds like a pitch-shifter.)
       b.linearRampToValueAtTime(0.35, t + 0.06); b.linearRampToValueAtTime(0.08, t + 0.5);
-      g.setTargetAtTime(1, t + 0.05, 0.12);
+      g.setTargetAtTime(1, t + 0.025, 0.075);
       for (const o of this.oscs) { o.detune.linearRampToValueAtTime(-25, t + 0.01); o.detune.setTargetAtTime(0, t + 0.05, 0.08); }
       this.audio.caption('[Ship\'s whistle — deep triple chime]', 2.5);
     } else {
       // It closes: the note dies away at its own pitch (bending it while it fades, its echo warbles), a breath of steam after.
-      g.setTargetAtTime(0, t, 0.22);
+      g.setTargetAtTime(0, t, 0.38);
       b.linearRampToValueAtTime(0.15, t + 0.05); b.setTargetAtTime(0, t + 0.1, 0.25);
       for (const o of this.oscs) o.detune.setTargetAtTime(0, t, 0.05);
     }
