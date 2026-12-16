@@ -284,17 +284,37 @@ export class Effects {
   onDisturb: ((x: number, z: number, radius: number, height: number) => void) | null = null;
   private readonly underPools: ParticlePool[];
   private readonly pools: ParticlePool[];
-  readonly flash = new THREE.PointLight(0xffb060, 0, 600, 1.6);
+  /**
+   * The explosion flash. A light entering or leaving the scene makes every material in it build its shaders again
+   * (a freeze of up to a second): so there is one, always in the scene, and other ships' effects share it.
+   */
+  readonly flash: THREE.PointLight;
+  /** This one's own flash (not borrowed): it alone resets, moves and fades it. */
+  private readonly ownFlash: boolean;
   private emitAcc = new Map<string, number>();
   /** As last drawn for (where the sea floor is). */
   private phys: ShipPhysics | null = null;
   particleScale = 1;
   whistleOn = false;
+  /**
+   * The sea round this ship is drawn, never simulated (other ships: the water simulation follows the player's alone).
+   * Her wake, the churn astern and the full bow crest are then hers to make, whatever the water setting.
+   */
+  ownSea = false;
+  /**
+   * How much of the small stuff is made (1 all … 0): a ship far off makes her wake, her bow crest and her smoke, but
+   * not the spray off her plating or the churn under her stern, which nobody could see from there (see Fleet).
+   */
+  detail = 1;
+  private get drawnSea() { return this.ownSea || staticWater.on; }
 
   /** Funnels that have come down (no smoke, no whistle steam). */
   funnelGone: readonly boolean[] = [];
 
-  constructor(private waves: WaveField) {
+  /** @param sharedFlash another Effects' flash to use (that one keeps it in the scene); else one of its own. */
+  constructor(private waves: WaveField, sharedFlash?: THREE.PointLight) {
+    this.flash = sharedFlash ?? new THREE.PointLight(0xffb060, 0, 600, 1.6);
+    this.ownFlash = !sharedFlash;
     this.foam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.92, 0.96, 0.97), { flat: true });
     this.smoke = new ParticlePool(3000, softTexture('smoke'), new THREE.Color(0.16, 0.155, 0.155), { flat: false, shaded: true });
     this.steam = new ParticlePool(1500, softTexture('smoke'), new THREE.Color(0.95, 0.95, 0.95), { flat: false, shaded: true });
@@ -311,7 +331,8 @@ export class Effects {
     this.wreck = new WreckFx(this.bubbles, this.wake, this.silt);
     for (const p of this.underPools) this.group.add(p.mesh);
     this.pools = [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray, ...this.underPools];
-    this.group.add(this.bowFoam.mesh, this.foam.mesh, this.smoke.mesh, this.steam.mesh, this.fire.mesh, this.spray.mesh, this.flash);
+    this.group.add(this.bowFoam.mesh, this.foam.mesh, this.smoke.mesh, this.steam.mesh, this.fire.mesh, this.spray.mesh);
+    if (this.ownFlash) this.group.add(this.flash);
   }
 
   /** Ship reset: clear wake, smoke, spray and fire, and the explosion flash. */
@@ -322,14 +343,14 @@ export class Effects {
     this.emitAcc.clear();
     this.wreck.reset();
     this.churn.clear();
-    this.flash.intensity = 0;
+    if (this.ownFlash) this.flash.intensity = 0;
   }
 
   shiftOrigin(dx: number, dz: number) {
     for (const p of [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray]) p.shift(dx, dz);
     this.wreck.shiftOrigin(dx, dz);
     this.churn.shift(dx, dz);
-    this.flash.position.x -= dx; this.flash.position.z -= dz;
+    if (this.ownFlash) { this.flash.position.x -= dx; this.flash.position.z -= dz; }
   }
 
   /**
@@ -584,7 +605,7 @@ export class Effects {
     const light = 1 - 0.94 * night;
     this.foam.setLight(light); this.bowFoam.setLight(light); this.smoke.setLight(light); this.steam.setLight(light);
     // The flash fades in real time, so a blast set off while paused doesn't stay lit.
-    this.flash.intensity *= Math.exp(-frameDt * 9);
+    if (this.ownFlash) this.flash.intensity *= Math.exp(-frameDt * 9);
     camRight.value.set(1, 0, 0).applyQuaternion(camera.quaternion);
     camUp.value.set(0, 1, 0).applyQuaternion(camera.quaternion);
     if (dt <= 0) return;
@@ -602,8 +623,8 @@ export class Effects {
 
     // ---- Propeller wash: each screw its own, while it turns and has blades to do it with ----
     const screws = this.screws();
-    this.cavitate(dt, screws, toWorld, surf, av, aftFwd);
-    if (staticWater.on) for (const s of screws) {
+    if (this.detail >= 0.5) this.cavitate(dt, screws, toWorld, surf, av, aftFwd);
+    if (this.drawnSea) for (const s of screws) {
       const load = (Math.abs(s.rpm) / machinery.maxRpm) * Math.sqrt(s.share);
       if (load < 0.02) continue;
       const hub = toWorld(s.at.x, s.at.y, s.at.z);
@@ -634,7 +655,7 @@ export class Effects {
     if (sp > 0 && Math.abs(stemDepth) < 4 && keelUp > 0.7) {
       const latX = -fwd.z, latZ = fwd.x;               // starboard in the world (ship +z)
       // (A simulated sea raises and whitens the crest itself: only its lip is left to these.)
-      const crestN = this.rate('bow', (staticWater.on ? 260 : 80) * sp * sp, dt);
+      const crestN = this.rate('bow', (this.drawnSea ? 260 : 80) * sp * sp, dt);
       for (let i = 0; i < crestN; i++) {
         const side = i % 2 ? 1 : -1;
         const along = Math.pow(Math.random(), 1.8);     // densest right at the stem
@@ -658,7 +679,7 @@ export class Effects {
       }
       // The crest itself: broken water standing up against the bow (≈2–3 m at 22 kn), carried
       // with the ship so it stays at the bow; seen from the side, not just from above.
-      const wallN = this.rate('bowWall', 280 * sp * sp, dt);
+      const wallN = this.rate('bowWall', 280 * sp * sp * this.detail, dt);
       for (let i = 0; i < wallN; i++) {
         const side = i % 2 ? 1 : -1;
         const along = Math.pow(Math.random(), 1.4);
@@ -671,7 +692,7 @@ export class Effects {
           0.7 + Math.random() * 0.8, 2.2 + Math.random() * 2 + 1.5 * sp, 1.5, 0.8 - 0.35 * along);
       }
       // Spray thrown up and forward at the stem.
-      const sprayN = this.rate('stem', 70 * sp * sp * sp, dt);
+      const sprayN = this.rate('stem', 70 * sp * sp * sp * this.detail, dt);
       for (let i = 0; i < sprayN; i++) {
         const side = i % 2 ? 1 : -1;
         const x = L - 1 - Math.random() * 6;
@@ -685,7 +706,7 @@ export class Effects {
     // ---- Waves slapping the hull ----
     // Water rising fast against the side (a crest meeting the hull, or the hull pitching and rolling
     // into the sea) is thrown up as spray, ∝ the excess relative speed. Sampled along the waterline.
-    if (dt > 1e-4) {                                       // paused: no time has passed, nothing rises
+    if (dt > 1e-4 && this.detail >= 0.5) {                 // paused: no time has passed, nothing rises (far off: none seen)
       const N = 22, xa = -phys.hull.counterLength + 6, xb = phys.hull.LBP - 4, wl = 10.5;
       for (let i = 0; i < N; i++) {
         const x = xa + ((i + 0.5) / N) * (xb - xa);

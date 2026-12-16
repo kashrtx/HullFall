@@ -293,6 +293,7 @@ export function createSandboxPanel(opts: {
   return {
     pane,
     usePreset,
+    persist,
     update() {
       const t = phys.telemetry(sim.simTime);
       girder.util = t.girderUtil; girder.deck = t.deckStressMPa; girder.keel = t.keelStressMPa;

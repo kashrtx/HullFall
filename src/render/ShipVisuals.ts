@@ -46,12 +46,15 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   const mats = makeShipMaterials(shader);
   const ext = buildExterior(hull, p.exterior, mats, p.name, shader);
   group.add(ext.group);
+  // (Parts with frames of their own find the ship's frame by this: see ShipBend.ownPosition. Copies keep it.)
+  group.userData.shipFrame = true;
   if (inside) group.add(buildInterior(hull, inside.comps, inside.bulkheads, mats));
 
   // ---------- Rudder and propellers (centre: turbine, ahead only; wings: reciprocating, ahead/astern) ----------
   // Manganese-bronze screws: double-sided twisted blades (see makeProp).
   const bronze = new THREE.MeshStandardNodeMaterial({ color: 0xb48b54, roughness: 0.38, metalness: 0.56, side: THREE.DoubleSide });
   bronze.maskNode = reflectionMask();
+  bronze.positionNode = shader.ownPosition();
   // Rudder (Harland & Wolff dry-dock photos H1511/H1514): pivots at its stock on the forward edge;
   // plate blade with a straight leading edge hung on six pintles, narrow at the counter, swelling aft
   // to its widest (≈15 ft) in the lower third and rounding into the sole (flush plating, as in the drawings).
@@ -59,6 +62,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   // Antifouling red below the boot-top line, black above (rudder origin sits RUDDER_Y above the keel).
   rudderMat.colorNode = select(positionLocal.y.add(RUDDER_Y).lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
   rudderMat.maskNode = reflectionMask();
+  rudderMat.positionNode = shader.ownPosition();
   const rudder = new THREE.Mesh(rudderGeometry(), rudderMat);
   rudder.position.set(STERN_POST_X - 0.45, RUDDER_Y, 0);   // stock just abaft the post [D]
   rudder.castShadow = true;

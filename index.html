@@ -22,9 +22,9 @@
       /* Loading screen (ui/LoadingScreen.ts). Moved by the browser itself, so it keeps moving while shaders compile. */
       #loading { position: fixed; inset: 0; z-index: 100; overflow: hidden; background: #0b1722; color: #f0e6d2; transition: opacity .8s ease; }
       #loading.done { opacity: 0; pointer-events: none; }
-      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; animation: ld-pic 36s linear infinite; will-change: transform, opacity; }
-      #loading .pic:nth-child(2) { animation-delay: 6s; } #loading .pic:nth-child(3) { animation-delay: 12s; } #loading .pic:nth-child(4) { animation-delay: 18s; } #loading .pic:nth-child(5) { animation-delay: 24s; } #loading .pic:nth-child(6) { animation-delay: 30s; }
-      @keyframes ld-pic { 0% { opacity: 0; transform: scale(1) translateX(-2%); } 3% { opacity: 1; } 16.6% { opacity: 1; } 20% { opacity: 0; transform: scale(1.12) translateX(2%); } 100% { opacity: 0; } }
+      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; animation: ld-pic 60s linear infinite; will-change: transform, opacity; }
+      #loading .pic:nth-child(2) { animation-delay: 6s; } #loading .pic:nth-child(3) { animation-delay: 12s; } #loading .pic:nth-child(4) { animation-delay: 18s; } #loading .pic:nth-child(5) { animation-delay: 24s; } #loading .pic:nth-child(6) { animation-delay: 30s; } #loading .pic:nth-child(7) { animation-delay: 36s; } #loading .pic:nth-child(8) { animation-delay: 42s; } #loading .pic:nth-child(9) { animation-delay: 48s; } #loading .pic:nth-child(10) { animation-delay: 54s; }
+      @keyframes ld-pic { 0% { opacity: 0; transform: scale(1) translateX(-2%); } 1.8% { opacity: 1; } 10% { opacity: 1; } 12% { opacity: 0; transform: scale(1.12) translateX(2%); } 100% { opacity: 0; } }
       #loading .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(5,11,17,.9), rgba(5,11,17,.2) 22%, rgba(5,11,17,0) 36%), radial-gradient(ellipse 48% 36% at 0% 0%, rgba(5,11,17,.42), rgba(5,11,17,0)); }
       #loading .film { position: absolute; left: 0; right: 0; height: 7.5vh; background: #04090e; animation: ld-film 1.6s cubic-bezier(.2,.7,.2,1) both; }
       #loading .film.b { bottom: 0; --to: 100%; } #loading .film.t { top: 0; --to: -100%; }
@@ -76,6 +76,23 @@
       <div class="pic" style="background-image: url(/loading/4.webp)"></div>
       <div class="pic" style="background-image: url(/loading/5.webp)"></div>
       <div class="pic" style="background-image: url(/loading/6.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/7.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/8.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/9.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/10.webp)"></div>
+      <script>
+        // A different order every time, never opening on the picture the last visit opened on.
+        (function () {
+          var pics = [].slice.call(document.querySelectorAll('#loading .pic')), urls = pics.map(function (e) { return e.style.backgroundImage; });
+          for (var i = urls.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = urls[i]; urls[i] = urls[j]; urls[j] = t; }
+          try {
+            var last = localStorage.getItem('hullfall.firstPic');
+            if (urls[0] === last) urls.push(urls.shift());
+            localStorage.setItem('hullfall.firstPic', urls[0]);
+          } catch (e) { /* storage unavailable */ }
+          pics.forEach(function (e, i) { e.style.backgroundImage = urls[i]; });
+        })();
+      </script>
       <div class="shade"></div>
       <div class="film t"></div><div class="film b"></div>
       <div class="wheel">

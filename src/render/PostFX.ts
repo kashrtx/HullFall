@@ -6,6 +6,7 @@ import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
 import { radialBlur } from 'three/addons/tsl/display/radialBlur.js';
 import { ContactShade } from './ContactShade';
 import { WaterShafts } from './WaterShafts';
+import { LENS_K, lensWarp } from './LensWarp';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -30,7 +31,9 @@ import { WaterShafts } from './WaterShafts';
  *
  * Two switches of their own, for either tier:
  *  - lens (High, Ultra): focus on what is being looked at (what is far nearer or farther softens, the more so the closer
- *    one looks), a film's grading and grain, a little colour fringing in the corners. Much of what is too clean or too
+ *    one looks), a film's grading and grain, colour fringing toward the corners, a slight barrel distortion (see
+ *    LensWarp: the tools aim through it), and lens flare: ghosts and a halo of every bright light (the sun, its glitter,
+ *    the ship's lamps at night) strung through the centre of the frame, and a faint streak through the sun. Much of what is too clean or too
  *    plain in a model passes for a photograph behind these.
  *  - upscale: the scene and its effects are drawn smaller and brought up by AMD FSR 1 (edge-adaptive, then sharpened),
  *    the last touches of the lens at the screen's own resolution.
@@ -63,6 +66,12 @@ export class PostFX {
   private readonly outPx = uniform(new THREE.Vector2());
   private readonly grainAt = uniform(0);
   private readonly night = uniform(0);
+  /** Lens flare: what is brighter than this (linear, after the cap) throws ghosts, and how strongly. */
+  private readonly flareThr = uniform(2);
+  private readonly flareGain = uniform(0.2);
+  /** Strength of the sun's ghosts with the lens effects on. */
+  private readonly ghostGain = uniform(0.14);
+  private flareRt: any = null;
   private readonly shade = new ContactShade();
   private readonly shafts = new WaterShafts();
   /** What the hull keeps the light off, at a place on the sea's surface (from Ocean): 1 open water … 0 under her. */
@@ -97,6 +106,7 @@ export class PostFX {
     this.ao = ao;
     this.lens = lens;
     this.upscale = upscale && tier !== 'off';
+    lensWarp.k = lens && tier !== 'off' ? LENS_K : 0;
     const sized = (node: any, of = 1) => { this.scaled.push({ node, of }); node.setResolutionScale(of * (this.upscale ? this.scale : 1)); return node; };
     if (tier === 'off') return true;
 
@@ -169,15 +179,48 @@ export class PostFX {
     const ang = atan(dv.y, dv.x);
     const star = pow(abs(cos(ang.mul(3))), float(60)).mul(exp(d.mul(-9))).mul(0.1);
     // Ghosts: reflections inside the lens, strung along the line from the sun through the centre.
-    const ghost = (t: number, r: number, tint: [number, number, number]) => {
+    // Without the lens effects, three faint round ones. With them, the aperture's own six-sided shape, soft-edged and
+    // brighter at the rim (or a ring), each in the tint its coating gives it.
+    const hex = (q: any) => { const a: any = abs(q); return max(a.x.mul(0.866).add(a.y.mul(0.5)), a.y); };
+    const ghost = (t: number, r: number, tint: [number, number, number], ring = false) => {
       const c = vec2(0.5, 0.5).add(vec2(0.5, 0.5).sub(this.sunUV).mul(t));
-      const g = smoothstep(r, r * 0.55, toSun(uv()).sub(toSun(c)).length());
-      return vec3(...tint).mul(g);
+      const q = toSun(uv()).sub(toSun(c));
+      if (!lens) return vec3(...tint).mul(smoothstep(r, r * 0.55, q.length()));
+      const d = hex(q), disc = smoothstep(r, r * 0.82, d);
+      return vec3(...tint).mul(ring ? disc.mul(smoothstep(r * 0.68, r * 0.92, d)) : disc.mul(smoothstep(r * 0.4, r, d).mul(0.5).add(0.5)));
     };
-    const ghosts = ghost(0.45, 0.035, [0.25, 0.18, 0.08]).add(ghost(0.95, 0.06, [0.08, 0.16, 0.22])).add(ghost(1.6, 0.025, [0.2, 0.1, 0.22])).mul(0.07);
-    const glare = this.sunCol.mul(halo.add(star).add(ghosts)).mul(vis);
+    const ghosts = lens
+      ? ghost(0.3, 0.022, [1, 0.72, 0.42]).add(ghost(0.55, 0.05, [0.35, 0.55, 1])).add(ghost(0.8, 0.013, [1, 0.9, 0.7]))
+        .add(ghost(1.1, 0.085, [0.45, 0.9, 0.62], true)).add(ghost(1.35, 0.03, [0.88, 0.5, 1])).add(ghost(1.7, 0.06, [0.4, 0.7, 1]))
+        .add(ghost(2.1, 0.12, [1, 0.62, 0.38], true)).mul(this.ghostGain)
+      : ghost(0.45, 0.035, [0.25, 0.18, 0.08]).add(ghost(0.95, 0.06, [0.08, 0.16, 0.22])).add(ghost(1.6, 0.025, [0.2, 0.1, 0.22])).mul(0.07);
+    // A lens's horizontal streak through the sun (faint: a spherical lens has a little of it, in the haze of its coating).
+    const streak = lens ? exp(abs(dv.y).mul(-170)).mul(exp(abs(dv.x).mul(-1.7))).mul(0.08) : float(0);
+    const glare = this.sunCol.mul(halo.add(star).add(ghosts).add(streak)).mul(vis);
 
-    const hdr = seen.add(glow).add(vec4(rays.add(glare).add(beams), 0));
+    // ---- Lens flare (screen space, after Chapman): every bright light seen again, mirrored through the centre ----
+    let flare: any = vec3(0);
+    if (lens) {
+      // The source is the bloom's own picture: what is bright, already spread as wide as a defocused ghost of it would be.
+      const bloomed: any = (glow as any).getTextureNode();
+      const bright = { sample: (p: any) => max(bloomed.sample(p).rgb.sub(vec3(this.flareThr)), vec3(0)) };
+      const tc = vec2(1).sub(uv()).toVar(), gv = vec2(0.5).sub(tc).mul(0.34).toVar();
+      const within = (p: any) => step(0, p.x).mul(step(p.x, 1)).mul(step(0, p.y)).mul(step(p.y, 1));
+      // (Each ghost's colours part along its line, as glass bends them.)
+      const fringe = gv.mul(0.06).toVar();
+      const tap = (p: any) => vec3(bright.sample(p.add(fringe)).r, bright.sample(p).g, bright.sample(p.sub(fringe)).b).mul(within(p));
+      const fade = (p: any, e: number) => pow(clamp(float(1).sub(p.sub(0.5).length().div(0.7071)), 0, 1), float(e));
+      let sum: any = vec3(0);
+      const tints: [number, number, number][] = [[1, 0.82, 0.58], [0.5, 0.78, 1], [0.86, 0.58, 1], [0.58, 1, 0.74], [1, 0.66, 0.5]];
+      tints.forEach((t, i) => { const p = tc.add(gv.mul(i + 1)).toVar(); sum = sum.add(tap(p).mul(vec3(...t)).mul(fade(p, 6))); });
+      // The halo: a ring, wide as half the frame, round the centre on the far side of each light.
+      const hp = tc.add(gv.div(max(gv.length(), 1e-4)).mul(0.42)).toVar();
+      sum = sum.add(tap(hp).mul(vec3(0.75, 0.88, 1)).mul(fade(hp, 5)).mul(0.4));
+      this.flareRt = sized(rtt(vec4(sum, 1), null, null, { resolutionScale: 0.25 }), 0.25);
+      flare = this.flareRt.rgb.mul(this.flareGain);
+    }
+
+    const hdr = seen.add(glow).add(vec4(rays.add(glare).add(beams).add(flare), 0));
 
     // Tone map + sRGB here (not in the pipeline) so the vignette and FXAA run on display colours.
     const mapped = renderOutput(hdr);
@@ -203,10 +246,17 @@ export class PostFX {
       // (The upscaler has nothing to reach for past the last pixels: those are taken from just inside.)
       const inside = (p: any) => (this.upscale ? clamp(p, this.outPx.mul(4), vec2(1).sub(this.outPx.mul(4))) : p);
       if (this.upscale) { this.upscaler = fsr1(shown, 0.85); shown = this.upscaler.getTextureNode(); }
-      final = shown.sample(inside(uv()));
+      // Barrel distortion (see LensWarp): the corners stay put, the middle is drawn a little larger.
+      const warp = (p: any) => {
+        const q = p.sub(0.5), qa = q.mul(vec2(this.aspect, 1)), r2 = dot(qa, qa).div(this.aspect.mul(this.aspect).add(1).mul(0.25));
+        return q.mul(float(1).add(r2.mul(LENS_K)).div(1 + LENS_K)).add(0.5);
+      };
+      const at: any = lens ? warp(uv()).toVar() : uv();
+      final = shown.sample(inside(at));
       if (lens) {
-        const q = uv().sub(0.5), shift = q.mul(dot(q, q)).mul(0.0045);
-        const split = vec3(shown.sample(inside(uv().sub(shift))).r, shown.sample(inside(uv())).g, shown.sample(inside(uv().add(shift))).b);
+        // Colour fringing, growing toward the corners as a real lens's lateral chromatic aberration does.
+        const q = at.sub(0.5), shift = q.mul(dot(q, q)).mul(0.007);
+        const split = vec3(shown.sample(inside(at.sub(shift))).r, shown.sample(inside(at)).g, shown.sample(inside(at.add(shift))).b);
         const p = floor(uv().div(this.outPx)).add(this.grainAt), n = fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
         const l = clamp(dot(split, vec3(0.333)), 0, 1);
         final = vec4(split.add(n.mul(float(0.028).mul(float(1).sub(l)).add(0.006))), 1);
@@ -249,10 +299,18 @@ export class PostFX {
     this.shafts.update(cam, underwater, clarity);
     // Nothing is drawn for what is not to be seen.
     if (this.rtts.shafts) this.rtts.shafts.autoUpdate = underwater;
+    // Lens flare: in air only; the lamps throw more of it at night, when they are what is bright.
+    if (this.flareRt) this.flareRt.autoUpdate = !underwater && night < 0.6;
+    // By day the bloom holds little but the sun and its glitter, faint (its strength is low): the flare is raised to show.
+    // Gone by nightfall: then every lamp blooms, and with the night's exposure (and the red and green sidelights) even a
+    // small share of it smeared coloured rings and blots across the frame. A lamp's ghost is too faint to see anyway.
+    const day = Math.max(0, 1 - night / 0.6);
+    this.flareGain.value = underwater ? 0 : 12 * day * day;
     this.under = underwater;
     const exposure = this.renderer.toneMappingExposure || 1;
     this.bloomNode.threshold.value = (1.6 - 0.9 * night) / exposure;
     this.cap.value = 4 / exposure;
+    this.flareThr.value = 0.004;
     this.bloomNode.strength.value = this.strength = 0.12 + 0.38 * night;
   }
 
@@ -268,9 +326,12 @@ export class PostFX {
     const p = this.tmp.copy(cam.position).addScaledVector(dir, 10000).project(cam);
     cam.getWorldDirection(this.fwd);
     const facing = this.fwd.dot(dir);
-    // Screen position (uv y runs up the screen in the post-processing pass).
-    this.sunUV.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
-    this.aspect.value = cam.aspect || 1;
+    // Screen position, in the post-processing pass's own uv: y runs down the screen on WebGPU, up on WebGL. (Taken
+    // as up everywhere, on WebGPU the sun's visibility was read from its mirror image, usually the sea: the glare and
+    // rays were off, or drawn in the wrong place.)
+    const down = !!(this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+    this.sunUV.value.set(p.x * 0.5 + 0.5, down ? 0.5 - p.y * 0.5 : p.y * 0.5 + 0.5);
+    this.aspect.value = lensWarp.aspect = cam.aspect || 1;
     // Fade as the sun leaves the screen (glare still spills in from just outside it), sets, or clouds over.
     const off = Math.max(Math.abs(p.x), Math.abs(p.y));
     const onScreen = facing > 0 ? 1 - THREE.MathUtils.smoothstep(off, 1.0, 1.6) : 0;
@@ -322,6 +383,7 @@ export class PostFX {
     this.upscaler?.dispose?.();
     this.upscaler = null;
     this.defocus = null;
+    this.flareRt = null;
     this.rtts = { rays: [], shafts: null };
     this.bloomNode?.dispose();
     this.bloomNode = null;

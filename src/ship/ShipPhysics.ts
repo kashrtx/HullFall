@@ -16,7 +16,8 @@ import { HullGirder, TITANIC_GIRDER } from '../sim/HullGirder';
 import { Propulsion } from '../sim/Propulsion';
 import { HullDamage } from '../sim/HullDamage';
 import { crushDepth } from '../sim/CrumpleField';
-import { Obstacles } from '../sim/Obstacles';
+import { Obstacles, type ObstacleSpec } from '../sim/Obstacles';
+import { applyState, type ShipStateMsg } from '../sim/ShipState';
 import { GroundContact, type Touch } from './GroundContact';
 import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Terrain';
 import { machinery } from './titanic/machinery';
@@ -566,6 +567,16 @@ export class ShipPhysics {
     for (const port of this.wardPorts) port.opening.area = port.shut * (open ? 0.25 / SIDELIGHT_OPEN_FRACTION : 1);
   }
 
+  /**
+   * Put her back as she was when a voyage was saved (see Voyage): where she lay and how, her pieces, every hole and
+   * dent, the water in her, the strain in her girder, her engines; and the ice and mines about her. Runs here and, as a
+   * command, in the physics worker, which takes the same state onto the real simulation.
+   */
+  restoreVoyage(s: ShipStateMsg, obstacles: ObstacleSpec[] | null) {
+    if (obstacles) this.obstacles.set(obstacles);
+    applyState(this, s, true);
+  }
+
   private addSidelightOpenings() {
     const runLen = 15;
     for (const row of this.p.exterior.portholes) {
@@ -635,6 +646,14 @@ export class ShipPhysics {
     const fx = 1 - 2 * (r.y * r.y + r.z * r.z), fz = 2 * (r.x * r.z - r.w * r.y);
     const l = Math.hypot(fx, fz) || 1, v = knots * 0.514444;
     body.setLinvel({ x: (fx / l) * v, y: 0, z: (fz / l) * v }, true);
+  }
+
+  /** Put her, whole and at rest, at a pose (a ship sent out by Fleet: a command, so her physics worker does it too). */
+  placeAt(pos: Vec3, rot: Quat) {
+    this.body.setTranslation(pos, true);
+    this.body.setRotation(rot, true);
+    this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   }
 
   /** Floating origin: move the ship by (−dx, −dz) without disturbing its motion. */

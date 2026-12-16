@@ -14,15 +14,40 @@ import { Fittings } from '../render/cut/Fittings';
 import { cutMaterials } from '../render/ship/ShipMaterials';
 import type { ScrewNow } from '../render/Effects';
 import { machinery } from './titanic/machinery';
+import { MASK } from '../render/Layers';
 export type { PieceRef };
+
+/**
+ * One drawn mesh of a piece's copy, with what the level of detail needs: its ship-frame x extent, centre and
+ * radius, whether it is fine detail (never worth a draw in the sea's mirror), and the layers it is on now.
+ */
+interface Part {
+  o: THREE.Object3D; x0: number; x1: number;
+  c: THREE.Vector3; r: number;
+  /** Rigging, rails, the interior: drawn in the main view only, never in the reflection. */
+  detail: boolean;
+  /** Thin lines: judged by a stand-in thickness, not by how long they are. */
+  line: boolean;
+  /** Wholly outside this piece (see syncBreak). */
+  cut: boolean;
+  /** Too small on screen to draw at all / to be worth drawing in the mirror. */
+  lod: boolean; small: boolean;
+  /** Casts a shadow as built (a speck on screen gives none). */
+  cast: boolean;
+}
+
+/** Level of detail, in pixels of projected radius: hide below HIDE (and show again above HIDE·SHOW_K), leave the mirror below MIRROR, cast no shadow below SHADOW. */
+const LOD_HIDE_PX = 0.9, LOD_SHOW_K = 1.4, LOD_MIRROR_PX = 6, LOD_SHADOW_PX = 2.5;
+/** A line is a hair: judged as if it were this thick (m). */
+const LINE_R = 1.2;
+/** Meshes that are fine detail by name (rails, the interior seen through holes). */
+const DETAIL_NAMES = new Set(['rail', 'interior']);
 
 interface Pose { pos: THREE.Vector3; rot: THREE.Quaternion }
 const pose = (): Pose => ({ pos: new THREE.Vector3(), rot: new THREE.Quaternion() });
 
 /** Physics states kept for interpolation. */
 const HISTORY = 5;
-/** Layer for parts of a piece's copy that lie wholly outside that piece (not drawn, not shadowed). */
-const HIDDEN_LAYER = 31;
 /** Piece copies made and warmed at load (more are made if she breaks further, at ≈ 0.1 s each). */
 const WARM_PIECES = 12;
 /** Which way each screw turns going ahead (about +x): the wings outward, the centre with the port one. */
@@ -37,8 +62,8 @@ interface PieceView {
   clip: THREE.ClippingGroup;
   /** Keeps x < fore end, and x ≥ after end (parked far away at the ship's own ends). */
   fore: THREE.Plane; aft: THREE.Plane;
-  /** Meshes of this copy with their ship-frame x extent (for hiding what lies outside the piece). */
-  parts: { o: THREE.Object3D; x0: number; x1: number }[];
+  /** Meshes of this copy with their ship-frame extent (for hiding what lies outside the piece, and LOD). */
+  parts: Part[];
   /** Meshes that run along the ship, each with a draw range of its own over the shared buffers. */
   long: { sorted: SortedMesh; geo: THREE.BufferGeometry }[];
   movers: [THREE.Object3D, THREE.Object3D][];
@@ -218,15 +243,24 @@ export class ShipEntity {
     const inv = new THREE.Matrix4();
     content.updateMatrixWorld(true);
     inv.copy(content.matrixWorld).invert();
-    const box = new THREE.Box3();
+    const box = new THREE.Box3(), sphere = new THREE.Sphere();
+    const detailed = (o: THREE.Object3D) => {
+      for (let p: THREE.Object3D | null = o; p && p !== content; p = p.parent) if (DETAIL_NAMES.has(p.name)) return true;
+      return false;
+    };
     content.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (!m.isMesh && !(o as THREE.LineSegments).isLineSegments) return;
+      const line = !!(o as THREE.LineSegments).isLineSegments;
+      if (!m.isMesh && !line) return;
       const geo = (m as THREE.Mesh).geometry;
       if (!geo) return;
       if (!geo.boundingBox) geo.computeBoundingBox();
       box.copy(geo.boundingBox!).applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
-      parts.push({ o, x0: box.min.x, x1: box.max.x });
+      box.getBoundingSphere(sphere);
+      parts.push({
+        o, x0: box.min.x, x1: box.max.x, c: sphere.center.clone(), r: sphere.radius,
+        detail: line || detailed(o), line, cut: false, lod: false, small: false, cast: o.castShadow,
+      });
       const sorted = this.sorted.get(geo);
       if (sorted) { const own = sorted.share(); (o as THREE.Mesh).geometry = own; this.sharedOf.set(own, geo); long.push({ sorted, geo: own }); }
     });
@@ -291,6 +325,11 @@ export class ShipEntity {
     this.snapshot(-1);
     this.syncBreak();
     for (const f of this.onReset) f();
+  }
+
+  /** Forget where she has been (a saved voyage put back): she is drawn where she is now, not slid there. */
+  forgetMotion() {
+    this.history.length = 0;
   }
 
   /** Floating origin: move the interpolation history with the bodies. */
@@ -384,7 +423,7 @@ export class ShipEntity {
     v.fore.set(new THREE.Vector3(-1, 0, 0), 1e6);
     v.aft.set(new THREE.Vector3(1, 0, 0), 1e6);
     v.xa = this.shipX0; v.xb = this.shipX1;
-    for (const p of v.parts) p.o.layers.set(0);
+    for (const p of v.parts) { p.cut = false; this.layerPart(p); }
     for (const l of v.long) l.sorted.setRange(l.geo, -Infinity, Infinity);
   }
 
@@ -404,7 +443,7 @@ export class ShipEntity {
       v.xa = sg.xa; v.xb = sg.xb;
       // Hide what lies wholly outside this piece (keeps the cost of many pieces near one ship).
       const whole = segs.length === 1;
-      for (const p of v.parts) p.o.layers.set(whole || (p.x1 >= sg.xa - 1 && p.x0 <= sg.xb + 1) ? 0 : HIDDEN_LAYER);
+      for (const p of v.parts) { p.cut = !(whole || (p.x1 >= sg.xa - 1 && p.x0 <= sg.xb + 1)); this.layerPart(p); }
       for (const l of v.long) l.sorted.setRange(l.geo, whole ? -Infinity : sg.xa, whole ? Infinity : sg.xb);
       if (whole) this.park(v);
     });
@@ -448,7 +487,7 @@ export class ShipEntity {
    * @param below the camera is under water; `visibility` how far one sees through water from there
    * @param clarity depth (m) at which the sea hides what is under it, seen from above
    */
-  cull(cam: THREE.Vector3, below: boolean, visibility: number, clarity: number) {
+  cull(cam: THREE.Vector3, below: boolean, visibility: number, clarity: number, pxPerMetre = 0) {
     const n = this.phys.segments.length, mid = this.cullV;
     for (let i = 0; i < n; i++) {
       const v = this.views[i];
@@ -460,9 +499,39 @@ export class ShipEntity {
         show = below ? mid.distanceTo(cam) - r < visibility : this.cutaway.enabled || mid.y + r > -4 * clarity;
       }
       v.group.visible = show;
+      if (show) this.levelOfDetail(v, cam, this.cutaway.enabled ? 0 : pxPerMetre);
     }
   }
   private readonly cullV = new THREE.Vector3();
+
+  /**
+   * Level of detail by size on screen, the open-world way: a part is drawn as long as it is more than about a
+   * pixel across; under a few pixels it leaves the sea's mirror (half resolution, smeared by the waves) and casts
+   * no shadow. Hysteresis keeps a part at the threshold from flickering. Off (everything drawn) when
+   * `pxPerMetre` is 0: in the cutaway, the ship designer, and before the first frame (so warm-up builds it all).
+   * @param pxPerMetre screen pixels one metre covers at one metre's distance (viewport height / (2 tan(fov/2)))
+   */
+  private levelOfDetail(v: PieceView, cam: THREE.Vector3, pxPerMetre: number) {
+    const m = v.group.matrixWorld, at = this.cullV;
+    for (const p of v.parts) {
+      let lod = false, small = false, cast = p.cast;
+      if (pxPerMetre > 0) {
+        const d = Math.max(1, at.copy(p.c).applyMatrix4(m).distanceTo(cam) - p.r);
+        const px = ((p.line ? LINE_R : p.r) * pxPerMetre) / d;
+        lod = px < (p.lod ? LOD_HIDE_PX * LOD_SHOW_K : LOD_HIDE_PX);
+        small = px < LOD_MIRROR_PX;
+        cast = p.cast && px >= LOD_SHADOW_PX;
+      }
+      if (p.o.castShadow !== cast) p.o.castShadow = cast;
+      if (lod !== p.lod || small !== p.small) { p.lod = lod; p.small = small; this.layerPart(p); }
+    }
+  }
+
+  /** Put a part on the layers its state calls for (see Layers). */
+  private layerPart(p: Part) {
+    const mask = p.cut ? MASK.CUT : p.lod ? MASK.LOD : p.detail || p.small ? MASK.DETAIL : MASK.MAIN;
+    if (p.o.layers.mask !== mask) p.o.layers.mask = mask;
+  }
 
   /** Place every piece as it was at sim time t. */
   syncVisual(t: number) {

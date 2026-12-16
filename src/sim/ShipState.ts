@@ -30,6 +30,8 @@ export interface Controls {
   pulls: { id: number; local: Vec3; target: Vec3; maxForce: number; clamp?: boolean }[];
   sea: SeaState;
   origin: { x: number; z: number };
+  /** Another ship's simulation keeps to the player's clock (so she rides the same waves): its sim time now. */
+  clock?: number;
 }
 
 /** A method call on the physics made from the main thread (tools, bridge, panel). */
@@ -261,8 +263,9 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
 }
 
 /** Main side: the controls this frame. */
-export function readControls(phys: ShipPhysics, timeScale: number, paused: boolean, sea: SeaState, origin: { x: number; z: number }): Controls {
+export function readControls(phys: ShipPhysics, timeScale: number, paused: boolean, sea: SeaState, origin: { x: number; z: number }, clock?: number): Controls {
   return {
+    clock,
     timeScale, paused,
     breakable: phys.breakable,
     seabedDepth: phys.seabedDepth,
@@ -299,7 +302,7 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
 
 /** Physics methods the main thread may call; each runs on the mirror and is sent to the worker. */
 export const COMMAND_PATHS = [
-  'reset', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'shiftOrigin', 'setForwardSpeed',
+  'reset', 'restoreVoyage', 'placeAt', 'setWardPorts', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'shiftOrigin', 'setForwardSpeed',
   'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam', 'damage.crush',
   'setTerrain', 'obstacles.set', 'obstacles.add', 'obstacles.remove', 'obstacles.move', 'obstacles.push', 'obstacles.detonate', 'obstacles.blast', 'obstacles.chip', 'obstacles.split',
   'flooding.setDoors', 'flooding.reset', 'flooding.addBreach',
@@ -307,7 +310,7 @@ export const COMMAND_PATHS = [
 ] as const;
 
 /** Commands that move or rebuild the ship: no state from before them may be shown after them. */
-export const BARRIERS: ReadonlySet<string> = new Set(['setTerrain', 'reset', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
+export const BARRIERS: ReadonlySet<string> = new Set(['setTerrain', 'reset', 'restoreVoyage', 'placeAt', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
 
 /** Resolve "a.b" to [object, method name] on the physics. */
 export function resolvePath(phys: ShipPhysics, path: string): [Record<string, unknown>, string] {

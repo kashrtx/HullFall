@@ -37,6 +37,8 @@ export class SettingsMenu {
   onNight1912: (() => void) | null = null;
   /** Back to the main menu. */
   onMainMenu: (() => void) | null = null;
+  /** Take command of another ship (the main menu's new voyage, with her shown as she is chosen). */
+  onChangeShip: (() => void) | null = null;
   onOpenChange: ((open: boolean) => void) | null = null;
 
   constructor() {
@@ -46,7 +48,7 @@ export class SettingsMenu {
     el.innerHTML = `<div class="box"><header><h3>Settings</h3><button data-a="close">Close (Esc)</button></header>
       <nav>${TABS.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}</nav>
       <div class="body"></div>
-      <footer><button data-a="reset">Reset all to defaults</button><span style="color:#8aa0b0;align-self:center">Saved automatically</span><button data-a="main">Main menu</button></footer></div>`;
+      <footer><button data-a="reset">Reset all to defaults</button><span style="color:#8aa0b0;align-self:center">Saved automatically</span><button data-a="ship">Change ship</button><button data-a="main">Main menu</button></footer></div>`;
     document.body.appendChild(el);
     this.body = el.querySelector('.body')!;
     el.setAttribute('role', 'dialog');
@@ -59,6 +61,7 @@ export class SettingsMenu {
     el.querySelector('[data-a="close"]')!.addEventListener('click', () => this.toggle(false));
     el.querySelector('[data-a="reset"]')!.addEventListener('click', () => { if (confirm('Reset every setting to its default?')) { settings.reset(); this.render(); } });
     el.querySelector('[data-a="main"]')!.addEventListener('click', () => { this.toggle(false); this.onMainMenu?.(); });
+    el.querySelector('[data-a="ship"]')!.addEventListener('click', () => { this.toggle(false); this.onChangeShip?.(); });
     el.addEventListener('click', (e) => { if (e.target === el) this.toggle(false); });
     window.addEventListener('keydown', (e) => {
       if (!this.waitingFor) return;
@@ -176,7 +179,7 @@ export class SettingsMenu {
           () => applyPreset(d.graphics.preset as GraphicsPreset));
         slider('graphics', 'pixelRatio', 'Resolution scale', 0.5, 2, 0.25, 'Capped by your display', false);
         check('graphics', 'adaptiveRes', 'Dynamic resolution', 'Lowers the resolution (to 60 % at most) when the frame rate drops below the target, and raises it again when there is headroom');
-        select('graphics', 'targetFps', 'Target frame rate', [['30', '30 fps'], ['60', '60 fps'], ['90', '90 fps'], ['120', '120 fps']], 'What dynamic resolution aims for (capped by your display)');
+        select('graphics', 'targetFps', 'Target frame rate', [['0', 'Match display'], ['30', '30 fps'], ['60', '60 fps'], ['90', '90 fps'], ['120', '120 fps'], ['144', '144 fps'], ['165', '165 fps'], ['240', '240 fps']], 'What dynamic resolution aims for. Match display: your screen\'s refresh rate (frames are never capped below it)');
         check('graphics', 'shadows', 'Shadows');
         select('graphics', 'shadowRes', 'Shadow detail', [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], 'Sun shadow map size (GPU memory and fill rate)');
         select('graphics', 'oceanDetail', 'Ocean detail', [['192', 'Low'], ['256', 'Medium'], ['384', 'High'], ['512', 'Ultra']], 'Wave mesh vertices, computed on the GPU');

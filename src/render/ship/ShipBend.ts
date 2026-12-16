@@ -27,6 +27,27 @@ export function baked(f: CrumpleField, g: THREE.BufferGeometry): THREE.BufferGeo
   return c;
 }
 
+/**
+ * A part built in a frame of its own (a screw, which turns; the rudder, which swings): where it is in the ship's frame
+ * and which way is up for her, in its own frame. Found as it is drawn, from the nearest ancestor marked
+ * `userData.shipFrame` (her content, and every piece's copy of it).
+ */
+const _rel = new THREE.Matrix4(), _inv = new THREE.Matrix4(), _up = new THREE.Vector3();
+function frameOf(object: THREE.Object3D | undefined): THREE.Matrix4 | null {
+  let root = object?.parent ?? null;
+  while (root && !root.userData.shipFrame) root = root.parent;
+  if (!object || !root) return null;
+  return _rel.multiplyMatrices(_inv.copy(root.matrixWorld).invert(), object.matrixWorld);
+}
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const ownX: any = uniform(0).onObjectUpdate(({ object }: any) => frameOf(object)?.elements[12] ?? 0);
+// (The ship's up in the part's frame: the second row of its rotation into the ship's.)
+const ownUp: any = uniform(new THREE.Vector3(0, 1, 0)).onObjectUpdate(({ object }: any) => {
+  const m = frameOf(object);
+  return m ? _up.set(m.elements[1], m.elements[5], m.elements[9]).normalize() : _up.set(0, 1, 0);
+});
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
 // Each liner owns its texture uploads and uniforms, including the nodes captured by lazy TSL functions.
 export function createShipShader() {
   const shipLights = uniform(1), flagWind = uniform(new THREE.Vector4(-1, 0, 6, 0));
@@ -114,6 +135,17 @@ export function createShipShader() {
     })();
   }
 
+  /**
+   * positionNode for a part in a frame of its own (the screws, the rudder): it rises and falls with the girder's bend
+   * where it is made fast, as the plating, bossings and post round it do. (Unbent, a screw stood metres out of its
+   * aperture once she had taken a permanent bend.)
+   */
+  function ownPosition() {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const w: any = (texture(bendTexture, vec2(ownX.sub(range.x).div(range.y.sub(range.x)), 0.5)) as any).r;
+    return positionLocal.add(ownUp.mul(w.mul(attached)));
+  }
+
   let lastMax = -1;
   /** Resample a deflection curve given at n+1 evenly spaced points over [x0, x1]. */
   function setBend(defl: ArrayLike<number> | null, x0: number, x1: number, scale: number) {
@@ -134,6 +166,6 @@ export function createShipShader() {
     lastMax = mx;
     bendTexture.needsUpdate = true;
   }
-  return { bentNormal, bentPosition, setBend, setCrumple, shipLights, flagWind };
+  return { bentNormal, bentPosition, ownPosition, setBend, setCrumple, shipLights, flagWind };
 }
 export const playerShader = createShipShader();

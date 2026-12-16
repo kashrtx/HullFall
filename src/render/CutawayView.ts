@@ -84,6 +84,8 @@ export class CutawayView {
       geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(geo, waterMat);
       mesh.renderOrder = 2;
+      // Dry until update() has filled it: an empty mesh left visible is still a draw call, every pass, every frame.
+      mesh.visible = false;
       this.water.push({ mesh, prism, geo, root: null, vol: -1, up: v3(), d: 0, full: false, moving: false });
       this.waterRootOf(group).add(mesh);
     }

@@ -92,6 +92,8 @@ async function start() {
     }
     if (controls && told) {
       applyControls(phys, controls, torn);
+      // (Another ship's simulation: kept to the player's clock, so the waves under her are the ones drawn.)
+      if (controls.clock !== undefined && Math.abs(controls.clock - simTime) > 0.25) { simTime = controls.clock; acc = 0; dirty = true; }
       const key = JSON.stringify(controls.sea) + `|${controls.origin.x}|${controls.origin.z}`;
       if (key !== seaKey) {
         seaKey = key;

@@ -1,4 +1,9 @@
 import { MudRidges } from './render/MudRidges';
+import { LAYER } from './render/Layers';
+import { displayHz, measureDisplay, sawRate } from './render/DisplayRate';
+import { AsyncShaders } from './render/SlicedDraw';
+import { clearVoyage, loadVoyage, saveVoyage, savedAgo, type SavedVoyage } from './world/Voyage';
+import { captureState, type ShipStateMsg } from './sim/ShipState';
 import { Fleet } from './world/Fleet';
 import { loadEnv } from './world/EnvPresets';
 import * as THREE from 'three/webgpu';
@@ -22,6 +27,7 @@ import { Bridge } from './ui/Bridge';
 import { Hud } from './ui/Hud';
 import { SettingsMenu } from './ui/SettingsMenu';
 import { MainMenu } from './ui/MainMenu';
+import { Tutorial } from './ui/Tutorial';
 import { installTheme } from './ui/theme';
 import { MenuCamera } from './render/MenuCamera';
 import { settings, keyLabel, isTypingTarget, type Action } from './ui/Settings';
@@ -61,6 +67,8 @@ const CLEAR_LIGHT = 0.5, CLEAR_FILL = 0.9;
 const SKY_RELIGHT_H = 5 / 60;
 
 async function main() {
+  // The screen's refresh rate, measured while the page is still light (for a frame-rate target that matches it).
+  void measureDisplay();
   // Sound first: the music plays over the loading screen.
   const audio = new AudioEngine(), music = new MenuMusic(audio);
   const wakeHint = () => loading.soundHint(!(audio.running && music.inUse) && settings.data.audio.music > 0);
@@ -82,11 +90,19 @@ async function main() {
   const backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'WebGPU' : 'WebGL2';
 
   const scene = new THREE.Scene();
+  // New shaders are built a little at a time and their pipelines compiled off this thread: nothing new on screen (a
+  // first splash, a first puff of smoke) ever freezes the game, and the loading screen never stands still.
+  const shaders = new AsyncShaders(renderer, scene);
   const camera = new THREE.PerspectiveCamera(settings.data.camera.fov, window.innerWidth / window.innerHeight, 0.5, 60000);
+  // Fine detail is drawn by this camera (and the sun's shadow, which takes its layers), not by the sea's mirror.
+  camera.layers.enable(LAYER.DETAIL);
   // Bloom, anti-aliasing and vignette, tiered by the graphics preset (see PostFX).
   const postFx = new PostFX(renderer, scene, camera);
   // Dynamic resolution: holds the target frame rate by scaling the pixel ratio (see AdaptiveResolution).
   const dynRes = new AdaptiveResolution({ minScale: 0.6 });
+  /** The frame rate to aim for: as set, or (0, "match display") the screen's own refresh rate. */
+  const fpsTarget = () => Number(settings.data.graphics.targetFps) || displayHz();
+  dynRes.target = fpsTarget();
   const applyPixelRatio = () => {
     const g = settings.data.graphics;
     // Upscaled, the canvas keeps every pixel and the scene is what is drawn smaller.
@@ -116,15 +132,19 @@ async function main() {
   const waves = new WaveField(storedEnv.sea);
   const env = new Environment(scene, renderer, storedEnv.env);
   const weather = new Weather(scene, env);
+  await loading.step(0.11, 'Filling the sea');
   const ocean = new Ocean(waves);
   if (storedEnv.clarity !== undefined) ocean.clarity.value = storedEnv.clarity;
   scene.add(ocean.mesh);
+  // The mirror's camera is a copy of this one, made once: it draws the main layer only (see Layers).
+  ocean.reflection.reflector.getVirtualCamera(camera).layers.disable(LAYER.DETAIL);
   postFx.openSea = (xz) => ocean.openSea(xz);
   {
     const g = settings.data.graphics;
     postFx.setTier(g.postFx, g.ao, g.lens, g.upscale !== 'off');
     applyPixelRatio();
   }
+  await loading.step(0.12, 'Filling the sea');
   const effects = new Effects(waves);
   effects.surfaceExtra = (x, z) => ocean.shipWaveHeight(x, z);
   scene.add(effects.group);
@@ -136,9 +156,10 @@ async function main() {
   const embark = voyage.searchParams.get('embark');
   const selected = linerSpec(voyage.searchParams.get('ship'), voyage.searchParams.get('ports') === 'open');
   const ship = new ShipEntity(selected, world);
-  const changeShip = (name: Liner, open: boolean, historic = false) => {
+  /** Another ship takes command: the page loads again with her (and goes on to the night of 1912, a saved voyage or a fresh one). */
+  const changeShip = (name: Liner, open: boolean, embarkAs: 'sail' | '1912' | 'continue' = 'sail') => {
     voyage.searchParams.set('ship', name);
-    voyage.searchParams.set('embark', historic ? '1912' : 'sail');
+    voyage.searchParams.set('embark', embarkAs);
     if (open && name === 'HMHS Britannic') voyage.searchParams.set('ports', 'open');
     else voyage.searchParams.delete('ports');
     document.body.style.transition = 'opacity .35s';
@@ -147,8 +168,10 @@ async function main() {
   };
   scene.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group);
   const phys = ship.phys;
-  const fleet = new Fleet(ship, waves);
+  const fleet = new Fleet(ship, waves, effects.flash);
   scene.add(fleet.group);
+  // Her sisters are built now, behind the loading screen, so sending one out later never stalls the game.
+  await fleet.prepare((name) => loading.step(name === fleet.available[0] ? 0.17 : 0.2, `Fitting out her sister, ${name}`));
   fleet.note = text => hud.toast(text);
   // The sea surface is not drawn inside the hull (enclosed compartments, not an open box of ocean).
   ocean.setHullMask((x, y) => (y > phys.profile.topY(x) ? 0 : phys.hull.halfBreadth(x, y)), -phys.hull.counterLength - 1, titanic.lengthBP + 1, 26);
@@ -161,6 +184,7 @@ async function main() {
   await loading.step(0.24, 'Raising the land');
   const terrain = new TerrainView(phys.ground);
   const obstacles = new ObstacleView(phys.obstacles, phys.ground, (x, z, t) => waves.height(x, z, t));
+  await loading.step(0.26, 'Raising the land');
   const objects = new WorldObjects(phys);
   const mud = new MudRidges();
   scene.add(terrain.group, obstacles.group, mud.mesh);
@@ -215,6 +239,7 @@ async function main() {
   ship.cutaway.onToggle.push((on) => { deep.visible = on; });
 
   // ---------- UI ----------
+  await loading.step(0.27, 'Setting up the bridge');
   installTheme();
   const strip = new CompartmentStrip(phys);
   const dynWater = new DynamicWater(renderer, ship, ocean, waves, effects, strip);
@@ -256,7 +281,7 @@ async function main() {
     settings.commit();
   };
   const reenact = () => {
-    if (selected.name !== titanic.name) return changeShip(titanic.name, false, true);
+    if (selected.name !== titanic.name) return changeShip(titanic.name, false, '1912');
     struck1912 = null;
     world1912();
     sim.follow = 'auto';
@@ -271,11 +296,18 @@ async function main() {
     hud.toast('14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots');
   };
   menu.onNight1912 = reenact;
-  const title = new MainMenu(selected, changeShip), filmed = new MenuCamera();
+  const title = new MainMenu(selected), filmed = new MenuCamera();
   title.fps = () => stats.fps;
   title.onNight1912 = reenact;
   title.onSettings = (tab) => menu.toggle(true, tab);
   menu.onMainMenu = () => title.open();
+  menu.onChangeShip = () => title.open('new');
+  // Choosing a ship shows her behind the menu, in the place of the one in command (see Fleet.preview).
+  title.onPreview = (name) => {
+    fleet.preview(name);
+    const own = !fleet.previewing;
+    ship.pieceRoot.visible = ship.funnels.debris.visible = ship.fittings.debris.group.visible = own;
+  };
   night.onEvent = (e) => {
     if (e === 'struck') struck1912 = sim.simTime;
     if (e === 'sighted') { shipSounds.gong(3, 1.1); hud.toast('23:39 · Crow\'s nest: three bells. “Iceberg, right ahead!”'); }
@@ -424,7 +456,7 @@ async function main() {
   settings.onChange((d) => {
     applyVisibility();
     dynRes.enabled = d.graphics.adaptiveRes;
-    dynRes.target = Number(d.graphics.targetFps) || 60;
+    dynRes.target = fpsTarget();
     dynRes.reset();
     renderer.shadowMap.enabled = d.graphics.shadows;
     if (postFx.setTier(d.graphics.postFx, d.graphics.ao, d.graphics.lens, d.graphics.upscale !== 'off')) void regraph?.();
@@ -642,6 +674,7 @@ async function main() {
     layoutOverlays();
   }
   toolsUi.listener = () => camera.position;
+  toolsUi.fleet = fleet;
   rig.leftTurns = () => toolsUi.leftTurns;
   toolsUi.onToolChange = (t: ToolId) => { rig.toolActive = t !== 'none'; };
   applyVisibility();
@@ -778,6 +811,7 @@ async function main() {
   title.onChange = (open) => {
     music.show('main', open);
     if (open) {
+      keepVoyage();
       held.clear(); shipSounds.whistle.set(false);
       toolsUi.select('none');
       if (afloat) { pausedBeforeTitle = sim.paused; sim.paused = true; }
@@ -785,7 +819,10 @@ async function main() {
       rig.cinema = (dt, cam, piece, at, world) => { filmed.update(dt, cam, piece, at, world); title.setVeil(filmed.veil); };
     } else {
       if (afloat) sim.paused = pausedBeforeTitle;
+      // (The ship in command again, not one only looked at.)
+      title.onPreview(null);
       if (!afloat && !night.running) fleet.reset();
+      if (!tutorial.seen && !tutorial.isOpen) tourSoon();
       afloat = true;
       rig.cinema = null;
       rig.blendFrom(2.4);
@@ -794,6 +831,97 @@ async function main() {
     applyVisibility();
     panel.pane.refresh();
   };
+  // ---------- The voyage: kept between visits, carried on, or begun again ----------
+  /** Everything Continue needs to take up where she is now (see Voyage). */
+  const captureVoyage = (): SavedVoyage => {
+    const t = phys.telemetry(sim.simTime);
+    let in1912 = false;
+    try { in1912 = !!localStorage.getItem(SAVED_1912); } catch { /* storage unavailable */ }
+    return {
+      v: 1, savedAt: Date.now(), ship: selected.name as Liner, portsOpen: !!selected.portsOpen, mode: in1912 ? '1912' : 'sandbox',
+      origin: { x: waves.origin.x, z: waves.origin.z }, timeOfDay: env.settings.timeOfDay, dayOfYear: env.settings.dayOfYear,
+      seabedDepth: phys.seabedDepth, state: { ...captureState(phys, true, true), simTime: sim.simTime },
+      obstacles: phys.obstacles.specs.map((o) => ({ ...o })),
+      summary: { pieces: t.pieces, floodT: t.floodT, speedKn: t.speedKn, sinking: phys.flooding.damageTime !== null },
+    };
+  };
+  let savedVoyageAt = 0;
+  const keepVoyage = () => { if (afloat && !designing && !preparing) { saveVoyage(captureVoyage()); savedVoyageAt = performance.now(); } };
+  window.addEventListener('pagehide', keepVoyage);
+  /** A saved voyage put back: the world she was in, the hour, where she lay and every scar she had. */
+  const resumeVoyage = (v: SavedVoyage) => {
+    night.stop();
+    if (v.mode === '1912') world1912(); else restoreWorld();
+    phys.seabedDepth = v.seabedDepth;
+    // The map where she was (her pose is kept relative to it).
+    const o = waves.origin;
+    if (v.origin.x !== o.x || v.origin.z !== o.z) shiftOrigin(v.origin.x - o.x, v.origin.z - o.z);
+    env.settings.timeOfDay = v.timeOfDay; env.settings.dayOfYear = v.dayOfYear; env.set({});
+    // Times in it are on the old visit's clock: moved onto this one's, so "since damage" and the like read on.
+    const shift = sim.simTime - v.state.simTime, st = v.state;
+    const moved = (t: number | null) => (t === null ? null : t + shift);
+    st.flood = { ...st.flood, damageTime: moved(st.flood.damageTime) };
+    st.brks = st.brks.map((b) => ({ ...b, separatedAt: moved(b.separatedAt), freedAt: moved(b.freedAt) }));
+    st.ship = { ...st.ship, founderedAt: moved(st.ship.founderedAt) };
+    st.simTime = sim.simTime;
+    // (Her breaking again as she is put back is no news: no toasts, no groans.)
+    const told = phys.onBreak.splice(0);
+    try { phys.restoreVoyage(v.state as unknown as ShipStateMsg, v.obstacles); } finally { phys.onBreak.push(...told); }
+    ship.forgetMotion();
+    sim.follow = 'auto';
+    hud.toast(`${v.ship}: the voyage goes on`);
+  };
+  /** What the menu's Continue says. */
+  title.continuing = () => {
+    const pieces = (n: number) => (n > 1 ? ` · in ${n} pieces` : '');
+    const water = (t: number) => (t > 50 ? ` · ${Math.round(t).toLocaleString()} t of water in her` : '');
+    if (afloat) {
+      const t = phys.telemetry(sim.simTime);
+      return { what: 'Continue', detail: `Back aboard the ${selected.name}${pieces(t.pieces)}${water(t.floodT)}` };
+    }
+    const v = loadVoyage();
+    if (!v) return null;
+    return { what: 'Continue', detail: `${v.ship} · saved ${savedAgo(v.savedAt)}${pieces(v.summary.pieces)}${water(v.summary.floodT)}` };
+  };
+  // The guided tour: on the first voyage, and from "How to play". The sea waits while it is shown.
+  const tutorial = new Tutorial();
+  let pausedBeforeTour = false;
+  tutorial.onOpenChange = (open) => {
+    if (open) {
+      pausedBeforeTour = sim.paused; sim.paused = true; held.clear();
+      // Everything it points at on screen (the helm panel is often folded away).
+      allHidden = false;
+      const ui = settings.data.interface;
+      if (!ui.showBridge || !ui.showMetrics || !ui.showPanel) { ui.showBridge = ui.showMetrics = ui.showPanel = true; settings.commit(); } else applyVisibility();
+    }
+    else sim.paused = pausedBeforeTour;
+    panel.pane.refresh();
+  };
+  const tourSoon = () => setTimeout(() => { if (!title.isOpen && !menu.isOpen && !designing) tutorial.start(); }, 1100);
+  title.onTutorial = tourSoon;
+  title.onContinue = () => {
+    if (afloat) return;   // (the voyage at sea now: closing the menu carries on with it)
+    const v = loadVoyage();
+    if (!v) return;
+    if (v.ship !== selected.name || v.portsOpen !== !!selected.portsOpen) { changeShip(v.ship, v.portsOpen, 'continue'); return; }
+    resumeVoyage(v);
+  };
+  title.onNewVoyage = (o) => {
+    clearVoyage();
+    night.stop();
+    restoreWorld();
+    settings.data.world.land = o.waters;
+    settings.commit();
+    panel.usePreset(o.weather);
+    env.settings.timeOfDay = o.time; env.set({});
+    panel.persist();
+    if (o.ship !== selected.name || o.portsOpen !== !!selected.portsOpen) { changeShip(o.ship, o.portsOpen, 'sail'); return; }
+    fleet.preview(null);
+    resetShip();
+    sim.paused = false;
+    panel.pane.refresh();
+  };
+
   /** Go to a half of her, hand the choice back to the camera, or fly. */
   const watch = (w: Watch) => {
     if (w === 'free') {
@@ -917,6 +1045,7 @@ async function main() {
   const toWorld = (x: number, y: number, z: number) => ship.groupAt(x).localToWorld(new THREE.Vector3(x, y, z));
   const groundY = (x: number, z: number) => phys.groundY(x, z);
   const camFwd = new THREE.Vector3(), camUp = new THREE.Vector3(), shipFwd = new THREE.Vector3();
+  const otherFwd = new THREE.Vector3(), otherUp = new THREE.Vector3();
   const pieceMids: THREE.Vector3[] = [];
   const wrecks: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[] = [];
   /** The piece the auto camera is on (by its group), or null when framing the whole wreck site. */
@@ -947,11 +1076,17 @@ async function main() {
       if (s) await prepare(s[0], s[1], s[2]);
       if (n === stages.length) music.arrive();
       await loading.step(s ? s[1] : 0.95, s ? 'Shadows, reflections and light' : 'Casting off');
-      frames?.update(); postFx.render();
+      // Drawn a slice at a time (see SlicedDraw), so the page, the pictures and the music never stand still for it.
+      const from = s ? s[1] : 0.95, to = stages[n]?.[0] ?? (s ? 0.95 : 1);
+      await shaders.warm(() => { frames?.update(); postFx.render(); }, 16, (k) => loading.set(from + (to - from) * k));
     };
-    try { await ship.warm(warmFrame); } catch (e) { console.warn('warm-up skipped', e); }
-    n = 9;
-    await warmFrame();
+    // The sisters are drawn in these frames too (their shaders, shadows, mirror and buffers), then put away.
+    fleet.warm(true);
+    try {
+      try { await ship.warm(warmFrame); } catch (e) { console.warn('warm-up skipped', e); }
+      n = 9;
+      await warmFrame();
+    } finally { fleet.warm(false); }
     // New graphics settings that need new shaders get them behind the same screen.
     regraph = async () => {
       if (preparing) return;
@@ -959,7 +1094,7 @@ async function main() {
       music.show('loading', true);
       await loading.show('Preparing the new graphics settings');
       await prepare(0.05, 0.85, 'Compiling shaders');
-      frames?.update(); postFx.render();
+      await shaders.warm(() => { frames?.update(); postFx.render(); }, 16, (k) => loading.set(0.85 + 0.15 * k));
       await loading.step(1);
       preparing = false;
       lastT = lastFrameAt = performance.now();
@@ -975,6 +1110,7 @@ async function main() {
   if (embark) {
     voyage.searchParams.delete('embark');
     history.replaceState(null, '', voyage.href);
+    if (embark === 'continue') { const v = loadVoyage(); if (v) resumeVoyage(v); }
     title.close();
     if (embark === '1912') reenact();
   }
@@ -1051,7 +1187,18 @@ async function main() {
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
     }
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
-    guard('traffic', () => fleet.update(simAdvance, renderT, camera, env.night, ocean.clarity.value, frameDt));
+    // Level of detail: screen pixels a metre covers at a metre's distance (0: draw everything, for the designer and inspect views).
+    const lodPx = designing || inspecting ? 0 : window.innerHeight / (2 * Math.tan((camera.getEffectiveFOV() * Math.PI) / 360));
+    guard('traffic', () => fleet.update(simAdvance, renderT, camera, env.night, ocean.clarity.value, frameDt, lodPx, { timeScale: sim.timeScale, paused: sim.paused, simTime: host.simTime }));
+    // The sea draws the other ships' own waves, hull foam and wake (two slots: the sisters). Not while broken.
+    for (let j = 0; j < 2; j++) {
+      const o = fleet.ships[j];
+      if (!o || o.broken) { ocean.setOther(j, null); continue; }
+      const q = o.group.quaternion, f = otherFwd.set(1, 0, 0).applyQuaternion(q), up = otherUp.set(0, 1, 0).applyQuaternion(q).y;
+      const lv = o.phys.main.body.linvel();
+      const even = THREE.MathUtils.smoothstep(up, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(f.y), 0.06, 0.16));
+      ocean.setOther(j, o.group.matrixWorld, lv.x * f.x + lv.z * f.z, even, simAdvance, o.screws());
+    }
     guard('thrown', () => tools?.updateThrown(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
     ocean.followCrush(ship.crumple, ship.damageView);
@@ -1104,6 +1251,7 @@ async function main() {
       canDive: sim.underwater,
       ground: groundY,
       hs: waves.state.significantHeight,
+      solids: fleet.ships.flatMap((o) => o.pieceRefs().map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb }))),
     });
 
     const t1 = performance.now();
@@ -1129,7 +1277,11 @@ async function main() {
     ocean.update(camera.position.x, camera.position.z, renderT);
     ship.cutaway.update();
     ship.damageView.update();
-    ship.cull(camera.position, rig.underwater, (scene.fog as THREE.Fog | null)?.far ?? 1e9, ocean.clarity.value);
+    ship.cull(camera.position, rig.underwater, (scene.fog as THREE.Fog | null)?.far ?? 1e9, ocean.clarity.value, lodPx);
+    // Behind the menu, a sister in her place: she is drawn where the ship in command is, and that one is not.
+    if (fleet.previewing) { ship.group.visible = false; fleet.posePreview(camera, ocean.clarity.value, lodPx); }
+    // The voyage is kept every few seconds (see Voyage).
+    if (performance.now() - savedVoyageAt > 10000) keepVoyage();
     toolsUi.update();
     obstacles.update(renderT, env.hemi.color, env.hemi.intensity, env.sun.color, env.sun.intensity * Math.max(0, env.keyDir.y), rig.underwater, env.night);
     ocean.surf.value = settings.data.world.land !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
@@ -1255,7 +1407,7 @@ async function main() {
     shipLights.value = phys.lights < 0.98 && phys.lights > 0.02 ? phys.lights * (0.75 + 0.25 * Math.sin(now * 0.037) * Math.sin(now * 0.011)) : phys.lights;
     postFx.update(env.night, rig.underwater, ocean.clarity.value, camera.position.distanceTo(controls.target), !sim.paused && !settings.data.accessibility.reduceMotion);
     postFx.setSun(env.sunDir, env.sun.color, env.settings.haze, env.settings.cloudCover);
-    if (fitCanvas()) { if (designing) renderer.render(scene, camera); else postFx.render(); }
+    if (fitCanvas()) shaders.draw(() => { if (designing) renderer.render(scene, camera); else postFx.render(); });
     const t3 = performance.now();
     stats.oceanMs = stats.oceanMs * 0.9 + (t2 - t1) * 0.1;
     stats.renderMs = stats.renderMs * 0.9 + (t3 - t2) * 0.1;
@@ -1296,6 +1448,13 @@ async function main() {
     if (uiTimer > 0.2) {
       stats.fps = fpsFrames / fpsAcc;
       fpsAcc = 0; fpsFrames = 0; uiTimer = 0;
+      // A rate seen in play the display can do; "match display" follows what is known of it.
+      sawRate(stats.fps);
+      // The sun's shadow and the sea's mirror at about 60 a second, however fast the screen: every frame up to ≈ 120,
+      // every second frame to 180, every third beyond. (What they show moves metres a second; a 60 Hz game shows them so.)
+      const every = Math.max(1, Math.min(3, Math.floor(stats.fps / 60)));
+      env.shadowEvery = ocean.reflectEvery = every;
+      if (dynRes.target !== fpsTarget()) dynRes.target = fpsTarget();
       panel.update();
       panel.pane.refresh();
       strip.update();

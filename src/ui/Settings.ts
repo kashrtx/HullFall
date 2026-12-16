@@ -82,7 +82,7 @@ export interface SettingsData {
 
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', nightBrightness: 0 },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
@@ -123,7 +123,7 @@ function merge<T>(base: T, over: unknown): T {
 
 /** Allowed values for every enumerated setting, and [min, max] for every numeric one. */
 const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
-  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [30, 60, 90, 120], underwaterView: ['clear', 'realistic'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
+  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [0, 30, 60, 90, 120, 144, 165, 240], underwaterView: ['clear', 'realistic'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
   physics: { helmOrders: ['modern', 'tiller1912'] },
   world: { kind: ['flat', 'dunes', 'hills', 'ridges', 'canyon', 'seamounts'], land: ['off', 'islands', 'coast', 'strait'] },
   interface: { units: ['nautical', 'metric', 'imperial'] },

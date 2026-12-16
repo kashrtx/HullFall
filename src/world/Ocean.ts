@@ -58,6 +58,8 @@ const RIPPLES: { tile: number; ang: number; w: number; range?: number }[] = [
  */
 /** Hull pieces the sea surface is kept out of (the longest ones once she is in many pieces). */
 const OCEAN_PIECES = 4;
+/** Other ships whose own waves, hull foam and wake the sea draws (the traffic: Olympic and Britannic). */
+const OTHER_SHIPS = 2;
 /**
  * Seen from below, the surface always moves: least ripple steepness there (from above a glassy sea's is 0.03, which
  * refraction hardly shows), and how much the ripples facing one way or the other lighten and darken it.
@@ -87,6 +89,11 @@ export class Ocean {
   /** Ship-frame x range of each masked piece ([0, 0] for an unused slot). */
   readonly hullX = Array.from({ length: OCEAN_PIECES }, () => uniform(new THREE.Vector2(-1e9, 1e9)));
   private readonly hullOn = uniform(0);
+  /** Other ships (see setOther): world → her frame; her bow-wave height, wake strength, wake length, on (0/1); hull foam; her screws' races. */
+  private readonly otherInv = Array.from({ length: OTHER_SHIPS }, () => uniform(new THREE.Matrix4()));
+  private readonly otherShip = Array.from({ length: OTHER_SHIPS }, () => uniform(new THREE.Vector4()));
+  private readonly otherFoam = Array.from({ length: OTHER_SHIPS }, () => uniform(0));
+  private readonly otherRaces = Array.from({ length: OTHER_SHIPS }, () => uniform(new THREE.Vector3()));
   private readonly hullRange = uniform(new THREE.Vector3(0, 1, 1)); // xMin, xMax, yMax
   /** R, G: how far she reaches to starboard and to port of the centreline, metres, signed (HullCut). */
   private readonly hullTex = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -224,8 +231,8 @@ export class Ocean {
 
     // The ship's own waves, in the bow piece's frame (x aft→fwd from the AP, z across).
     // Height in units of uShipH (≈ U²/2g scaled): bow crest, shoulder trough, Kelvin arms, stern wave.
-    const shipWave = (wx: any, wz: any): any => {
-      const p = this.hullInv[0].mul(vec4(wx, 0, wz, 1));
+    const shipWaveOf = (inv: any, height: any) => (wx: any, wz: any): any => {
+      const p = inv.mul(vec4(wx, 0, wz, 1));
       const u = clamp(p.x.sub(rng_.x).div(rng_.y.sub(rng_.x)), 0.0005, 0.9995);
       const v = clamp(p.y.div(rng_.z), 0.01, 0.99);
       const half = hullTex.sample(vec2(u, v)).level(0);
@@ -239,8 +246,9 @@ export class Ocean {
         .mul(exp(max(xs, 0).negate().div(220))).mul(step(8, xs)).mul(0.32);
       const xa = p.x.sub(this.sternX);
       const stern = exp(d.negate().div(7)).mul(exp(xa.add(7).div(10).pow(2).negate())).mul(0.3);
-      return crest.add(trough).add(arm).add(stern).mul(this.uShipH);
+      return crest.add(trough).add(arm).add(stern).mul(height);
     };
+    const shipWave = shipWaveOf(this.hullInv[0], this.uShipH);
     // What a water simulation adds (see WaterSim), over the square it covers. Not looked at while there is none.
     const simUV = (x: any, z: any) => vec2(x.sub(this.uSim.x), z.sub(this.uSim.y)).div(this.uSim.z).add(0.5);
     const shipW: any = Fn(() => {
@@ -253,6 +261,14 @@ export class Ocean {
       If(this.uSim.z.greaterThan(1), () => {
         const tap = (x: any, z: any) => this.simTex.sample(simUV(x, z)).level(0).r, g = 1.2, s0 = tap(wx, wz);
         w.addAssign(vec3(s0, tap(wx.add(g), wz).sub(s0).div(g), tap(wx, wz.add(g)).sub(s0).div(g)));
+      });
+      // The other ships' own waves (never simulated: the water simulation is the player's).
+      this.otherInv.forEach((inv, j) => {
+        const S = this.otherShip[j];
+        If(S.w.greaterThan(0.5).and(S.x.greaterThan(0.01)), () => {
+          const ow = shipWaveOf(inv, S.x), o0 = ow(wx, wz);
+          w.addAssign(vec3(o0, ow(wx.add(e), wz).sub(o0).div(e), ow(wx, wz.add(e)).sub(o0).div(e)));
+        });
       });
       return w;
     })();
@@ -328,6 +344,12 @@ export class Ocean {
       mirrored = sum.div(weight);
     }
     this.reflection = refl;
+    // The mirror is drawn every `reflectEvery` frames (on a fast screen it need not be drawn more than ≈ 60 times a
+    // second); in between the last one is shown. (The sea samples it by screen position, so there is nothing to keep in step.)
+    {
+      const r: any = refl.reflector, draw = r.updateBefore.bind(r);
+      r.updateBefore = (frame: unknown) => (this.reflectDue || !r.hasOutput ? draw(frame) : undefined);
+    }
     const reflCol = mirrored.mul(this.uPlanar);
 
     // Light scattered up out of the water body (deep North-Atlantic blue), and through thin crests.
@@ -395,6 +417,24 @@ export class Ocean {
       return f;
     };
     foam = max(foam, hulls.map((h, i) => hullFoam(h, i)).reduce((a: any, b: any) => max(a, b)).mul(this.hullOn));
+    // The other ships: foam where the sea meets them, and their screws' wake astern (as the player's, above).
+    const others = this.otherInv.map((m) => hullFrame(m));
+    others.forEach((h: any, j: number) => {
+      const { p, u, v, off } = h, S = this.otherShip[j], races = this.otherRaces[j];
+      const inX = step(0, u).mul(step(u, 1)).mul(step(-0.15, v)).mul(step(v, 1.15));
+      const band = exp(max(off, 0).negate().div(0.85)).mul(inX);
+      const bowBoost = smoothstep(0.75, 0.97, u).mul(1.5).add(1);
+      let f: any = smoothstep(0.5, 0.88, fnoise.add(band.mul(0.22))).mul(band).mul(min(this.otherFoam[j].mul(bowBoost).mul(1.1), 0.85));
+      const xa = this.sternX.sub(p.x), P = machinery.propellers;
+      const raceOf = (at: { z: number; diameter: number }, on: any): any => {
+        const width = max(xa, -10).mul(0.075).add(at.diameter * 0.8);
+        return smoothstep(width, width.mul(0.35), abs(p.z.sub(at.z))).mul(on);
+      };
+      const lane = max(max(raceOf(P.starboard, races.x), raceOf(P.port, races.y)), raceOf(P.centre, races.z))
+        .mul(smoothstep(-2, 10, xa)).mul(exp(max(xa, -10).negate().div(max(S.z, 1)))).mul(S.y);
+      f = max(f, smoothstep(0.3, 0.75, fnoise.add(lane.mul(0.3))).mul(lane));
+      foam = max(foam, f.mul(S.w));
+    });
     // The bow wave breaks white along its crest.
     foam = max(foam, smoothstep(0.45, 0.8, vShip.x.div(max(this.uShipH, 0.05)).add(fnoise.mul(0.35)).sub(0.1))
       .mul(smoothstep(0.15, 0.6, this.uShipH)));
@@ -474,7 +514,10 @@ export class Ocean {
         return inX.and(side).and(off.lessThan(-0.03));
       };
       const any = hulls.map((h, i) => inside(h, i)).reduce((a: any, b: any) => a.or(b));
-      mat.maskNode = any.and(this.hullOn.greaterThan(float(0.5))).not();
+      // (Nor inside another ship, while she is whole.)
+      const inOther = others.map((h: any, j: number) => h.u.greaterThan(0).and(h.u.lessThan(1)).and(h.v.greaterThan(0)).and(h.v.lessThan(1))
+        .and(h.off.lessThan(-0.03)).and(this.otherShip[j].w.greaterThan(0.5))).reduce((a: any, b: any) => a.or(b));
+      mat.maskNode = any.and(this.hullOn.greaterThan(float(0.5))).or(inOther).not();
     }
     // Drawn after the opaque scene, so it can see (refract) what is under the surface.
     mat.transparent = true;
@@ -531,6 +574,26 @@ export class Ocean {
     const r = this.uRaces.value as THREE.Vector3, race = screws.map((s) => (s.rpm > 0 ? Math.sqrt(s.share) * Math.min(1, s.load / 0.5) : 0));
     r.x += (race[0] - r.x) * ease; r.y += (race[1] - r.y) * ease; r.z += (race[2] - r.z) * ease;
     this.uWakeLen.value = 40 + 22 * U;
+  }
+
+  /**
+   * Another ship (slot 0 or 1) as the sea should show her: her frame (her whole hull's world matrix; null: none there,
+   * or broken, when her pieces make no way and a mask of her whole hull would cut a hole in the sea where she is not),
+   * her speed through the water (m/s), how far she is a ship under way (as setShip), and her screws.
+   */
+  setOther(slot: number, frame: THREE.Matrix4 | null, speed = 0, underWay = 0, dt = 0, screws: readonly { rpm: number; load: number; share: number }[] = []) {
+    const S = this.otherShip[slot]?.value as THREE.Vector4 | undefined;
+    if (!S) return;
+    if (!frame) { S.set(0, 0, 0, 0); return; }
+    if (S.w < 0.5) S.set(0, 0, 0, 1);   // (a fresh one: her waves rise from nothing)
+    this.otherInv[slot].value.copy(frame).invert();
+    const U = Math.max(0, speed), ease = 1 - Math.exp(-dt / 1.5);
+    S.x += (underWay * 0.4 * (U * U) / (2 * G) - S.x) * ease;
+    S.y += (underWay * Math.min(1, U / 3) - S.y) * ease;
+    S.z = 40 + 22 * U;
+    this.otherFoam[slot].value = Math.min(1, 0.1 + Math.abs(speed) * 0.09 + this.waves.state.significantHeight * 0.1);
+    const r = this.otherRaces[slot].value as THREE.Vector3, race = screws.map((s) => (s.rpm > 0 ? Math.sqrt(s.share) * Math.min(1, s.load / 0.5) : 0));
+    r.x += ((race[0] ?? 0) - r.x) * ease; r.y += ((race[1] ?? 0) - r.y) * ease; r.z += ((race[2] ?? 0) - r.z) * ease;
   }
 
   /** Wind (m/s and the direction it blows toward, degrees clockwise from +x): wind sea and whitecaps. */
@@ -720,7 +783,14 @@ export class Ocean {
     return (crest + trough + arm + stern) * H;
   }
 
+  /** Draw the mirror every this many frames (see reflectDue). */
+  reflectEvery = 1;
+  private reflectTick = 0;
+  private reflectDue = true;
+
   update(cameraX: number, cameraZ: number, t: number) {
+    this.reflectDue = ++this.reflectTick >= this.reflectEvery;
+    if (this.reflectDue) this.reflectTick = 0;
     const s = this.fineSpacing;
     const cx = Math.round(cameraX / s) * s;
     const cz = Math.round(cameraZ / s) * s;

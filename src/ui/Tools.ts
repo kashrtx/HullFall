@@ -10,8 +10,11 @@ import { v3 } from '../core/math';
 import type { FittingHit } from '../render/cut/Fittings';
 import { Thrown, type Ball } from '../render/Thrown';
 import { inAperture } from '../render/ShipVisuals';
+import { sceneNdc } from '../render/LensWarp';
 import type { ObstacleView } from '../render/ObstacleView';
 import type { ObjectParams, WorldObjects } from '../world/WorldObjects';
+import type { Fleet } from '../world/Fleet';
+import type { Liner } from '../ship/titanic/particulars';
 
 export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw' | 'place';
 export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw', 'place'];
@@ -25,7 +28,7 @@ const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = 
   drain: { icon: '<path d="M12 11V3M8.500 6L12 2.500 15.500 6M3 16c3-2.500 6 2.500 9 0s6 2.500 9 0M3 20.500c3-2.500 6 2.500 9 0s6 2.500 9 0"/>', name: 'Drain', help: 'Click the hull to pump that compartment out; click again to stop.' },
   pull: { icon: '<circle cx="13" cy="4.500" r="2"/><path d="M13 6.500V15a5 5 0 0 1-10 0v-3l3 2.500"/>', name: 'Pull', help: 'Pliers on a winch: grab the hull (any piece of it) or anything on it and drag. Lift her by the bow and the weight aft bends the whole hull; past yield it stays bent, and working it up and down fatigues the steel until it cracks and snaps. Grab a sliced-off piece to lift it out and set it down elsewhere (Keep rope fast to leave it hanging). Funnels, masts, boats and fittings are torn off. Grab a thrown steel ball, even one lodged in her, and swing it: a wrecking ball.' },
   throw: { icon: '<circle cx="15.500" cy="12" r="5.700"/><path d="M3 7.500h5M2 12h5M3 16.500h5"/>', name: 'Throw', help: 'Click anywhere on her to throw a solid steel ball there along your line of sight; drag to turn the view. The plating crumples round it, everything built on it goes with it, she heels from the blow, and torn plates let the sea in. Into the bow, the side, a deck or a funnel: heavier and faster goes deeper. Icebergs and mines can be hit too.' },
-  place: { icon: '<circle cx="12" cy="12" r="5"/><path d="M12 7V3M12 21v-4M7 12H3M21 12h-4M8.500 8.500L5.700 5.700M18.300 18.300l-2.800-2.800M15.500 8.500l2.800-2.800M5.700 18.300l2.800-2.800"/>', name: 'Place', help: 'Icebergs and mines. Click the sea to put one there, drag one to move it, click one to take it away. Or have it put ahead of her, or a lot of them scattered about. They stay between visits. (Hammer, slicer, explosives, winch and thrown balls all work on ice.)' },
+  place: { icon: '<circle cx="12" cy="12" r="5"/><path d="M12 7V3M12 21v-4M7 12H3M21 12h-4M8.500 8.500L5.700 5.700M18.300 18.300l-2.800-2.800M15.500 8.500l2.800-2.800M5.700 18.300l2.800-2.800"/>', name: 'Place', help: 'Icebergs, mines and ships. Ships: click the sea and drag the way her bow is to point; drag a ship at sea to move her; click one to choose her, then set her speed and course. Icebergs and mines: Click the sea to put one there, drag one to move it, click one to take it away. Or have it put ahead of her, or a lot of them scattered about. They stay between visits. (Hammer, slicer, explosives, winch and thrown balls all work on ice.)' },
 };
 
 const CSS = `
@@ -223,6 +226,18 @@ export class Tools {
   private static readonly CLICK: readonly ToolId[] = ['explosion', 'flood', 'drain', 'throw', 'place'];
   /** Place: the iceberg or mine under the button, and how far off its middle it was taken hold of. */
   private carry: { id: string; dx: number; dz: number; moved: boolean; x: number; y: number } | null = null;
+  /** The other ships, for the placing tool's ships (set by main). */
+  fleet: Fleet | null = null;
+  /** Placing ships rather than ice and mines. */
+  private shipMode = false;
+  private shipName: Liner | null = null;
+  private shipKnots = 12;
+  /** The ship at sea the speed and course apply to. */
+  private shipSel: ShipEntity | null = null;
+  /** A ship being put down (new: from where the press was, its heading follows the drag) or moved. */
+  private shipDrag: { kind: 'new' | 'move'; at: THREE.Vector3; heading: number; ship: ShipEntity | null; dx: number; dz: number; x: number; y: number; moved: boolean } | null = null;
+  /** Her outline on the water, and an arrow the way she will steam. */
+  private ghost: THREE.LineSegments | null = null;
   /** Hand this press of the left button to the camera, or keep it. */
   private giveLeft(turn: boolean) {
     this.leftTurns = turn;
@@ -232,7 +247,7 @@ export class Tools {
   set visible(v: boolean) { this.el.style.display = v ? '' : 'none'; }
 
   select(t: ToolId) {
-    if (t !== this.tool) this.letGo();
+    if (t !== this.tool) { this.letGo(); this.shipDrag = null; this.showGhost(null); }
     this.tool = t;
     this.el.querySelectorAll('.bar button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.t === t));
     // With a tool, the left button is the tool (dragged with one that works by a click, or off the ship, it still
@@ -310,8 +325,9 @@ export class Tools {
       s.addEventListener('change', () => { (P as unknown as Record<string, string>)[key] = s.value; o.save(); s.blur(); });
       this.opts.append(l, s);
     };
-    const what = (w: ObjectParams['what']) => () => { P.what = w; o.save(); this.renderOpts(); };
-    buttons(['🧊 Iceberg', what('berg'), berg], ['💣 Mine', what('mine'), !berg]).className = 'seg';
+    const what = (w: ObjectParams['what']) => () => { P.what = w; o.save(); this.shipMode = false; this.renderOpts(); };
+    buttons(['🧊 Iceberg', what('berg'), berg && !this.shipMode], ['💣 Mine', what('mine'), !berg && !this.shipMode], ['🚢 Ship', () => { this.shipMode = true; this.renderOpts(); }, this.shipMode]).className = 'seg';
+    if (this.shipMode) { this.shipOpts(head, buttons); return; }
     const m = (v: number) => `${v.toFixed(0)} m`;
     if (berg) {
       choose('ice', 'Shape', [['any', 'Any'], ['pinnacle', 'Pinnacle'], ['dome', 'Dome'], ['tabular', 'Tabular (flat top)']]);
@@ -336,6 +352,137 @@ export class Tools {
     choose('start', '', [['keep', 'Keep them where I put them'], ['scatter', 'Scatter new ones'], ['clear', 'Start with open water']]);
     buttons(['Clear ice', () => o.clear('berg')], ['Clear mines', () => o.clear('mine')]);
     this.statLine();
+  }
+
+  // ---- Ships (the placing tool) ----
+
+  private shipOpts(head: (s: string) => void, buttons: (...b: [string, () => void, boolean?][]) => HTMLElement) {
+    const f = this.fleet;
+    if (!f) return;
+    const names = f.available;
+    if (!this.shipName || !names.includes(this.shipName)) this.shipName = names[0] ?? null;
+    if (this.shipSel && !f.ships.includes(this.shipSel)) this.shipSel = null;
+    const l = document.createElement('label'); l.textContent = 'Ship to put down';
+    const s = document.createElement('select');
+    for (const n of names) s.append(new Option(n, n, false, n === this.shipName));
+    s.addEventListener('change', () => { this.shipName = s.value as Liner; s.blur(); });
+    this.opts.append(l, s);
+    const kn = (v: number) => (v < -0.5 ? `${(-v).toFixed(0)} kn astern` : v < 0.5 ? 'stopped' : `${v.toFixed(0)} kn`);
+    this.range({ key: 'shipKnots', label: 'Her speed', min: -10, max: 23, step: 1, fmt: kn }, () => this.shipKnots, (v) => {
+      this.shipKnots = v;
+      if (this.shipSel) f.order(this.shipSel, { knots: v });
+    });
+    const sel = this.shipSel, now = sel ? f.course(sel) : null;
+    head(sel && now ? `${sel.p.name}` : 'No ship chosen');
+    if (sel && now) {
+      const p = document.createElement('p');
+      p.textContent = `Making ${kn(now.knots)}. The speed above is rung on her telegraphs; the course below, her helm steers to.`;
+      this.opts.append(p);
+      const deg = ((now.heading * 180) / Math.PI + 360) % 360;
+      this.range({ key: 'shipCourse', label: 'Her course', min: 0, max: 359, step: 1, fmt: (v) => `${v.toFixed(0).padStart(3, '0')}°` }, () => deg, (v) => f.order(sel, { heading: (v * Math.PI) / 180 }));
+      buttons(['Take her away', () => { f.removeShip(sel); this.shipSel = null; this.renderOpts(); }]);
+    } else {
+      const p = document.createElement('p');
+      p.textContent = 'Click a ship at sea to choose her: then her speed and course are yours to set.';
+      this.opts.append(p);
+    }
+    buttons(['Clear all traffic', () => { f.remove(true); this.shipSel = null; this.renderOpts(); }]);
+    this.statLine();
+  }
+
+  /** Her middle in the world, and the way she points (radians from +x toward +z). */
+  private shipPose(ship: ShipEntity) {
+    const g = ship.group, mid = g.localToWorld(new THREE.Vector3(ship.p.lengthBP / 2, 0, 0)), f = new THREE.Vector3(1, 0, 0).applyQuaternion(g.quaternion);
+    return { mid, heading: Math.atan2(f.z, f.x) };
+  }
+
+  /** The outline of a ship lying with her middle at `at`, heading so (green: she can go there; red: not). */
+  private showGhost(at: THREE.Vector3 | null, heading = 0, ok = true) {
+    if (!at) { if (this.ghost) this.ghost.visible = false; return; }
+    if (!this.ghost) {
+      const L = 269, B = 14, pts: number[] = [];
+      const seg = (a: [number, number], b: [number, number]) => pts.push(a[0], 0, a[1], b[0], 0, b[1]);
+      const hull: [number, number][] = [[-L / 2, -B * 0.8], [-L / 2 + 25, -B], [L / 2 - 35, -B], [L / 2, 0], [L / 2 - 35, B], [-L / 2 + 25, B], [-L / 2, B * 0.8]];
+      hull.forEach((p, i) => seg(p, hull[(i + 1) % hull.length]));
+      seg([L / 2 + 8, 0], [L / 2 + 90, 0]); seg([L / 2 + 90, 0], [L / 2 + 72, -10]); seg([L / 2 + 90, 0], [L / 2 + 72, 10]);
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      this.ghost = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x7dffb0, transparent: true, opacity: 0.95, depthTest: false }));
+      this.ghost.renderOrder = 11;
+      this.ghost.frustumCulled = false;
+      this.scene.add(this.ghost);
+    }
+    this.ghost.visible = true;
+    this.ghost.position.set(at.x, this.waves.height(at.x, at.z, this.simTime()) + 0.6, at.z);
+    this.ghost.rotation.set(0, -heading, 0);
+    (this.ghost.material as THREE.LineBasicMaterial).color.setHex(ok ? 0x7dffb0 : 0xff6a5a);
+  }
+
+  /** A ship at sea under the pointer (one of the others), or null. */
+  private shipUnder(e: PointerEvent): ShipEntity | null {
+    const hit = this.pick(e);
+    return hit && this.ship !== this.player && this.fleet?.ships.includes(this.ship) ? this.ship : null;
+  }
+
+  private shipDown(e: PointerEvent) {
+    const f = this.fleet;
+    if (!f) return;
+    const on = this.shipUnder(e), sea = this.seaPoint();
+    if (on) {
+      const { mid, heading } = this.shipPose(on);
+      this.shipSel = on;
+      this.shipDrag = { kind: 'move', at: mid.clone(), heading, ship: on, dx: mid.x - (sea?.x ?? mid.x), dz: mid.z - (sea?.z ?? mid.z), x: e.clientX, y: e.clientY, moved: false };
+      this.renderOpts();
+    } else if (sea && this.shipName) {
+      // (Pointing the way the ship in command does, until the drag says otherwise.)
+      const heading = this.shipPose(this.player).heading;
+      this.shipDrag = { kind: 'new', at: sea.clone(), heading, ship: null, dx: 0, dz: 0, x: e.clientX, y: e.clientY, moved: false };
+    } else return;
+    this.giveLeft(false);
+    e.preventDefault();
+  }
+
+  private shipMove(e: PointerEvent) {
+    const f = this.fleet, tell = (t: string) => { this.tooltip.textContent = t; this.tooltip.style.display = 'block'; this.tooltip.style.left = `${e.clientX + 14}px`; this.tooltip.style.top = `${e.clientY + 14}px`; };
+    if (!f) return;
+    this.aim(e);
+    const sea = this.seaPoint(), d = this.shipDrag;
+    const bearing = (h: number) => `${(((h * 180) / Math.PI + 360) % 360).toFixed(0).padStart(3, '0')}°`;
+    if (d) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) d.moved = true;
+      if (sea && d.kind === 'new' && Math.hypot(sea.x - d.at.x, sea.z - d.at.z) > 12) d.heading = Math.atan2(sea.z - d.at.z, sea.x - d.at.x);
+      if (sea && d.kind === 'move' && d.moved) d.at.set(sea.x + d.dx, 0, sea.z + d.dz);
+      const name = d.kind === 'new' ? this.shipName! : (d.ship!.p.name as Liner), no = f.blocked(name, d.at.x, d.at.z, d.heading);
+      this.showGhost(d.at, d.heading, !no);
+      tell(no ? `Not there: ${no}` : d.kind === 'new' ? `${name} · heading ${bearing(d.heading)} · drag to aim her bow, let go to send her out` : `${name} · let go to put her here`);
+      return;
+    }
+    if (e.buttons) { this.showGhost(null); this.tooltip.style.display = 'none'; return; }
+    const on = this.shipUnder(e);
+    if (on) {
+      const c = f.course(on);
+      this.showGhost(null);
+      tell(`${on.p.name} · ${c ? `${c.knots.toFixed(0)} kn, course ${bearing(c.heading)}` : ''} · click to choose her, drag to move her`);
+      return;
+    }
+    if (!sea || !this.shipName) { this.showGhost(null); this.tooltip.style.display = 'none'; return; }
+    const heading = this.shipPose(this.player).heading, no = f.blocked(this.shipName, sea.x, sea.z, heading);
+    this.showGhost(sea, heading, !no);
+    tell(no ? `Not here: ${no}` : `${this.shipName} · click to put her here, or press and drag to aim her`);
+  }
+
+  private shipUp() {
+    const f = this.fleet, d = this.shipDrag;
+    this.shipDrag = null;
+    this.showGhost(null);
+    this.tooltip.style.display = 'none';
+    if (!f || !d) return;
+    if (d.kind === 'new' && this.shipName) {
+      if (!f.place(this.shipName, d.at.x, d.at.z, d.heading, this.shipKnots)) this.shipSel = f.ships.find((s) => s.p.name === this.shipName) ?? null;
+    } else if (d.kind === 'move' && d.ship && d.moved) {
+      const c = f.course(d.ship);
+      f.place(d.ship.p.name as Liner, d.at.x, d.at.z, d.heading, c ? c.knots : this.shipKnots);
+    }
+    this.renderOpts();
   }
 
   /** Where the line of sight meets the sea (or land in front of it). */
@@ -380,6 +527,8 @@ export class Tools {
   private aim(e: PointerEvent) {
     const r = this.dom.getBoundingClientRect();
     this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    // Through the lens's distortion, to what is drawn under the pointer.
+    sceneNdc(this.ndc);
     this.ray.setFromCamera(this.ndc, this.camera);
   }
 
@@ -456,6 +605,7 @@ export class Tools {
 
   private onDown(e: PointerEvent) {
     if (this.tool === 'none' || e.button !== 0) return;
+    if (this.tool === 'place' && this.shipMode) { this.shipDown(e); return; }
     if (this.tool === 'place') {
       const hit = this.pick(e), on = this.obstacles.pick(this.ray.ray, hit?.dist ?? 12000), sea = this.seaPoint();
       if (on) {
@@ -559,6 +709,7 @@ export class Tools {
   private onMove(e: PointerEvent) {
     if (this.tool === 'none') { this.tooltip.style.display = 'none'; return; }
     if (this.press && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 5) this.press = null;
+    if (this.tool === 'place' && this.shipMode) { if (this.shipDrag || e.target === this.dom) this.shipMove(e); else { this.showGhost(null); this.tooltip.style.display = 'none'; } return; }
     if (this.tool === 'place') { if (this.carry || e.target === this.dom) this.placeMove(e); else { this.obstacles.preview(null); this.tooltip.style.display = 'none'; } return; }
     // The view is being turned: no aiming meanwhile.
     if (e.buttons && !this.press && !this.down && !this.blade && !this.dragPull && !this.partPull && !this.ballPull && !this.ice) {
@@ -643,6 +794,7 @@ export class Tools {
 
   private onUp(e: PointerEvent) {
     if (e.button !== 0) return;
+    if (this.shipDrag) { this.shipUp(); return; }
     if (this.carry) {
       if (this.carry.moved) this.objects.save(); else this.objects.remove(this.carry.id);
       this.tooltip.style.display = 'none';

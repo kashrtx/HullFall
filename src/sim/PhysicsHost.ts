@@ -139,7 +139,10 @@ export class PhysicsHost {
    * Once per rendered frame. Worker mode: take the newest state, send this frame's commands and
    * controls. Main mode: step the physics within the frame budget. Returns sim seconds advanced.
    */
-  frame(frameDt: number, timeScale: number, paused: boolean): number {
+  frame(frameDt: number, timeScale: number, paused: boolean, clock?: number): number {
+    // Another ship keeps to the player's clock: the same waves at the same moment. (Both run at the same rate; this
+    // only takes up a drift, or a pause one of them did not have.)
+    if (clock !== undefined && this.mode === 'main' && Math.abs(clock - this.simTime) > 0.25) { this.simTime = this.prevTime = clock; this.acc = 0; }
     const before = this.simTime;
     if (this.worker) {
       if (timeScale !== this.askedScale) {
@@ -151,7 +154,7 @@ export class PhysicsHost {
       const cmds = this.outbox.splice(0);
       const msg: ToWorker = {
         cmds, seq: this.seq,
-        controls: readControls(this.phys, timeScale, paused, this.waves.state, this.waves.origin),
+        controls: readControls(this.phys, timeScale, paused, this.waves.state, this.waves.origin, clock),
       };
       this.worker.postMessage(msg);
     } else if (!paused) {

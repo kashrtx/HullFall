@@ -27,7 +27,11 @@ export interface CameraWorld {
   hs: number;
   /** Pieces that may be flown round as they fall: each one's group, its middle and half its length. */
   wrecks?: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[];
+  /** Hulls the orbit and chase cameras keep out of (the other ships, piece by piece): world matrix of the piece, its ship-frame x range. */
+  solids?: { m: THREE.Matrix4; xa: number; xb: number }[];
 }
+/** Room kept round another ship (m): her half-breadth, how high she stands to her funnel tops, and the margin round both. */
+const SOLID = { halfBreadth: 14.5, top: 52, margin: 2 } as const;
 /** Free camera: within this far (m) of a sinking piece it falls along with it, not at all beyond the second. */
 const RIDE = [350, 1000] as const;
 /** Free camera: slowest and fastest (m/s) before Shift, and how much of the distance to the nearest thing it covers in a second. */
@@ -119,6 +123,43 @@ export class CameraRig {
   /** The tool in hand leaves this press of the left button to the camera. */
   leftTurns: () => boolean = () => false;
   bridgeEye = new THREE.Vector3(213.6, 30.4, 3); // inside the wheelhouse, starboard of the binnacle
+  private readonly solidA = new THREE.Vector3();
+  private readonly solidB = new THREE.Vector3();
+  private readonly solidInv = new THREE.Matrix4();
+  /** How much of the way out to the camera's place is clear of other ships (1: all of it), eased. */
+  private clearShare = 1;
+
+  /**
+   * The orbit or chase camera would be inside another ship: the drawn camera comes in along its line of sight to just
+   * outside her plating, so the view is never of her insides. Looking past her or from behind her is left to the
+   * player (a ship in the foreground is a view, not a fault). Only the drawn camera moves: the orbit keeps its distance
+   * and goes back to it once she has passed. Eased both ways. (Free flight and the bridge are left alone.)
+   */
+  private unblock(cam: THREE.Camera, target: THREE.Vector3, solids: CameraWorld['solids'], dt: number) {
+    let share = 1;
+    if ((this.mode === 'orbit' || this.mode === 'chase') && solids?.length) {
+      const len = cam.position.distanceTo(target), M = SOLID.margin;
+      for (const s of solids) {
+        // The line from what is looked at out to the camera, in her frame, against her box (slabs).
+        this.solidInv.copy(s.m).invert();
+        const a = this.solidA.copy(target).applyMatrix4(this.solidInv), b = this.solidB.copy(cam.position).applyMatrix4(this.solidInv);
+        const lo = [s.xa - M, -M, -SOLID.halfBreadth - M], hi = [s.xb + M, SOLID.top + M, SOLID.halfBreadth + M];
+        const A = [a.x, a.y, a.z], B = [b.x, b.y, b.z];
+        if (A.every((v, i) => v > lo[i] && v < hi[i])) continue;   // (looking at something inside her: nothing to do)
+        if (!B.every((v, i) => v > lo[i] && v < hi[i])) continue;   // (the camera is outside her: its own choice)
+        let t0 = 0, t1 = 1;
+        for (let i = 0; i < 3 && t0 <= t1; i++) {
+          const d = B[i] - A[i];
+          if (Math.abs(d) < 1e-9) { if (A[i] < lo[i] || A[i] > hi[i]) t1 = -1; continue; }
+          const u = (lo[i] - A[i]) / d, v = (hi[i] - A[i]) / d;
+          t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
+        }
+        if (t0 <= t1 && t0 < 1) share = Math.min(share, Math.max(0.05, t0 - 2 / Math.max(len, 1)));
+      }
+    }
+    this.clearShare += (share - this.clearShare) * (1 - Math.exp(-dt / (share < this.clearShare ? 0.18 : 0.7)));
+    if (this.clearShare < 0.999) cam.position.sub(target).multiplyScalar(this.clearShare).add(target);
+  }
 
   /**
    * @param camera the camera that is drawn
@@ -453,7 +494,6 @@ export class CameraRig {
       const bed = world.ground(p.x, p.z) + 3;
       if (p.y < bed) p.y += (bed - p.y) * (1 - Math.exp(-dt / 0.12));
     }
-
     // The virtual camera isn't in the scene: keep its matrices current (OrbitControls pans with them).
     rc.updateMatrixWorld();
 
@@ -469,6 +509,7 @@ export class CameraRig {
       cam.position.copy(rc.position);
       cam.quaternion.copy(rc.quaternion);
     }
+    if (!this.cinema) this.unblock(cam, this.mode === 'orbit' ? c.target : this.focus, world.solids, dt);
     cam.updateMatrixWorld();
 
     // Above or below the surface, with hysteresis.
