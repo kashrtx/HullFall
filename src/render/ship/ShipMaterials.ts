@@ -126,6 +126,8 @@ export interface Paint {
 }
 export const PAINTS: Record<string, Paint> = {
   // Plain white for small parts (rails, davits, boat covers) — no window logic.
+  buntingRed: { color: 0xb42128, rough: 0.94, both: true },
+  buntingBlue: { color: 0x172f59, rough: 0.94, both: true },
   whitePlain: { color: 0xece9e0, rough: 0.55, both: true },
   // Roofs of deckhouses: painted canvas-covered steel, slightly grey from soot.
   roof: { color: 0xa5a196, rough: 0.8, soot: 0.12 },
@@ -137,10 +139,10 @@ export const PAINTS: Record<string, Paint> = {
   // The navigating bridge's windows: kept dark at night so the watch can see out; a faint glow only.
   glassDark: { color: 0x1a2328, rough: 0.12, metal: 0.2, glow: 0xffd9a0, night: 0.06 },
   // Funnel / ventilator buff and black tops.
-  buff: { color: 0xd89448, rough: 0.5, soot: 0.03 },
+  buff: { color: 0xe3b373, rough: 0.5, soot: 0.03 },
   // The funnels' own buff: at night the boat deck's lamps and lit deckhouses light them from below, as both reference
   // night views show. No floodlights (none are recorded on her): it is spill, and goes out with the lights.
-  funnelBuff: { color: 0xd89448, rough: 0.46, soot: 0.03, glow: 0xffc98e, night: 1.05, spill: true },
+  funnelBuff: { color: 0xe3b373, rough: 0.46, soot: 0.03, glow: 0xffc98e, night: 1.05, spill: true },
   black: { color: 0x0c0c0c, rough: 0.75 },
   // Bare/dark steel fittings (winches, bollards, anchor gear).
   ironwork: { color: 0x1d1f20, rough: 0.5, metal: 0.3 },

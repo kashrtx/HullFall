@@ -157,7 +157,7 @@ export class GeoBuilder {
    */
   pierced(key: string, xa: number, xb: number, yLo: (x: number) => number, yHi: (x: number) => number,
     zAt: (x: number, y: number) => number,
-    hole: { x0: number; x1: number; y0: number | ((x: number) => number); y1: number; r: [R, R, R, R] }, step = 0.12) {
+    hole: { x0: number; x1: number; y0: number | ((x: number) => number); y1: number | ((x: number) => number); r: [R, R, R, R] }, step = 0.12) {
     // A corner radius is a circle (r) or a quarter ellipse ([along x, along y]).
     type R2 = [number, number];
     const rr = (r: R): R2 => (typeof r === 'number' ? [r, r] : r);
@@ -173,7 +173,7 @@ export class GeoBuilder {
       const da = x - hole.x0, df = hole.x1 - x;
       const y0 = typeof hole.y0 === 'number' ? hole.y0 : hole.y0(x);
       const lo = y0 + Math.max(round(da, rab), round(df, rfb));
-      const hi = hole.y1 - Math.max(round(da, rat), round(df, rft));
+      const hi = (typeof hole.y1 === "number" ? hole.y1 : hole.y1(x)) - Math.max(round(da, rat), round(df, rft));
       return hi > lo ? [lo, hi] : [(lo + hi) / 2, (lo + hi) / 2];
     };
     // Column edges: an even pitch plus the hole's ends, so the cut lands exactly.

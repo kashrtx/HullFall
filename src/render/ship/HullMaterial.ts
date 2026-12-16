@@ -11,7 +11,7 @@ import { APERTURE } from '../../ship/HullForm';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const {
-  abs, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
+  abs, cameraPosition, clamp, color, faceDirection, float, floor, fract, frontFacing, fwidth, hash, length, materialOpacity, max, mix,
   modelWorldMatrix, normalLocal, normalize, positionGeometry, positionWorld, select, smoothstep, sqrt, step, texture, vec2, vec3, vec4,
 } = TSL as any;
 
@@ -22,11 +22,12 @@ export function setHullOpenings(rows: readonly OpeningRow[]) { for (const f of o
 /**
  * Where each opening of a row is drawn: its height above the gilt line (top of the black paint). Each row runs
  * true at its own level, so the sidelights line up as they do on her; the B-deck windows keep their distance
- * below A deck, which rises less than the gilt line.
+ * below A deck. C deck changes to the higher band on the forecastle and poop.
  */
 export function openingHeights(prof: HullProfile, row: OpeningRow): (o: readonly [number, number]) => number {
   if (row.name === 'B') return (o) => prof.aDeckY(o[0]) - 0.98 - prof.blackTopY(o[0]);   // centres 3.55 m over the gilt amidships (Brady)
   if (row.exact) return (o) => o[1];
+  if (row.name === 'C') return ([x]) => x < prof.ex.poop.xFwd ? 0.68 : x > prof.ex.forecastle.xAft ? 0.75 : 0.52;
   const ys = row.at.map((o) => o[1]).sort((a, b) => a - b), level = ys[ys.length >> 1];
   return () => level;
 }
@@ -61,7 +62,9 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const data = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) {
     const x = xMin + ((i + 0.5) / N) * (xMax - xMin);
-    data[i * 4] = prof.deckY(x);
+    // The inner bulwark faces the side promenade, below the central crane deck.
+    data[i * 4] = x >= ex.bridgeDeck.xAft && x < ex.bridgeDeck.aftProm.x1
+      ? ex.deck.B + prof.sheer(x) : prof.deckY(x);
     data[i * 4 + 1] = prof.topY(x);
     data[i * 4 + 2] = prof.sheer(x);
     data[i * 4 + 3] = prof.blackTopY(x);
@@ -82,7 +85,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const side = abs(n0.z).greaterThan(0.25);       // the sides (not the counter's after face)
 
   // --- Paint ---
-  const red = color(0x6e2418), black = color(0x0d0e10), white = color(0xe9e6dc), gold = color(0xc49a3c);
+  const red = color(0x6e2418), black = color(0x232529), white = color(0xe9e6dc), gold = color(0xc49a3c);
   const boot = float(ex.livery.bootTop);
   const isRed = smoothstep(boot.add(aaY), boot.sub(aaY), y);
   let c: any = mix(black, red, isRed);
@@ -164,15 +167,15 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const patch = texture(noiseMap(), vec2(x, y).div(17)).toVar(), runs = texture(noiseMap(), vec2(x.div(5.2), y.div(61))).toVar();
   c = c.mul(patch.g.mul(0.1).add(0.95).mul(runs.r.mul(0.1).add(0.95)));
   const salt = smoothstep(0.55, 1, runs.b).mul(smoothstep(boot.add(8), boot.add(1), y)).mul(isRed.oneMinus()).mul(isWhite.oneMinus());
-  c = mix(c, color(0x6f7274), salt.mul(0.14));
+  c = mix(c, color(0x6f7274), salt.mul(0.045));
   c = mix(c, color(0x8b8577), smoothstep(0.5, 1, runs.g).mul(isWhite).mul(0.1));
   const tide = smoothstep(boot.add(1.4), boot, y).mul(isRed.oneMinus());
   c = mix(c, color(0x1b1a16), tide.mul(0.5));
   const weed = smoothstep(boot.sub(2.6), boot.sub(0.2), y).mul(isRed).mul(smoothstep(0.35, 0.8, patch.r.mul(0.6).add(runs.a.mul(0.4))));
-  c = mix(c, color(0x2c2f1c), weed.mul(0.5));
+  c = mix(c, color(0x2c2f1c), weed.mul(0.14));
   c = mix(c, c.mul(vec3(0.72, 0.66, 0.66)), isRed.mul(smoothstep(0.45, 0.9, patch.b)).mul(0.7));
   const rustRun = smoothstep(0.72, 0.98, texture(noiseMap(), vec2(x.div(1.9), y.div(37))).g).mul(smoothstep(0.45, 0.9, patch.a)).mul(isWhite.oneMinus()).mul(isRed.oneMinus());
-  c = mix(c, color(0x3a2114), rustRun.mul(0.35));
+  c = mix(c, color(0x3a2114), rustRun.mul(0.09));
 
   // --- Name: TITANIC on both bows; TITANIC / LIVERPOOL across the counter ---
   const L = prof.hull.LBP, xS = -prof.hull.counterLength;
@@ -224,20 +227,42 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   openingFills.add((rows) => { fill(rows); openTex.needsUpdate = true; });
   let glass: any = float(0), rim: any = float(0);
   const aaO = px.mul(0.8).add(1e-4);
-  const rimOn = clamp(float(1).sub(px.div(0.03)), 0, 1);
+  const rimOn = clamp(float(1).sub(px.div(0.12)), 0, 1);
+  let reveal: any = float(0);
+  // Apparent displacement of a pane set back 85 mm, projected onto
+  // the local plating. Keep it bounded at grazing angles.
+  const sight = normalize(cameraPosition.sub(positionWorld));
+  const along = normalize(modelWorldMatrix.mul(vec4(1, 0, 0, 0)).xyz);
+  const upWall = normalize(modelWorldMatrix.mul(vec4(0, 1, 0, 0)).xyz);
+  const inset = vec2(sight.dot(along), sight.dot(upWall)).mul(0.085).toVar();
   for (let sIdx = 0; sIdx < NS; sIdx++) {
     const o = texture(openTex, vec2(u, (sIdx + 0.5) / NS));
     const has = step(0.01, o.z);
     const dxo = x.sub(o.x), dyo = y.sub(blackTop.add(o.y));
     // Round sidelight with a ≈5 cm brass rim.
-    const d = length(vec2(dxo, dyo));
+    // Foreshorten the horizontal radius on the flare, as on the curved counter.
+    const d = length(vec2(dxo.div(max(abs(n0.z), 0.5)), dyo));
     const mRound = smoothstep(o.z.add(aaO), o.z.sub(aaO), d);
     const rRound = smoothstep(o.z.add(0.05).add(aaO), o.z.add(0.05).sub(aaO), d).sub(mRound).mul(rimOn);
     // Rectangular window.
     const mRect = smoothstep(o.z.add(aaO), o.z.sub(aaO), abs(dxo)).mul(smoothstep(o.w.add(aaO), o.w.sub(aaO), abs(dyo)));
     const isRect = step(0.01, o.w);
     glass = max(glass, mix(mRound, mRect, isRect).mul(has));
-    rim = max(rim, rRound.mul(isRect.oneMinus()).mul(has));
+    // Inset glass behind the rolled opening. The upper reveal shades the glass.
+    const q = max(abs(dxo).sub(o.z), abs(dyo).sub(o.w));
+    const edge = mix(d.sub(o.z), q, isRect);
+    const ring = smoothstep(aaO.add(0.035), float(0.035).sub(aaO), q).sub(mRect);
+    rim = max(rim, mix(rRound, ring.mul(rimOn), isRect).mul(has));
+    const behind = vec2(dxo, dyo).sub(inset);
+    const recess = mix(length(behind).sub(o.z), max(abs(behind.x).sub(o.z), abs(behind.y).sub(o.w)), isRect);
+    const shade = smoothstep(-0.065, 0.005, edge).mul(smoothstep(-0.18, 0.1, dyo));
+    reveal = max(reveal, max(shade, smoothstep(aaO.negate(), aaO, recess)).mul(has).mul(rimOn));
+    // Narrow opening fanlight above the B-deck sash.
+    if (hullOpenings[sIdx].name === 'B') {
+      const fan = smoothstep(o.z.add(aaO), o.z.sub(aaO), abs(dxo))
+        .mul(smoothstep(aaO.add(0.076), float(0.076).sub(aaO), abs(dyo.sub(0.52))));
+      glass = max(glass, fan.mul(has));
+    }
   }
   // Round the counter: placed in 3D on the shell, so they stay round where it turns aft.
   {
@@ -257,8 +282,17 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
       rim = max(rim, smoothstep(aaO.add(S.r + 0.05), float(S.r + 0.05).sub(aaO), d).sub(m).mul(rimOn));
     }
   }
-  c = mix(c, color(0x0b1013), glass);
-  c = mix(c, color(0x9a7a3e), rim);
+  // Gangway doors fall between the two groups of square C-deck windows.
+  // Keep them in the shell shader so holes and damage cut through the seams.
+  const doorX = abs(x.sub(51.92)), doorY = y.sub(blackTop);
+  const jamb = abs(doorX.sub(1.31)), head = abs(doorY.sub(0.42));
+  const seam = max(jamb.sub(0.61), head.sub(1.0));
+  const outline = smoothstep(aaO.add(0.014), float(0.014).sub(aaO), abs(seam));
+  const hinge = smoothstep(0.13, 0.095, abs(jamb.sub(0.61))).mul(smoothstep(0.046, 0.03, abs(head.sub(0.59))));
+  c = mix(c, color(0x37342d), max(outline, hinge).mul(rimOn));
+  const glazing = mix(color(0x2b3941), color(0x7596a5), clamp(abs(n0.z).oneMinus().mul(2.5).add(0.2), 0, 1));
+  c = mix(c, glazing.mul(float(1).sub(reveal.mul(0.85))), glass);
+  c = mix(c, color(0x63594b), rim);
 
   // --- Hawse pipes (side anchors) ---
   for (const hp of ex.hawse) {
@@ -310,7 +344,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   hullMat.roughnessNode = mix(mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn), float(0.16), wet);
   hullMat.clearcoatNode = max(mix(float(0.42), float(0), max(isRed, worn)).mul(float(1).sub(glass)).mul(float(1).sub(salt.mul(0.6))), wet.mul(0.75));
   hullMat.clearcoatRoughnessNode = mix(float(0.16).add(runs.g.mul(0.1)), float(0.07), wet);
-  hullMat.metalnessNode = rim.mul(0.85);
+  hullMat.metalnessNode = rim.mul(0.55);
   // No two cabins are lit alike, and here and there someone has turned in.
   const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));

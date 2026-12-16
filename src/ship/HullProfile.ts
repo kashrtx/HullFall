@@ -49,25 +49,19 @@ export class HullProfile {
    */
   topY(x: number): number {
     const e = this.ex, s = this.sheer(x);
-    const bd = e.bridgeDeck, Bb = e.deck.B + 1.1 + s, Cb = e.deck.C + e.bulwark + s;
+    const bd = e.bridgeDeck, Bb = e.deck.B + 0.8 + s, Cb = e.deck.C + e.bulwark + s;
     // Forward end of the bridge-deck house: the B-deck promenade opening (waist-high bulwark; the
     // plating round the opening, with its rounded corners, is built with the superstructure), then
     // full-height plating aft.
     const xC = bd.xFwd + bd.bForward;   // C-deck front at the well
-    if (x < xC && x >= bd.xFwd - bd.bPromOpen) {
-      // Over the last 1.6 m the bulwark curves down in a quarter round to the B deck at the front.
-      const d = xC - x, r = 1.6, sill = 0.8, Bo = e.deck.B + sill + s;
-      if (d >= r) return Bo;
-      const t = (r - d) / r;
-      return Bo - sill * (1 - Math.sqrt(1 - t * t));
-    }
+    if (x < xC && x >= bd.xFwd - bd.bPromOpen) return Bb;
     // The open second-class promenade aft: waist-high bulwark (the plating over it is built with the superstructure).
-    if (x >= bd.aftProm.x0 && x < bd.aftProm.x1) return e.deck.B + 0.8 + s;
+    if (x >= bd.xAft && x < bd.aftProm.x1) return e.deck.B + 0.8 + s;
     if (x < bd.xFwd && x >= bd.xAft) return this.aDeckY(x);
     // Past the forward end of the B deck the side plating sweeps down in a quarter round to the well bulwark.
     if (x >= xC && x < xC + bd.frontSweep) {
       const t = (x - xC) / bd.frontSweep;
-      return Cb + (Bb - 1.1 - Cb) * Math.sqrt(1 - t * t);   // from B deck level at the front
+      return Bb - (Bb - Cb) * Math.sqrt(1 - (1 - t) ** 2);
     }
     if (this.inWell(x)) return e.deck.C + e.bulwark + s;
     return e.deck.B + s;
@@ -82,7 +76,9 @@ export class HullProfile {
   /** x positions of the steps, for extra hull stations. */
   steps(): number[] {
     const e = this.ex, out: number[] = [];
-    for (const x of [e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.bridgeDeck.xAft, e.bridgeDeck.aftProm.x0, e.bridgeDeck.aftProm.x1]) out.push(x - 0.04, x + 0.04);
+    for (const x of [e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.bridgeDeck.xAft, e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.forecastle.xAft, e.poop.xFwd, e.bridgeDeck.aftProm.x1]) out.push(x - 0.04, x + 0.04);
+    const bd = e.bridgeDeck;
+    for (let i = 0; i <= 16; i++) out.push(bd.xFwd + bd.bForward + bd.frontSweep * (i / 16) ** 2);
     return out;
   }
 
