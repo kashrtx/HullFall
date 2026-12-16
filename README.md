@@ -141,12 +141,13 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 | Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. "Main menu" is at the bottom. |
 
 - **Mouse:** drag to orbit, right-drag to pan, scroll to zoom. With a tool active the left button uses the tool; right-drag orbits and middle-drag pans. With explosion, flood, drain and throw a click uses the tool and a left drag still orbits.
-- **Bridge controls** (bottom): a mahogany panel with two brass engine telegraphs, the wheel, helm indicator, compass and clinometer. Click an order on a telegraph or scroll over it; drag the wheel, and double-click it for midships.
+- **Bridge controls** (bottom): a mahogany panel with two brass engine telegraphs, the wheel, helm indicator, compass and clinometer. Click or scroll on a telegraph to give an order. The red pointer shows the engine room’s reply. A focused dial also accepts arrow keys and Home for Stop. Drag the wheel to steer or double-click it for midships.
+- **Screw indicators** under the telegraphs and wheel show drive and blade condition separately. Both wing engines must be running ahead at an average of at least 45 rpm to engage the centre turbine. Coasting means the shaft is still turning without drive. A lost blade can leave the shaft unbalanced at rest and vibrating under load.
 - **Compartment strip** (top): water in every compartment. A red outline marks a holed compartment; a red line means water is spilling over the bulkhead.
 - **Sandbox panel** (right): pause, the speed of time, a new ship and full ahead at once on top, then four pages:
   - **Damage:** the 1912 damage, repair, doors, cutaway, flooding one compartment, hull strength, weights.
   - **Sky & sea:** weather presets, time of day, moon, wind and waves.
-  - **World:** seabed, land, icebergs and mines.
+  - **World:** ship traffic, seabed, land, icebergs and mines.
   - **More:** camera and performance.
 
 ## Performance

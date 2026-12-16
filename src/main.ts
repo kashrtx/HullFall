@@ -274,7 +274,7 @@ async function main() {
   const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
-  const bridge = new Bridge(phys);
+  const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
   bridge.getSimTime = () => sim.simTime;
   const hud = new Hud();
   const rig = new CameraRig(camera, rigCam, controls, renderer.domElement);
@@ -292,7 +292,8 @@ async function main() {
   helmBtn.id = 'helm-toggle';
   Object.assign(helmBtn.style, {
     position: 'fixed', left: '50%', transform: 'translateX(-50%)', zIndex: '30', padding: '5px 16px',
-    font: '14px Georgia, serif', color: '#f0dcae', background: 'rgba(40,26,16,0.92)', border: '1px solid #9a7a3c',
+    font: 'bold 11px Georgia, serif', letterSpacing: '.14em', textTransform: 'uppercase', color: '#f7dea6',
+    background: 'linear-gradient(#274342,#0a1b1d)', border: '1px solid #d3b170', boxShadow: 'inset 0 0 0 2px #0b1718, 0 -3px 9px #0005',
     borderRadius: '6px 6px 0 0', cursor: 'pointer',
   } as Partial<CSSStyleDeclaration>);
   helmBtn.addEventListener('click', () => { settings.data.interface.showBridge = !settings.data.interface.showBridge; settings.commit(); });

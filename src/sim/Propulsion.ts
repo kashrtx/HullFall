@@ -88,6 +88,13 @@ export class Propulsion {
     this.turbineRpm = avg >= machinery.turbineMinRpm ? avg * machinery.turbineRatio : 0;
   }
 
+  get turbineEngaged() { return !this.fault() && this.exhaustAvailable(); }
+
+  private exhaustAvailable() {
+    const p = this.engines.port.rpm, s = this.engines.starboard.rpm;
+    return p > 0 && s > 0 && (p + s) / 2 >= machinery.turbineMinRpm;
+  }
+
   step(dt: number, simTime: number) {
     const dead = this.fault() !== null;
     // (Below the pressure that overcomes their own friction they stop: the cube root alone still gave 20 rpm on 2 % steam.)
@@ -117,7 +124,7 @@ export class Propulsion {
     }
     // Turbine: exhaust steam from the reciprocating engines, ahead only.
     const p = this.engines.port.rpm, s = this.engines.starboard.rpm;
-    const engaged = !dead && p > 0 && s > 0 && (p + s) / 2 >= machinery.turbineMinRpm;
+    const engaged = !dead && this.exhaustAvailable();
     const tTarget = engaged ? ((p + s) / 2) * machinery.turbineRatio : 0;
     const dT = tTarget - this.turbineRpm, stepT = machinery.turbineRate * dt * (engaged ? 1 : 2.5);
     this.turbineRpm = Math.abs(dT) <= stepT ? tTarget : this.turbineRpm + Math.sign(dT) * stepT;
