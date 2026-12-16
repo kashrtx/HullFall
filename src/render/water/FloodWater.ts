@@ -7,8 +7,12 @@ import type { ParametricHull } from '../../ship/HullForm';
 const ROWS = 5, LEVELS = 16;
 /** How far above the level (m) a surge is drawn running up a rising floor. */
 const RUN_UP = 0.5;
+/** Time (s) over which the drawn surface follows the columns, and the most its edge is carried on past them (m). */
+const SETTLE = 0.16, EDGE = 0.2;
+/** Spaces smaller than this (m³) are drawn with their level surface. */
+const SMALLEST = 2000;
 
-interface Shape { x: Float32Array; floor: Float32Array; top: Float32Array; hb: Float32Array; y: Float32Array; z: Float32Array; at: Float32Array }
+interface Shape { x: Float32Array; floor: Float32Array; top: Float32Array; hb: Float32Array; y: Float32Array; z: Float32Array; at: Float32Array; drawnAt: number }
 
 /**
  * A flooded space's water as a closed body: the surface FloodSurface has it at, fitted to the hull's breadth at
@@ -33,14 +37,15 @@ export class FloodWater {
           hb[i * (LEVELS + 1) + k] = h - Math.min(0.45, 0.3 * h);
         }
       }
-      return { x, floor, top, hb, y: new Float32Array(N * (J + 1)), z: new Float32Array(N * (J + 1)), at: new Float32Array(N) };
+      return { x, floor, top, hb, y: new Float32Array(N * (J + 1)), z: new Float32Array(N * (J + 1)), at: new Float32Array(N), drawnAt: -1e9 };
     });
   }
 
   /** Whether the moving surface is drawn for a space now (if not, the level body of water is). */
   draws(c: number, up: Vec3): boolean {
     // (The afterpeak keeps its own body: the counter and the screw's opening are no floor and walls.)
-    return this.comps[c].xAft > 4 && this.surface.trust(c, up) > 0;
+    // (Nor the forepeak: a few columns up a steep stem never lie still, and there is no room in it to slosh.)
+    return this.comps[c].xAft > 4 && this.comps[c].capacity > SMALLEST && this.surface.trust(c, up) > 0;
   }
 
   /**
@@ -70,6 +75,9 @@ export class FloodWater {
     const aft = first > 0 && first <= last && over(first) <= 0 ? shore(first, first - 1) : S.x[first];
     const fore = last < I && over(last) <= 0 ? shore(last, last + 1) : S.x[last];
     for (let i = 0; i <= I; i++) S.at[i] = i < first ? aft : i > last ? fore : S.x[i];
+    // Followed, not copied: what is left of the columns' chatter from one draw to the next is not seen.
+    const now = performance.now(), since = (now - S.drawnAt) / 1000, follow = since > 0.5 || since < 0 ? 1 : 1 - Math.exp(-since / SETTLE);
+    S.drawnAt = now;
     for (let i = 0; i <= I; i++) {
       const dry = i < first || i > last, rim = clamp(i, first, last);
       for (let j = 0; j <= J; j++) {
@@ -77,8 +85,8 @@ export class FloodWater {
         const i0 = Math.max(0, i - 1), i1 = Math.min(I - 1, i), j0 = Math.max(0, j - 1), j1 = Math.min(J - 1, j);
         let y = (height(i0, j0) + height(i1, j0) + height(i0, j1) + height(i1, j1)) / 4;
         // At the sides the slope is carried on: a heeled surface would flatten against the plating.
-        if (j === 0) y += 0.5 * (height(i1, 0) - height(i1, 1));
-        else if (j === J) y += 0.5 * (height(i1, J - 1) - height(i1, J - 2));
+        if (j === 0) y += clamp(0.5 * (height(i1, 0) - height(i1, 1)), -EDGE, EDGE);
+        else if (j === J) y += clamp(0.5 * (height(i1, J - 1) - height(i1, J - 2)), -EDGE, EDGE);
         const t = (j / J) * 2 - 1;
         if (trust < 1) {
           const level = (d - up.x * S.x[i] - up.z * t * halfAt(i, y, t)) / Math.max(up.y, 0.2);
@@ -86,6 +94,7 @@ export class FloodWater {
         }
         if (dry) y = (d - up.x * S.at[i]) / Math.max(up.y, 0.2) + RUN_UP * 0.2;
         y = clamp(y, S.floor[rim] + 0.02, S.top[rim]);
+        y = S.y[i * W + j] + (y - S.y[i * W + j]) * follow;
         S.y[i * W + j] = y;
         S.z[i * W + j] = t * halfAt(rim, y, t) * (dry ? 0.25 : 1);
       }

@@ -33,7 +33,7 @@ export class ShipSounds {
     const ctx = audio.ctx;
     // Engine-room casings (port/starboard engines), near the boat deck above the engine room.
     for (let i = 0; i < 2; i++) {
-      const em = new Emitter(audio, 'engines', { refDistance: 15, rolloff: 1.6, maxDistance: 1200 });
+      const em = new Emitter(audio, 'engines', { refDistance: 45, rolloff: 1.25, maxDistance: 1200 });
       this.engineEm.push(em);
       const hum = audio.noiseSource(true, 0.7);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
@@ -42,7 +42,7 @@ export class ShipSounds {
     }
     // Turbine whine + roar
     {
-      const em = new Emitter(audio, 'engines', { refDistance: 12, rolloff: 1.6, maxDistance: 1000 });
+      const em = new Emitter(audio, 'engines', { refDistance: 40, rolloff: 1.25, maxDistance: 1000 });
       const filt = ctx.createBiquadFilter(); filt.type = 'bandpass'; filt.frequency.value = 400; filt.Q.value = 0.8;
       const roar = audio.noiseSource(false, 0.5);
       const rg = ctx.createGain(); rg.gain.value = 0.15;
@@ -58,7 +58,7 @@ export class ShipSounds {
     }
     // Screws: a thrum pulsing at blade rate, the water churned white behind them, and the bubbles in it.
     {
-      const em = new Emitter(audio, 'water', { refDistance: 15, rolloff: 1.6, maxDistance: 1500 });
+      const em = new Emitter(audio, 'water', { refDistance: 35, rolloff: 1.3, maxDistance: 1500 });
       const src = audio.noiseSource(true, 1);
       const filt = ctx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 500;
       const mod = ctx.createGain(); mod.gain.value = 0.6;
@@ -82,7 +82,7 @@ export class ShipSounds {
     // Bow wave (one per side) and hull wash amidships
     // (The stem cutting through: a soft hiss of spray over a low rush.)
     for (let i = 0; i < 2; i++) {
-      const em = new Emitter(audio, 'water', { refDistance: 15, rolloff: 1.6, maxDistance: 1500 });
+      const em = new Emitter(audio, 'water', { refDistance: 45, rolloff: 1.25, maxDistance: 1500 });
       const src = audio.noiseSource(false, 1);
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 0.5;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1600;
@@ -96,7 +96,7 @@ export class ShipSounds {
       this.bow.push(em);
     }
     {
-      this.wash = new Emitter(audio, 'water', { refDistance: 20, rolloff: 1.6, maxDistance: 1500 });
+      this.wash = new Emitter(audio, 'water', { refDistance: 80, rolloff: 1.2, maxDistance: 1500 });
       const src = audio.noiseSource(true, 1.4);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
       src.connect(lp).connect(this.wash.input);
@@ -341,7 +341,7 @@ export class Whistle {
     }
     room.buffer = ir;
     const wet = ctx.createGain(); wet.gain.value = 0.4;
-    const out = ctx.createGain(); out.gain.value = 0.6;
+    const out = this.out = ctx.createGain(); out.gain.value = 0.6;
     this.gate.connect(out); this.breathGate.connect(out);
     out.connect(this.em.input);
     out.connect(room).connect(wet).connect(this.em.input);
@@ -353,9 +353,24 @@ export class Whistle {
     this.em.setPosition(p, listener);
   }
   private quietAt = 0;
+  private out: GainNode;
+  private steam = 1;
 
-  set(on: boolean) {
-    if (on === this.blowing) return;
+  /**
+   * Steam at the whistle, 0…1: none with the boilers cold, the funnel that carries it down, or the sea over it.
+   * It blows weaker as the pressure falls, and stops when there is none.
+   */
+  setSteam(p: number) {
+    if (Math.abs(p - this.steam) < 0.01 && (p > 0) === (this.steam > 0)) return;
+    this.steam = p;
+    this.out.gain.setTargetAtTime(0.6 * (0.3 + 0.7 * p), this.audio.ctx.currentTime, 0.4);
+    if (p <= 0 && this.blowing) this.set(false);
+  }
+
+  /** Opens or closes the valve. False if there is no steam to open it on. */
+  set(on: boolean): boolean {
+    if (on && this.steam <= 0) return false;
+    if (on === this.blowing) return true;
     this.blowing = on;
     this.em.holdDelay = true;
     // (The note's dying away and 3.2 s of echo, and all that is still on its way over the water.)
@@ -380,5 +395,6 @@ export class Whistle {
       for (const o of this.oscs) o.detune.setTargetAtTime(0, t, 0.05);
     }
     this.onChange?.(on);
+    return true;
   }
 }

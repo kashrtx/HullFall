@@ -25,7 +25,7 @@ const WAVES = `${import.meta.env.BASE_URL}audio/ocean-waves.mp3`;
 /** A sound that happens once: the most of each sounding at a time, and the least time between two starting (s). */
 const ONCE = {
   explosion: { most: 5, gap: 0.06 }, impact: { most: 5, gap: 0.06 }, cutting: { most: 2, gap: 0.22 },
-  crunch: { most: 4, gap: 0.12 }, breakup: { most: 2, gap: 0.2 },
+  crunch: { most: 4, gap: 0.12 }, breakup: { most: 2, gap: 0.2 }, groan: { most: 2, gap: 0.9 }, splash: { most: 4, gap: 0.1 },
 };
 type Once = keyof typeof ONCE;
 /** The most of all of them together. */
@@ -187,6 +187,54 @@ export class WorldSounds {
       }
     }
     this.audio.caption(material === 'ice' ? '[Grinding crash of ice]' : '[Heavy metallic impact]', 2);
+  }
+
+  /**
+   * Steel under more load than it likes: a long low groan that slides in pitch and shudders as plates slip on
+   * their rivets. `strength` 0…1 (a girder near its limit … the hull tearing in two).
+   */
+  groan(pos: P3, strength: number, listener?: P3) {
+    const k = clamp(strength, 0.05, 1), dur = 1.6 + 2.6 * k;
+    const shot = this.once('groan', pos, listener, 70, 20000, dur + 0.3);
+    if (!shot) return;
+    const ctx = this.audio.ctx, { em, t } = shot;
+    const f0 = 42 + Math.random() * 30, to = f0 * (Math.random() < 0.5 ? 0.72 : 1.3);
+    const body = ctx.createBiquadFilter(); body.type = 'bandpass'; body.Q.value = 5;
+    body.frequency.setValueAtTime(f0 * 3.1, t); body.frequency.exponentialRampToValueAtTime(to * 2.6, t + dur);
+    const ring = ctx.createBiquadFilter(); ring.type = 'bandpass'; ring.Q.value = 11; ring.frequency.value = 380 + Math.random() * 160;
+    const rg = ctx.createGain(); rg.gain.value = 0.22;
+    const env = this.shut();
+    env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(0.5 + 0.6 * k, t + 0.35); env.gain.setTargetAtTime(0, t + dur * 0.45, dur * 0.2);
+    // Stick and slip: it shudders, slower as it comes to rest.
+    const shudder = ctx.createGain(); shudder.gain.value = 0.62;
+    const lfo = ctx.createOscillator(); lfo.type = 'triangle'; lfo.frequency.setValueAtTime(8 + 9 * Math.random(), t); lfo.frequency.exponentialRampToValueAtTime(3, t + dur);
+    const depth = ctx.createGain(); depth.gain.value = 0.38;
+    lfo.connect(depth).connect(shudder.gain); lfo.start(t); lfo.stop(t + dur + 0.2);
+    for (const d of [1, 1.007, 1.498]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0 * d, t); o.frequency.exponentialRampToValueAtTime(to * d, t + dur);
+      o.connect(body); o.connect(ring); o.start(t); o.stop(t + dur + 0.2);
+    }
+    body.connect(shudder); ring.connect(rg).connect(shudder);
+    shudder.connect(env).connect(em.input);
+    this.audio.caption('[Steel groaning]', 2.5);
+  }
+
+  /** Something heavy into the sea: the thump of it, and the water it threw up coming down again. `strength` 0…1. */
+  splash(pos: P3, strength: number, listener?: P3) {
+    const k = clamp(strength, 0.05, 1), dur = 0.7 + 1.5 * k;
+    const shot = this.once('splash', pos, listener, 25, 6000, dur + 0.2);
+    if (!shot) return;
+    const ctx = this.audio.ctx, { em, t } = shot;
+    const src = this.audio.noiseSource(false);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(700, t); bp.frequency.exponentialRampToValueAtTime(2600, t + 0.25); bp.frequency.exponentialRampToValueAtTime(1300, t + dur);
+    const g = this.shut();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.22 + 0.4 * k, t + 0.04); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(bp).connect(g).connect(em.input); src.stop(t + dur + 0.1);
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(85, t); o.frequency.exponentialRampToValueAtTime(34, t + 0.3);
+    const og = this.shut(); og.gain.setValueAtTime(0.35 + 0.5 * k, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    o.connect(og).connect(em.input); o.start(t); o.stop(t + 0.45);
   }
 
   /**

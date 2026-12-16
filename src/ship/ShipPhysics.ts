@@ -209,6 +209,12 @@ const BULKHEAD_SNAP = 2, BULKHEAD_SNAP_CUT = 0.6;
 /** Hinge angle at which the decks and sides have torn right through (estimate). */
 const SEPARATION_ANGLE = 16;
 /**
+ * Fastest the break opens (rad/s) while her upper hull is still tearing through, and then while the double bottom
+ * folds: decks, shell and tank top tear and crush at a finite speed, taking up the work of it. Unchecked, she
+ * went from whole to a bow hanging at 58° in sixteen seconds. A section cut clean by the tools has nothing to tear.
+ */
+const TEAR_RATE = 0.7 * (Math.PI / 180), FOLD_RATE = 0.75 * (Math.PI / 180);
+/**
  * The double bottom (inner and outer bottom plating, keel and floors) outlasts the rest of the section:
  * the sinking bow hangs from it and drags the stern's broken end down, levering the stern up towards
  * the vertical, until it folds through (angle) or tears in tension (the bow's sinking pull). Estimates:
@@ -1744,6 +1750,15 @@ export class ShipPhysics {
     }
     const g = this.girder;
     const axis = rotate(qb, v3(0, 0, 1));
+    /** The torque that takes off what the pieces turn about the hinge faster than `most` (never more: it only brakes). */
+    const brake = (most: number) => {
+      const wb = bow.body.angvel(), ws = stern.body.angvel();
+      const wrel = (ws.x - wb.x) * axis.x + (ws.y - wb.y) * axis.y + (ws.z - wb.z) * axis.z, over = Math.abs(wrel) - most / Math.max(1 - hb.cut, 1e-3);
+      // (Only as it opens: closing again, or pushed apart where the pieces meet, nothing is being torn.)
+      if (over <= 0 || wrel * hb.angle < 0) return 0;
+      const Ib = bow.massProps.inertia.z, Is = stern.massProps.inertia.z;
+      return (-Math.sign(wrel) * over * ((Ib * Is) / (Ib + Is))) / dt;
+    };
     if (!hb.separated) {
       const mu = g.p.yieldStress * g.p.zDeck * (hb.hog ? g.p.ultimateHog : g.p.ultimateSag);
       hb.residual = mu * 0.6 * Math.max(0, 1 - open) ** 1.5;
@@ -1753,7 +1768,8 @@ export class ShipPhysics {
       // (a short slice is light enough for the damper to overshoot otherwise).
       const Ib = bow.massProps.inertia.z, Is = stern.massProps.inertia.z;
       const stop = (0.9 * Math.abs(wrel) * ((Ib * Is) / (Ib + Is))) / dt;
-      const tq = -Math.sign(wrel) * Math.min(hb.residual, (Math.abs(wrel) / 0.03) * hb.residual, stop);
+      const slow = brake(TEAR_RATE);
+      const tq = -Math.sign(wrel) * Math.max(Math.min(hb.residual, (Math.abs(wrel) / 0.03) * hb.residual, stop), Math.abs(slow));
       stern.body.addTorque({ x: axis.x * tq, y: axis.y * tq, z: axis.z * tq }, true);
       bow.body.addTorque({ x: -axis.x * tq, y: -axis.y * tq, z: -axis.z * tq }, true);
       if (Math.abs(hb.angle) >= SEPARATION_ANGLE || hb.sev >= SEVER_BREAK) {
@@ -1765,7 +1781,14 @@ export class ShipPhysics {
       return 0;
     }
 
-    // Only the double bottom holds: a free hinge at the keel. It lets go when it has folded right
+    {
+      const tq = brake(FOLD_RATE);
+      if (tq) {
+        stern.body.addTorque({ x: axis.x * tq, y: axis.y * tq, z: axis.z * tq }, true);
+        bow.body.addTorque({ x: -axis.x * tq, y: -axis.y * tq, z: -axis.z * tq }, true);
+      }
+    }
+    // Only the double bottom holds: a hinge at the keel. It lets go when it has folded right
     // over, or when the hanging fore piece pulls on it harder than the bottom plating can carry...
     const bl = bow.last;
     // ...plus anyone hauling on either piece with the Pull tool.

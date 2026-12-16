@@ -98,7 +98,7 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Screws:** each makes its own wash, wake and tip-vortex bubbles while it turns and has blades to do it with. The slicer takes them off blade by blade (across the boss, the whole screw). One torn and still driven fast shakes out of balance and throws its blades.
 - **Music:** "The Titanic Curse" plays softly, with waves breaking under it, on the loading screen and the main menu (Play or Continue), and nowhere else. Its volume is on the menu and under Settings → Audio.
 - **Ambience:** the open sea swells and draws back even in a flat calm, waves wash along her side as you come near, and right by a funnel you can just hear its smoke breathe. Under water the sea is muffled overhead and fades as you go down.
-- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. All made in code (the menus' music and the sea's waves are the only recordings). The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
+- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. Steel groans as the hull nears its limit and crashes as it parts; funnels and wreckage hit the sea with a splash. The whistle needs steam: it weakens as the boilers die and is silent once they are cold or it is under water. All made in code (the menus' music and the sea's waves are the only recordings). The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
 
 ## Controls
 
@@ -110,7 +110,7 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 | R / F, T / G | Port, starboard telegraph ahead / astern |
 | A / D (hold) | Turn the wheel: bow to port / starboard |
 | C | Wheel to midships |
-| B (hold) | Horn |
+| B (hold) | Horn (while there is steam, and the forward funnel stands above the water) |
 | V | Camera: orbit → chase → bridge → free (switches glide, never jump) |
 | Z | Free camera on / off. In it W / A / S / D fly, E / Q go up / down, Shift is faster, drag looks round and the wheel moves along the view (R / F and T / G still work the telegraphs) |
 | [ / ] | Go to the bow / the stern |
@@ -127,7 +127,7 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 | Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. "Main menu" is at the bottom. |
 
 - **Mouse:** drag to orbit, right-drag to pan, scroll to zoom. With a tool active the left button uses the tool; right-drag orbits and middle-drag pans. With explosion, flood, drain and throw a click uses the tool and a left drag still orbits.
-- **Bridge controls** (bottom): click an order on a telegraph or scroll over it; drag the wheel, and double-click it for midships.
+- **Bridge controls** (bottom): a mahogany panel with two brass engine telegraphs, the wheel, helm indicator, compass and clinometer. Click an order on a telegraph or scroll over it; drag the wheel, and double-click it for midships.
 - **Compartment strip** (top): water in every compartment. A red outline marks a holed compartment; a red line means water is spilling over the bulkhead.
 - **Sandbox panel** (right): pause, the speed of time, a new ship and full ahead at once on top, then four pages:
   - **Damage:** the 1912 damage, repair, doors, cutaway, flooding one compartment, hull strength, weights.

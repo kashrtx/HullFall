@@ -16,7 +16,7 @@ const ACROSS = 9, TABLE = 24;
 /** Longest step that is stable (s); the most taken in one update. */
 const STEP = 0.05, MOST_STEPS = 8;
 /** How much fuller (share of a column) than the whole space the stream may heap a column where it lands. */
-const HEAP = 0.04;
+const HEAP = 0.02;
 /** Tilt (up·y) under which a surface over the floor stops meaning anything, and above which it is all of it. */
 const TIPPED = 0.5, STANDING = 0.75;
 
@@ -34,6 +34,8 @@ interface Space {
   out: Float32Array; inn: Float32Array;
   total: number;
   awake: boolean;
+  /** Water lately gone out again as the sea fell at the hole (m³): as much may come back the way it went, evenly. */
+  breath: number;
 }
 
 export class FloodSurface {
@@ -47,7 +49,7 @@ export class FloodSurface {
   stations(c: number): Float32Array { return this.spaces[c].x; }
   volume(c: number): number { return this.spaces[c].total; }
 
-  reset() { for (const s of this.spaces) { for (const a of [s.vol, s.along, s.across]) a.fill(0); s.total = 0; s.awake = false; } }
+  reset() { for (const s of this.spaces) { for (const a of [s.vol, s.along, s.across]) a.fill(0); s.total = 0; s.awake = false; s.breath = 0; } }
 
   /**
    * @param want the network's volume in each space (m³)
@@ -59,7 +61,7 @@ export class FloodSurface {
     for (let c = 0; c < this.spaces.length; c++) {
       const s = this.spaces[c], v = Math.min(want(c), this.comps[c].capacity);
       if (v < 0.01) {
-        if (s.awake) { s.vol.fill(0); s.along.fill(0); s.across.fill(0); s.total = 0; s.awake = false; }
+        if (s.awake) { s.vol.fill(0); s.along.fill(0); s.across.fill(0); s.total = 0; s.awake = false; s.breath = 0; }
         continue;
       }
       const u = up(c);
@@ -93,8 +95,20 @@ export class FloodSurface {
     if (d < 0) {
       const k = want / Math.max(s.total, 1e-6);
       for (let i = 0; i < s.vol.length; i++) s.vol[i] *= k;
+      s.breath = Math.min(s.breath + s.total - want, 0.05 * this.comps[c].capacity);
       s.total = want;
       return;
+    }
+    // A space level with the sea breathes with every wave. Poured in at the hole each time, that little heaped
+    // up there and ran off again without end: a surface that never lay still, worst in the narrow peaks.
+    if (s.breath > 0 && s.total > 1e-6) {
+      const back = Math.min(d, s.breath), k = (s.total + back) / s.total;
+      let sum = 0;
+      for (let i = 0; i < s.nx; i++) for (let j = 0; j < ACROSS; j++) { const n = i * ACROSS + j; sum += s.vol[n] = Math.min(s.vol[n] * k, s.cap[i]); }
+      s.breath -= back;
+      s.total = sum;
+      d = want - sum;
+      if (d < 1e-4) { s.total = want; return; }
     }
     // All at once (a jump): laid level rather than heaped at the hole.
     if (d > 0.25 * this.comps[c].capacity) { this.lay(s, want, up); return; }
@@ -158,6 +172,7 @@ export class FloodSurface {
     if (sum > 0) for (let i = 0; i < s.vol.length; i++) s.vol[i] *= want / sum;
     s.along.fill(0); s.across.fill(0);
     s.total = want;
+    s.breath = 0;
   }
 }
 
@@ -232,5 +247,5 @@ function build(c: CompartmentGeom): Space {
     }
   }
   const n = nx * ACROSS, f = () => new Float32Array(n);
-  return { nx, x: new Float32Array(xs), dx: c.cellDx, cap, y, hb, vol: f(), head: f(), high: f(), half: f(), along: f(), across: f(), out: f(), inn: f(), total: 0, awake: false };
+  return { nx, x: new Float32Array(xs), dx: c.cellDx, cap, y, hb, vol: f(), head: f(), high: f(), half: f(), along: f(), across: f(), out: f(), inn: f(), total: 0, awake: false, breath: 0 };
 }

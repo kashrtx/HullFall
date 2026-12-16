@@ -12,6 +12,13 @@ export interface P3 { x: number; y: number; z: number }
  * music (MenuMusic) and the sea's waves (WorldSounds).
  * Audio starts only after a user gesture (browser autoplay rules).
  */
+/**
+ * How much each group is brought up before the mix. Measured in play, the sea, the engines and her wash stood
+ * 40 to 50 dB under full scale (a quiet game); these put a calm scene near −28 dB and leave the limiter the peaks.
+ * What happens once (blows, blasts) was loud enough.
+ */
+const TRIM: Record<AudioGroup, number> = { engines: 3.4, water: 2.8, ambience: 2.5, collisions: 1.25, horns: 1.15, people: 1, ui: 1 };
+
 export class AudioEngine {
   readonly ctx: AudioContext;
   readonly master: GainNode;
@@ -98,7 +105,7 @@ export class AudioEngine {
     const t = this.ctx.currentTime;
     this.master.gain.setTargetAtTime(d.audio.master * this.hiddenMute * this.duck, t, 0.05);
     this.music.gain.setTargetAtTime(d.audio.master * this.hiddenMute * d.audio.music, t, 0.05);
-    for (const k of Object.keys(this.groups) as AudioGroup[]) this.groups[k].gain.setTargetAtTime(d.audio[k], t, 0.05);
+    for (const k of Object.keys(this.groups) as AudioGroup[]) this.groups[k].gain.setTargetAtTime(d.audio[k] * TRIM[k], t, 0.05);
   }
 
   /** Turn the world down (1: not at all) under music. */

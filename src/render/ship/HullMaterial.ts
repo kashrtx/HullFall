@@ -41,7 +41,7 @@ export interface DamageMap { texture: THREE.Texture; xMin: number; xMax: number;
 // hydraulic rivets ≈ 1¼ in heads at ≈ 4 in pitch, double/triple rows at the laps, more at the butts,
 // frames at 36 in (single rows).
 const STRAKE = 1.83, PLATE = 9.14, LAP_STEP = 0.025, LAP_BEVEL = 0.06;
-const RIVET_R = 0.017, RIVET_PITCH = 0.1, FRAME = 0.914;
+const RIVET_R = 0.02, RIVET_PITCH = 0.1, FRAME = 0.914;
 
 /**
  * Hull shell material. Everything is drawn in the shader from the ship-frame position:
@@ -108,8 +108,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const bx = fract(butt).sub(0.5).mul(PLATE);     // metres from the middle of this plate
   const toButt = float(PLATE * 0.5).sub(abs(bx)); // metres to the nearest butt
   // Close-up relief fades out by ~2 cm a pixel; seam lines take over by ~6 cm a pixel.
-  const relief = clamp(float(1).sub(px.div(0.022)), 0, 1);
-  const lines = clamp(float(1).sub(px.div(0.4)), 0, 1);
+  const relief = clamp(float(1).sub(px.div(0.05)), 0, 1);
+  const lines = clamp(float(1).sub(px.div(0.7)), 0, 1);
   // Slopes ∂h/∂x, ∂h/∂y of the plating height h (m per m).
   const lapK = LAP_STEP / LAP_BEVEL;
   const lower = smoothstep(0, LAP_BEVEL * 0.3, fy).mul(smoothstep(LAP_BEVEL, LAP_BEVEL * 0.7, fy));
@@ -165,14 +165,28 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // Seam lines (shadow under each lap, the butts) and a faint tone per plate, for mid distances.
   const lapShadow = smoothstep(0.04, 0, fy).mul(outer.oneMinus()).add(smoothstep(STRAKE - 0.04, STRAKE, fy).mul(outer.oneMinus()));
   const buttLine = smoothstep(0.02, 0, toButt);
-  c = c.mul(float(1).sub(max(lapShadow.mul(0.6), buttLine.mul(0.4)).mul(lines).mul(facing).mul(float(1).sub(isWhite.mul(0.6)))));
-  const plateTone = hash(strake.mul(37).add(floor(butt))).mul(0.08).add(0.96);
+  // (A seam thinner than a pixel is as much fainter as it is thinner.)
+  const thin = clamp(float(0.05).div(px), 0.3, 1);
+  c = c.mul(float(1).sub(max(lapShadow.mul(0.8), buttLine.mul(0.6)).mul(lines).mul(thin).mul(facing).mul(float(1).sub(isWhite.mul(0.55)))));
+  // Rivet heads catch the light: rows of pale points along every lap and butt close to, running together into
+  // the fine lines that rule a riveted hull from across the water.
+  {
+    const aX = fract(x.div(RIVET_PITCH)).sub(0.5).mul(RIVET_PITCH), aY = fract(y.div(RIVET_PITCH)).sub(0.5).mul(RIVET_PITCH);
+    const head = (along: any, across: any) => smoothstep(px.mul(0.6).add(RIVET_R * 1.25), float(RIVET_R * 0.5), length(vec2(along, across)));
+    const row = (across: any) => smoothstep(px.add(RIVET_R * 1.5), float(RIVET_R * 0.4), abs(across)).mul(0.42);
+    const told = smoothstep(0.06, 0.018, px);
+    const onLaps = mix(row(lapRow), head(aX, lapRow), told).mul(outer);
+    const onButts = mix(row(buttRow), head(aY, buttRow), told).mul(step(toButt, 0.3));
+    const heads = max(onLaps, onButts).mul(clamp(float(0.07).div(px), 0, 1)).mul(clamp(float(1).sub(px.div(0.55)), 0, 1)).mul(facing).mul(float(1).sub(isWhite.mul(0.5)));
+    c = mix(c, c.mul(1.7).add(vec3(0.05, 0.053, 0.058)), heads.mul(0.8));
+  }
+  const plateTone = hash(strake.mul(37).add(floor(butt))).mul(0.16).add(0.92);
   c = c.mul(mix(float(1), plateTone, clamp(float(1).sub(px.div(0.6)), 0.3, 1)));
   // Dents and buckles of rolled plate, pulled in between the frames: too shallow to see but in what the paint mirrors.
   const dent = texture(rippleNormalMap(), vec2(x.div(23), y.div(11).add(strake.mul(0.13)))).xy.mul(2).sub(1);
   const lean = vec2(hash(floor(butt).add(strake.mul(57))), hash(floor(butt).mul(3).add(strake.mul(91)))).sub(0.5);
-  dhdx = dhdx.add(dent.x.mul(0.028).add(lean.x.mul(0.009)).mul(facing));
-  dhdy = dhdy.add(dent.y.mul(0.028).add(lean.y.mul(0.009)).mul(facing));
+  dhdx = dhdx.add(dent.x.mul(0.034).add(lean.x.mul(0.02)).mul(facing));
+  dhdy = dhdy.add(dent.y.mul(0.034).add(lean.y.mul(0.02)).mul(facing));
   // Weathering: patchy paint, runs down the side, a dull tide mark and weed about the waterline.
   const patch = texture(noiseMap(), vec2(x, y).div(17)).toVar(), runs = texture(noiseMap(), vec2(x.div(5.2), y.div(61))).toVar();
   c = c.mul(patch.g.mul(0.1).add(0.95).mul(runs.r.mul(0.1).add(0.95)));
@@ -350,7 +364,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
   // Wet as far up as the sea has just washed (above the water; under it all is wet, and nothing glistens).
   const wy = positionWorld.y, wet = smoothstep(1.9, 0.3, wy.add(runs.r.sub(0.5).mul(1.6))).mul(smoothstep(-0.15, 0.05, wy)).toVar();
-  const paintRough = mix(float(0.5), float(0.85), isRed).add(patch.r.sub(0.5).mul(0.16));
+  // (No two plates took the paint, or have weathered, alike: each mirrors the sky a little differently.)
+  const paintRough = mix(float(0.44), float(0.85), isRed).add(patch.r.sub(0.5).mul(0.16)).add(hash(strake.mul(91).add(floor(butt).mul(7))).sub(0.5).mul(0.2));
   hullMat.roughnessNode = mix(mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn), float(0.16), wet);
   hullMat.clearcoatNode = max(mix(float(0.42), float(0), max(isRed, worn)).mul(float(1).sub(glass)).mul(float(1).sub(salt.mul(0.6))), wet.mul(0.75));
   hullMat.clearcoatRoughnessNode = mix(float(0.16).add(runs.g.mul(0.1)), float(0.07), wet);
@@ -360,7 +375,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
   hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced);
   // Enamel reflects the sky, but a black hull should still read black, not grey.
-  hullMat.envMapIntensity = 0.45;
+  hullMat.envMapIntensity = 0.6;
   hullMat.side = THREE.DoubleSide;
   // Screw aperture: the opening in the deadwood between the propeller post and the rudder post in
   // which the centre screw turns (tall, round-cornered; H&W photos H1511/H1514). Cut in the shader:

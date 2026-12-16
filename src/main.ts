@@ -457,17 +457,29 @@ async function main() {
   ship.onReset.push(() => { effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
-  ship.funnels.onSplash = (p, k) => effects.airBurst(p, k);
-  ship.fittings.debris.onSplash = (p, k) => effects.splash(p, k);
+  ship.funnels.onSplash = (p, k) => { effects.airBurst(p, k); worldSounds.splash(p, k / 3, camera.position); };
+  ship.fittings.debris.onSplash = (p, k) => { effects.splash(p, k); worldSounds.splash(p, k / 5, camera.position); };
   ship.fittings.debris.waterY = (x, z) => waves.height(x, z, host.renderTime());
   effects.screws = () => ship.screws();
   ship.fittings.onScrew = (label, what) => audio.caption(what === 'shakes' ? `[${label} shaking: out of balance]` : `[${label} throws a blade]`, 3);
-  ship.funnels.onFall = (label, cause) => hud.toast(`${label} is down: ${cause}`);
+  ship.funnels.onFall = (label, cause) => {
+    hud.toast(`${label} is down: ${cause}`);
+    const at = ship.group.localToWorld(new THREE.Vector3(titanic.lengthBP / 2, 34, 0));
+    worldSounds.groan(at, 0.55, camera.position);
+    worldSounds.impact(at, 4e8, 'steel', camera.position);
+  };
   let lastImpactToast = 0;
   phys.onSeabedImpact.push((_p, E) => {
     if (performance.now() - lastImpactToast < 3000) return;
     lastImpactToast = performance.now();
+    worldSounds.impact(_p, E, 'steel', camera.position);
     hud.toast(_p.y > -13 && !phys.broken ? `She has run aground (${(E / 1e6).toFixed(0)} MJ)` : `${E > 2e8 ? 'Heavy' : 'Hull'} impact on the seabed (${(E / 1e6).toFixed(0)} MJ)`);
+  });
+  // Her back breaking is heard: steel groaning as it yields, the crash as it parts.
+  phys.onBreak.push((b, stage) => {
+    const at = ship.groupAt(b.x).localToWorld(new THREE.Vector3(b.x, 18, 0));
+    worldSounds.groan(at, 1, camera.position);
+    worldSounds.impact(at, stage === 'separate' ? 8e9 : 3e9, 'steel', camera.position);
   });
   phys.onBreak.push((b, stage) => hud.toast(stage === 'hinge'
     ? `Hull failing in ${b.hog ? 'hogging' : 'sagging'} at bulkhead ${b.bulkhead}`
@@ -484,7 +496,14 @@ async function main() {
     const fault = phys.engineFault();
     if (fault) noAnswer(fault);
   };
-  bridge.onWhistle = (on) => shipSounds.whistle.set(on);
+  let noWhistleAt = -1e9;
+  /** The whistle's valve: it needs steam, and a funnel still standing above the water to blow from. */
+  const blow = (on: boolean) => {
+    if (shipSounds.whistle.set(on) || !on || performance.now() - noWhistleAt < 4000) return;
+    noWhistleAt = performance.now();
+    hud.toast(ship.funnels.down[0] ? 'The whistle went with the forward funnel' : phys.boilerPressure < 0.1 ? 'No steam for the whistle: the boilers are cold' : 'The whistle is under water');
+  };
+  bridge.onWhistle = blow;
   bridge.onDoors = (open) => {
     phys.flooding.setDoors(open);
     audio.caption(open ? '[Watertight doors opened]' : '[Alarm bell — watertight doors closing]', 2.5);
@@ -783,7 +802,7 @@ async function main() {
       case 'stbdAhead': bridge.notch('starboard', 1); break;
       case 'stbdAstern': bridge.notch('starboard', -1); break;
       case 'helmCentre': bridge.setHelm(0); break;
-      case 'whistle': shipSounds.whistle.set(true); break;
+      case 'whistle': blow(true); break;
       case 'camera': hud.toast(`Camera: ${CAMERA_LABELS[rig.cycle()]}`); break;
       case 'freeCamera': watch('free'); break;
       case 'watchBow': watch('bow'); break;
@@ -923,6 +942,7 @@ async function main() {
   // A fault in one of the gameplay updates must not take the frame with it (an uncaught error here
   // skipped the draw every frame and the game looked frozen): it is reported once and the frame goes on.
   const faulted = new Set<string>();
+  let groanIn = 3;
   const guard = (what: string, f: () => void) => {
     try { f(); } catch (e) { if (!faulted.has(what)) { faulted.add(what); console.error(`${what} failed (reported once):`, e); } }
   };
@@ -1069,6 +1089,12 @@ async function main() {
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;
     if (wrecks.length) guard('wreck effects', () => effects.wreck.update(simAdvance, phys, pieces, groundY, effects.particleScale));
     effects.updateUnderwater(simAdvance, !clearView() ? 0.15 + 0.6 * (1 - env.night) : 0.55 + 0.4 * (1 - env.night));
+    // A hull worked near its limit groans, the oftener the nearer.
+    if (!sim.paused && !phys.broken && phys.girder.utilisation > 0.7 && (groanIn -= frameDt) <= 0) {
+      const u = Math.min(1, (phys.girder.utilisation - 0.7) / 0.45);
+      groanIn = (9 - 6 * u) * (0.6 + 0.8 * Math.random());
+      worldSounds.groan(toWorld(phys.girder.criticalX, 16, 0), 0.25 + 0.6 * u, camera.position);
+    }
     guard('wreck guide', () => guide.update(frameDt, pieces, camera, groundY, !allHidden && !title.isOpen && !designing, rig.underwater, rig.mode === 'free' ? 'free' : sim.follow));
     effects.update(simAdvance, renderT, phys, toWorld, camera, phys.wind, env.night, frameDt);
     guard('simulated water', () => dynWater.update(simAdvance, frameDt, renderT, camera, rig.underwater && clearView() ? Math.max(0.55, 1 - 0.85 * env.night) : 1 - 0.85 * env.night));
@@ -1185,6 +1211,11 @@ async function main() {
     camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
     audio.setListener(camera.position, camFwd, camUp);
     audio.setUnderwater(waves.height(camera.position.x, camera.position.z, renderT) - camera.position.y);
+    {
+      const at = toWorld(phys.p.funnels[0].x + 5.5, phys.p.funnelTopHeight - 6, 0);
+      const none = ship.funnels.down[0] || at.y < waves.height(at.x, at.z, renderT) + 1;
+      shipSounds.whistle.setSteam(none ? 0 : THREE.MathUtils.clamp((phys.boilerPressure - 0.08) / 0.25, 0, 1));
+    }
     shipSounds.update(toWorld, camera.position, camFwd, sim.paused);
     shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
     worldSounds.update(frameDt, env.settings, waves.state.significantHeight, camera.position.y, music.onMenu);
