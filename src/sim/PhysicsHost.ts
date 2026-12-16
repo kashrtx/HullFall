@@ -71,7 +71,7 @@ export class PhysicsHost {
   async start(prefer: 'worker' | 'main' = 'worker'): Promise<'worker' | 'main'> {
     if (prefer === 'main' || typeof Worker === 'undefined') return (this.mode = 'main');
     try {
-      const w = new Worker(new URL('./physics.worker.ts', import.meta.url), { type: 'module' });
+      const w = new Worker(new URL('./physics.worker.ts', import.meta.url), { type: 'module', name: this.phys.p.name + (this.phys.p.portsOpen ? '|open' : '') });
       const ok = await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), 15000);
         w.onmessage = (e: MessageEvent<FromWorker>) => {

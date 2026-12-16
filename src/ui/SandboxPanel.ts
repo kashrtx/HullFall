@@ -214,10 +214,11 @@ export function createSandboxPanel(opts: {
   const traffic = pWorld.addFolder({ title: 'Ship traffic' });
   const fleet = opts.fleet, opt = fleet.options;
   const choices = (...items: string[]) => Object.fromEntries(items.map(x => [x, x]));
-  traffic.addBinding(opt, 'liner', { label: 'Ship', options: choices('RMS Olympic', 'HMHS Britannic') });
+  traffic.addBinding(opt, 'liner', { label: 'Ship', options: choices(...fleet.available) });
   traffic.addBinding(opt, 'route', { label: 'Approach', options: choices('Starboard', 'Port', 'Head-on', 'Crossing') });
   traffic.addBinding(opt, 'distance', { label: 'Gap (m)', min: 80, max: 1500, step: 10 });
   traffic.addBinding(opt, 'speed', { label: 'Engines', options: choices('Stopped', 'Slow', 'Full') });
+  if (fleet.available.includes('HMHS Britannic')) traffic.addBinding(opt, 'portsOpen', { label: 'Open ward ports' });
   traffic.addBinding(opt, 'remember', { label: 'Keep on reload' });
   traffic.on('change', () => fleet.save());
   traffic.addButton({ title: 'Spawn / reposition ship' }).on('click', () => fleet.spawn());

@@ -61,9 +61,13 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 
 ### Ship traffic
 
-Open **World → Ship traffic** and choose **RMS Olympic** or **HMHS Britannic**. Set the approach, gap and engine order, then select **Spawn / reposition ship**. Try Head-on with Full engines for a collision, or Port with Stopped engines for a stationary target. Aim the same destruction tools at either liner. The tool readout names the selected hull.
+Choose **Command** on the main menu to sail RMS Titanic, RMS Olympic (1911) or HMHS Britannic. Changing command starts a fresh voyage with a loading transition. The 1912 scenario always uses Titanic.
 
-Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share Titanic’s underlying dimensions, compartments and machinery. Contacts between ships use a sampled hull envelope. The fleet runs up to one of each sister, with extra CPU and GPU cost per ship. The 1912 voyage keeps traffic out.
+Britannic has a 94 ft beam, higher transverse bulkheads and an estimated 0.9 m of clearance before impact dents reach her inner machinery-space skin. The ward porthole option increases the effective open area on E and F decks when submerged. The six-forward-breach test uses still water, closed doors and secured ports. Other damage patterns can sink her.
+
+Open **World → Ship traffic** and choose either remaining sister. Set the approach, gap and engine order, then select **Spawn / reposition ship**. Try Head-on with Full engines for a collision, or Port with Stopped engines for a stationary target. Aim the same destruction tools at either liner. The tool readout names the selected hull.
+
+Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share the class hull lines, compartment layout and machinery model. The powered davits are visual fittings. Contacts between ships use a sampled hull envelope. The fleet runs up to one of each sister, with extra CPU and GPU cost per ship. The 1912 voyage keeps traffic out.
 
 **Keep on reload** remembers the lineup and spawn orders on this device. Resetting the sandbox or reloading restores fresh ships in formation. Damage and the progress of a voyage are temporary.
 

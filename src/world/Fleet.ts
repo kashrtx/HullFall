@@ -2,15 +2,13 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three/webgpu';
 import { G } from '../core/math';
 import { ShipEntity } from '../ship/ShipEntity';
-import { titanic } from '../ship/titanic/particulars';
+import { titanic, liners, linerSpec, type Liner } from '../ship/titanic/particulars';
 import { contactShips } from '../sim/ShipContact';
 import { Effects } from '../render/Effects';
 import type { WaveField } from './Waves';
 import type { Terrain } from './Terrain';
 
 const KEY = 'hullfall.traffic.v1';
-const liners = ['RMS Olympic', 'HMHS Britannic'] as const;
-type Liner = typeof liners[number];
 const routes = ['Starboard', 'Port', 'Head-on', 'Crossing'] as const;
 const speeds = ['Stopped', 'Slow', 'Full'] as const;
 type Order = { route: typeof routes[number]; speed: typeof speeds[number]; distance: number };
@@ -31,7 +29,7 @@ function order(o?: Partial<Order>): Order {
  * simulation. Repeated spawns reuse the GPU objects and Rapier world. */
 export class Fleet {
   readonly group = new THREE.Group();
-  readonly options: Order & { liner: Liner; remember: boolean } = { liner: liners[0], remember: true, ...order() };
+  readonly options: Order & { liner: Liner; remember: boolean; portsOpen: boolean } = { liner: liners[0], remember: true, portsOpen: false, ...order() };
   readonly ships: ShipEntity[] = [];
   private pool = new Map<Liner, Entry>();
   private saved: Partial<Record<Liner, Order>> = {};
@@ -43,14 +41,18 @@ export class Fleet {
   onRemove = (_ship: ShipEntity) => {};
 
   constructor(private player: ShipEntity, private waves: WaveField) {
+    this.options.liner = this.available[0];
     try {
       const data = JSON.parse(localStorage.getItem(KEY) ?? '{}');
       Object.assign(this.options, order(data.options));
-      if (liners.includes(data.options?.liner)) this.options.liner = data.options.liner;
+      this.options.portsOpen = data.options?.portsOpen === true;
+      if (this.available.includes(data.options?.liner)) this.options.liner = data.options.liner;
       this.options.remember = data.options?.remember !== false;
       if (this.options.remember) for (const name of liners) if (data.saved?.[name]) this.saved[name] = order(data.saved[name]);
     } catch { /* storage unavailable */ }
   }
+
+  get available() { return liners.filter(name => name !== this.player.p.name); }
 
   save() {
     try { localStorage.setItem(KEY, JSON.stringify({ options: this.options, saved: this.options.remember ? this.saved : {} })); } catch { /* optional */ }
@@ -58,13 +60,7 @@ export class Fleet {
 
   private build(name: Liner): Entry {
     const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
-    // Olympic before the 1912–13 refit. Lower the actual shell edge as
-    // well as changing its paint, leaving a walk behind the B-deck bays.
-    const base = titanic.exterior;
-    const exterior = name === 'RMS Olympic'
-      ? { ...base, bridgeDeck: { ...base.bridgeDeck, bPromOpen: base.bridgeDeck.xFwd - 91 } }
-      : base;
-    const ship = new ShipEntity({ ...titanic, name, exterior }, world);
+    const ship = new ShipEntity(linerSpec(name, this.options.portsOpen), world, false);
     const root = new THREE.Group(), effects = new Effects(this.waves);
     root.name = name;
     root.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group, effects.group);
@@ -116,6 +112,7 @@ export class Fleet {
   }
 
   spawn(name = this.options.liner, o: Order = order(this.options)) {
+    if (name === this.player.p.name) return;
     if (this.historic) return this.note('Reset the 1912 voyage to add traffic');
     const main = this.player.phys.main, mid = titanic.lengthBP / 2;
     const forward = new THREE.Vector3(1, 0, 0).applyQuaternion(main.body.rotation()).setY(0).normalize();
@@ -148,6 +145,7 @@ export class Fleet {
     phys.body.setTranslation(center.addScaledVector(forward, -mid).setY(-titanic.designDraft), true);
     phys.propulsion.setImmediate(o.speed === 'Full' ? 'FULL_AHEAD' : o.speed === 'Slow' ? 'SLOW_AHEAD' : 'STOP');
     phys.setForwardSpeed(o.speed === 'Full' ? 22 : o.speed === 'Slow' ? 10 : 0);
+    phys.setWardPorts(this.options.portsOpen);
     ship.snapshot(this.time);
     ship.syncVisual(this.time);
     this.group.add(entry.root);

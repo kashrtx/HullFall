@@ -249,7 +249,7 @@ export class Bridge {
       </div>
       ${tele('Starboard', 'tele-stbd', 'rpmS')}
       <div class="instr">
-        <div class="plate"><i>✦</i> R.M.S. TITANIC <i>✦</i></div>
+        <div class="plate"><i>✦</i> ${phys.p.name.replace('RMS ', 'R.M.S. ').toUpperCase()} <i>✦</i></div>
         <div class="hdg"><span class="cap">Compass</span><span class="readout" data-r="hdg">000°</span></div>
         <svg class="gauge" width="262" height="40" viewBox="0 0 221 34" style="overflow:hidden">
           <g class="card"></g>

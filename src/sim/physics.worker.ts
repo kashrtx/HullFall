@@ -7,7 +7,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { G } from '../core/math';
 import { ShipPhysics } from '../ship/ShipPhysics';
-import { titanic } from '../ship/titanic/particulars';
+import { linerSpec } from '../ship/titanic/particulars';
 import { WaveField } from '../world/Waves';
 import type { PressureField } from './Hydrostatics';
 import type { DamageVisual } from './HullDamage';
@@ -29,7 +29,7 @@ async function start() {
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   world.timestep = FIXED_DT;
-  const phys = new ShipPhysics(titanic, world, { renderMeshes: false });
+  const phys = new ShipPhysics(linerSpec(self.name.split('|')[0], self.name.endsWith('|open')), world, { renderMeshes: false });
   const waves = new WaveField();
   let simTime = 0;
   const field: PressureField = { head: (x, y, z) => waves.pressureHead(x, y, z, simTime) };

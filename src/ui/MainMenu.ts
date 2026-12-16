@@ -1,3 +1,4 @@
+import { liners, type Liner, type ShipParticulars } from '../ship/titanic/particulars';
 import { settings, applyPreset, firstPreset, type GraphicsPreset } from './Settings';
 
 const CSS = `
@@ -12,6 +13,10 @@ const CSS = `
 #menu h1 { width: min(100%, 470px); margin: 0; filter: drop-shadow(0 8px 26px rgba(0,0,0,.75)); }
 #menu h1 svg { display: block; width: 100%; height: auto; }
 #menu button { all: unset; box-sizing: border-box; cursor: pointer; }
+#menu .vessel { margin: 4px 0 10px; padding: 9px 14px; background:#081723bb; border-left:2px solid #cfac72; color:#e3c999; font-size:15px; }
+#menu .vessel select { background:#102332; color:#fff2d6; font: inherit; border:1px solid #b49763; border-radius:4px; padding:5px; margin-left:6px; }
+#menu .wards { display:block; margin-top:6px; }
+#menu .description { font-size:14px; margin-top:5px; color:#e1dacf; }
 #menu .list { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 #menu .list button { position: relative; padding: 7px 18px 8px 0; font-size: clamp(19px, 2.7vh, 25px); color: #d9ceb6; text-shadow: 0 1px 10px rgba(0,0,0,.8); transition: color .16s, transform .16s; }
 #menu .list button small { display: block; font-size: 14px; color: #b3a98f; }
@@ -73,13 +78,14 @@ export class MainMenu {
   private veil: HTMLElement;
   private play: HTMLButtonElement;
   private played = false;
+  private resetChoice: () => void;
   private open_ = false;
   private timer = 0;
   private musicWas = 0.7;
   /** Whether the browser is letting sound play yet. */
   soundOn: () => boolean = () => true;
 
-  constructor() {
+  constructor(active: ShipParticulars, change: (name: Liner, open: boolean) => void) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     const el = this.el;
     el.id = 'menu';
@@ -91,7 +97,14 @@ export class MainMenu {
     const best = firstPreset();
     el.innerHTML = `<div class="veil"></div><div class="shade"></div><div class="film t"></div><div class="film b"></div>
       <div class="col"><h1 aria-label="Hullfall">${name}</h1>
-      <nav class="list"><button class="play" data-a="play">Play</button>
+      <nav class="list">
+        <div class="vessel">
+          <label>Command <select aria-label="Select liner">${liners.map((name,i) =>
+            `<option value="${name}" ${name === active.name ? 'selected' : ''}>${name} · ${[1912,1911,1915][i]}</option>`).join('')}</select></label>
+          <label class="wards"><input type="checkbox" ${active.portsOpen ? 'checked' : ''}> Open ward portholes</label>
+          <div class="description"></div>
+        </div>
+        <button class="play" data-a="play">Play</button>
         <button data-a="1912">The night of 1912<small>One minute before the iceberg</small></button>
         <button data-a="gfx">Graphics</button><button data-a="all">All settings</button></nav>
       <section hidden><h2 id="menu-gfx">Graphics</h2>
@@ -106,13 +119,24 @@ export class MainMenu {
     this.gfx = el.querySelector('section')!;
     this.veil = el.querySelector('.veil')!;
     this.play = el.querySelector('.play')!;
+    const select = el.querySelector('select')!;
+    const ports = el.querySelector<HTMLInputElement>('.wards input')!;
+    const changed = () => select.value !== active.name || (select.value === 'HMHS Britannic' && ports.checked !== !!active.portsOpen);
+    const refresh = () => {
+      el.querySelector<HTMLElement>('.wards')!.hidden = select.value !== 'HMHS Britannic';
+      el.querySelector('.description')!.textContent = changed() ? 'Starts a fresh voyage. Current damage and progress will be lost.' :
+        ['Maiden voyage · Enclosed forward promenade', 'As built · Open promenade and lower gallery', 'Hospital service · Double skin and raised bulkheads'][select.selectedIndex];
+      this.play.textContent = changed() ? 'Start new voyage' : this.played ? 'Continue' : 'Play';
+    };
+    select.onchange = ports.onchange = refresh;
+    this.resetChoice = () => { select.value = active.name; ports.checked = !!active.portsOpen; refresh(); };
     el.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('button');
       if (!b) return;
       const p = b.dataset.p as GraphicsPreset | undefined;
       if (p) { if (settings.data.graphics.preset !== p) { applyPreset(p); settings.commit(); } return; }
       switch (b.dataset.a) {
-        case 'play': this.close(); this.onPlay(); break;
+        case 'play': if (changed()) return change(select.value as Liner, ports.checked); this.close(); this.onPlay(); break;
         case '1912': this.close(); this.onNight1912(); break;
         case 'gfx': this.page(true); break;
         case 'back': this.page(false); break;
@@ -130,13 +154,14 @@ export class MainMenu {
       const i = e.target as HTMLInputElement, g = settings.data.graphics;
       if (i.dataset.k === 'music') settings.data.audio.music = Number(i.value);
       else if (i.dataset.k === 'night') g.nightBrightness = Number(i.value);
-      else g.adaptiveRes = i.checked;
+      else if (i.dataset.k === 'adaptive') g.adaptiveRes = i.checked;
+      else return;
       settings.commit();
     });
     el.addEventListener('keydown', (e) => {
       if (e.code !== 'ArrowDown' && e.code !== 'ArrowUp') return;
-      if ((e.target as HTMLElement).tagName === 'INPUT') return;
-      const all = [...el.querySelectorAll<HTMLElement>('button, input')].filter((b) => b.offsetParent);
+      if ((e.target as HTMLElement).matches('input, select')) return;
+      const all = [...el.querySelectorAll<HTMLElement>('button, input, select')].filter((b) => b.offsetParent);
       const i = all.indexOf(document.activeElement as HTMLElement);
       all[(i + (e.code === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
       e.preventDefault();
@@ -149,7 +174,7 @@ export class MainMenu {
   open() {
     if (this.open_) return;
     this.open_ = true;
-    this.play.textContent = this.played ? 'Continue' : 'Play';
+    this.resetChoice();
     this.page(false);
     this.el.classList.add('up');
     document.body.classList.add('in-menu');

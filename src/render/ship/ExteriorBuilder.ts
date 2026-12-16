@@ -1010,6 +1010,11 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     for (const dx of [-4.8, 4.8]) {
       const a = x + dx, foot = z - 1.75 * side, top = yBoat + 7.6;
       B.box('white', a - 0.32, a + 0.32, yBoat, top, foot - 0.4, foot + 0.4);
+      // Motor housing, winding drum and paired hoist falls.
+      B.box('whitePlain', a - 0.53, a + 0.53, top - 1.5, top - 0.55, foot - 0.75, foot + 0.75);
+      const drum = new THREE.CylinderGeometry(0.33, 0.33, 0.86, 16).rotateZ(Math.PI / 2);
+      B.add('ironwork', drum.translate(a, top + 0.35, foot));
+      for (const off of [-0.2, 0.2]) bar('ironwork', [a + off, top + 0.5, foot], [a + off, top + 0.25, z + side * 2.5], 0.04);
       bar('white', [a, top, foot], [a, top, z + side * 2.5], 0.45);
       bar('white', [a, top - 2.8, foot], [a, top, z + side * 2.5], 0.22);
       for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, yBoat + 1, z + dz], 0.05);

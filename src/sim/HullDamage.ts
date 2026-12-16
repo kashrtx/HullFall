@@ -213,7 +213,11 @@ export class HullDamage {
     const before = this.leakArea(c);
     const stiff = (2 * Math.PI / 3) * STEEL.yield * c.thickness;
     c.dent = Math.sqrt(c.energy / stiff);
-    c.strain = (2 / 3) * (c.dent / c.span) ** 2;
+    // Approximate the clearance to Britannic’s inner side in machinery spaces.
+    // Outer plating can dent before the inner skin starts leaking.
+    const doubleSide = this.hull.p.name === 'HMHS Britannic' && /boiler room|engine room/i.test(this.comps[c.compartment].name) && c.y0 < 14.2;
+    const penetration = doubleSide ? Math.max(0, c.dent - 0.9) : c.dent;
+    c.strain = (2 / 3) * (penetration / c.span) ** 2;
     const eSeam = c.wroughtRivets ? SEAM_STRAIN.wroughtIron : SEAM_STRAIN.steel;
     let seam = false, tore = false;
     if (c.strain > eSeam) {

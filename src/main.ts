@@ -14,7 +14,7 @@ import { loading } from './ui/LoadingScreen';
 import { setWaterLight } from './world/WaterLight';
 import { Weather } from './world/Weather';
 import { ShipEntity } from './ship/ShipEntity';
-import { titanic } from './ship/titanic/particulars';
+import { titanic, linerSpec, type Liner } from './ship/titanic/particulars';
 import { createSandboxPanel, type SimControls, type SimStats } from './ui/SandboxPanel';
 import { CompartmentStrip } from './ui/CompartmentStrip';
 import { Bridge } from './ui/Bridge';
@@ -131,7 +131,19 @@ async function main() {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   world.timestep = FIXED_DT;
   await loading.step(0.14, 'Laying her keel, plating and decks');
-  const ship = new ShipEntity(titanic, world);
+  const voyage = new URL(location.href);
+  const embark = voyage.searchParams.get('embark');
+  const selected = linerSpec(voyage.searchParams.get('ship'), voyage.searchParams.get('ports') === 'open');
+  const ship = new ShipEntity(selected, world);
+  const changeShip = (name: Liner, open: boolean, historic = false) => {
+    voyage.searchParams.set('ship', name);
+    voyage.searchParams.set('embark', historic ? '1912' : 'sail');
+    if (open && name === 'HMHS Britannic') voyage.searchParams.set('ports', 'open');
+    else voyage.searchParams.delete('ports');
+    document.body.style.transition = 'opacity .35s';
+    document.body.style.opacity = '0';
+    setTimeout(() => location.assign(voyage.href), 360);
+  };
   scene.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group);
   const phys = ship.phys;
   const fleet = new Fleet(ship, waves);
@@ -242,6 +254,7 @@ async function main() {
     settings.commit();
   };
   const reenact = () => {
+    if (selected.name !== titanic.name) return changeShip(titanic.name, false, true);
     struck1912 = null;
     world1912();
     sim.follow = 'auto';
@@ -256,7 +269,7 @@ async function main() {
     hud.toast('14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots');
   };
   menu.onNight1912 = reenact;
-  const title = new MainMenu(), filmed = new MenuCamera();
+  const title = new MainMenu(selected, changeShip), filmed = new MenuCamera();
   title.fps = () => stats.fps;
   title.onNight1912 = reenact;
   title.onSettings = (tab) => menu.toggle(true, tab);
@@ -957,6 +970,12 @@ async function main() {
   preparing = false;
   lastT = lastFrameAt = performance.now();
   title.open();
+  if (embark) {
+    voyage.searchParams.delete('embark');
+    history.replaceState(null, '', voyage.href);
+    title.close();
+    if (embark === '1912') reenact();
+  }
   loading.hide();
   music.show('loading', false);
 

@@ -95,8 +95,8 @@ export class ShipEntity {
   private readonly shipX0: number;
   private readonly shipX1: number;
 
-  constructor(readonly p: ShipParticulars, world: RAPIER.World) {
-    this.shader = p.name === 'RMS Titanic' ? playerShader : createShipShader();
+  constructor(readonly p: ShipParticulars, world: RAPIER.World, player = true) {
+    this.shader = player ? playerShader : createShipShader();
     this.torn = new TornEdge(this.shader);
     this.phys = new ShipPhysics(p, world);
     this.damageView = new HullDamageView(this.phys.damage);
@@ -162,7 +162,7 @@ export class ShipEntity {
     this.sternGroup = this.addView().group;
     // A few more, warmed with it behind the loading screen: the first draw of a fresh copy sets up
     // its GPU state (≈ 0.5–1 s for the whole ship), which would otherwise land on each new break.
-    for (let i = 0; i < (p.name === 'RMS Titanic' ? WARM_PIECES - 2 : 0); i++) this.addView();
+    for (let i = 0; i < (player ? WARM_PIECES - 2 : 0); i++) this.addView();
     this.cutaway = new CutawayView(this.phys, this.group, () => this.pieceRefs(), () => this.views.map((v) => v.group), this.shader);
     this.snapshot(-1);
     this.syncBreak();

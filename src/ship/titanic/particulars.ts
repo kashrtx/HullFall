@@ -53,5 +53,21 @@ export const titanic = {
 } as const;
 
 export type ShipParticulars = Omit<typeof titanic, 'name'> & {
+  portsOpen?: boolean;
   name: 'RMS Titanic' | 'RMS Olympic' | 'HMHS Britannic';
 };
+
+export const liners = ['RMS Titanic', 'RMS Olympic', 'HMHS Britannic'] as const;
+export type Liner = typeof liners[number];
+
+export function linerSpec(name: string | null, portsOpen = false): ShipParticulars {
+  if (name === 'RMS Olympic') return { ...titanic, name, exterior: {
+    ...exterior, bridgeDeck: { ...exterior.bridgeDeck, bPromOpen: exterior.bridgeDeck.xFwd - 91 },
+  } };
+  if (name === 'HMHS Britannic') {
+    const beam = 94 * FT;
+    // Keep the class lines and design draft. Scale displacement with moulded breadth.
+    return { ...titanic, name, beam, portsOpen, displacementKg: titanic.displacementKg * beam / titanic.beam };
+  }
+  return titanic;
+}

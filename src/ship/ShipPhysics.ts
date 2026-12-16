@@ -388,12 +388,18 @@ export class ShipPhysics {
     this.bins = { x0: this.girder.p.x0, dx: this.girder.dx, out: this.girder.buoyancy };
 
     const sub = titanicSubdivision(p.lengthBP, -this.hull.counterLength, p.lengthBP);
+    // Post-disaster subdivision approximation. Extend the forward transverse
+    // barriers through the sixth space and the after machinery boundary.
+    if (p.name === 'HMHS Britannic') for (const b of sub.bulkheads) {
+      if ('BCDEFK'.includes(b.letter)) b.reaches = 'C';
+    }
     const geom = buildCompartments(this.hull, sub.compartments, sub.bulkheads);
     this.flooding = new FloodingSystem(geom.compartments, geom.bulkheads);
     const at = (name: string) => geom.compartments.find((c) => c.name === name)!;
     const er = at('Reciprocating engine room'), dy = at('Electric engine room');
     this.plant = { boilersFwd: at('Boiler room 6').xFwd, engineX: (er.xAft + er.xFwd) / 2, dynamoX: (dy.xAft + dy.xFwd) / 2 };
     this.addSidelightOpenings();
+    this.setWardPorts(!!p.portsOpen);
     this.damage = new HullDamage(this.hull, this.flooding, geom.compartments);
     this.damage.onVisual.push(() => { this.strengthDirty = true; });
     this.obstacles = new Obstacles(this);
@@ -550,6 +556,12 @@ export class ShipPhysics {
    * Most sidelights were shut; SIDELIGHT_OPEN_FRACTION of their area counts as open or failed
    * (estimate: survivors saw open ports on E and D decks; glass and frames gave way under head).
    */
+  private wardPorts: { opening: { area: number }; shut: number }[] = [];
+
+  setWardPorts(open: boolean) {
+    for (const port of this.wardPorts) port.opening.area = port.shut * (open ? 0.25 / SIDELIGHT_OPEN_FRACTION : 1);
+  }
+
   private addSidelightOpenings() {
     const runLen = 15;
     for (const row of this.p.exterior.portholes) {
@@ -567,10 +579,11 @@ export class ShipPhysics {
             const n = (xb - xa) / row.spacing;          // ports in this run, each side
             const area = n * holeArea * SIDELIGHT_OPEN_FRACTION;
             for (const side of [1, -1]) {
-              this.flooding.addOpening({
+              const opening = this.flooding.addOpening({
                 kind: 'scuttle', label: `${row.name} deck sidelights (${side > 0 ? 'stbd' : 'port'})`, compartment: c.index,
                 pos: v3(x, y, side * this.hull.halfBreadth(x, y)), area, cd: 0.6, open: true,
               });
+              if (this.p.name === 'HMHS Britannic' && ['E', 'F'].includes(row.name)) this.wardPorts.push({ opening, shut: area });
             }
           }
         }
