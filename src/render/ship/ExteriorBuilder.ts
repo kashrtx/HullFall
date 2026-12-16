@@ -1,10 +1,14 @@
 import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { bentPosition } from './ShipBend';
 import type { ParametricHull } from '../../ship/HullForm';
 import type { Exterior, House } from '../../ship/titanic/exterior';
 import { HullProfile } from '../../ship/HullProfile';
 import { GeoBuilder, type Win } from './GeoBuilder';
 import type { ShipMaterials } from './ShipMaterials';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const { cameraProjectionMatrix, clamp, float, materialOpacity, positionView, screenSize } = TSL as any;
 
 /**
  * Procedural exterior of the ship above the hull shell: decks, superstructure, funnels, masts,
@@ -582,7 +586,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     const m = new THREE.Matrix4().makeTranslation(fx, funnelBase, 0)
       .multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0)) // rake aft without tilting the base
       .multiply(new THREE.Matrix4().makeScale(f.a, 1, f.b));
-    B2.add('buff', funnelGeo(0, H - f.blackTop, false), undefined, m);
+    B2.add('funnelBuff', funnelGeo(0, H - f.blackTop, false), undefined, m);
     B2.add('black', funnelGeo(H - f.blackTop, H, true), undefined, m);
     // Inside of the black top, visible from above.
     const inner = funnelGeo(H - 2.5, H, true);
@@ -603,7 +607,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const gp = new THREE.CylinderGeometry(0.18, 0.18, H - 1.0, 6, Math.ceil(H / 0.6));
       gp.translate(0, (H - 1.0) / 2, 0);
       const mp = new THREE.Matrix4().makeTranslation(x0p, funnelBase, z).multiply(new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0));
-      B2.add('buff', gp, undefined, mp);
+      B2.add('funnelBuff', gp, undefined, mp);
     }
     // Up the forward face (Brady elevation): a steam pipe and an iron ladder, both from the casing to just
     // under the black top.
@@ -611,7 +615,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const hTop = H - f.blackTop - 0.3, xf = fx + f.a + 0.22;
       const shear = new THREE.Matrix4().makeShear(0, 0, -Math.tan(rake), 0, 0, 0);
       const pipe = new THREE.CylinderGeometry(0.2, 0.2, hTop - 1.0, 6, Math.ceil(hTop / 0.6)).translate(0, (hTop + 1.0) / 2, 0);
-      B2.add('buff', pipe, undefined, new THREE.Matrix4().makeTranslation(xf, funnelBase, -0.9).multiply(shear));
+      B2.add('funnelBuff', pipe, undefined, new THREE.Matrix4().makeTranslation(xf, funnelBase, -0.9).multiply(shear));
       // The ladder stands out from the face fore-and-aft, so its rungs show in the side elevation.
       const ladder = (g: THREE.BufferGeometry) => B2.add('white', g, undefined, new THREE.Matrix4().makeTranslation(xf, funnelBase, 0.4).multiply(shear));
       for (const dx of [0.1, 0.6]) ladder(new THREE.BoxGeometry(0.08, hTop - 1.0, 0.08).translate(dx, (hTop + 1.0) / 2, 0));
@@ -1048,13 +1052,16 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   const materials: Record<string, THREE.Material> = {
     deck: mats.deck, white: mats.white, whiteShade: mats.whiteShade, whiteScreen: mats.whiteScreen, rail: mats.rail, paint: mats.paint, paintBoth: mats.paintBoth,
   };
-  const castShadow = new Set(['white', 'whiteScreen', 'buff', 'black', 'whitePlain', 'roof', 'canvas', 'machinery', 'ironwork', 'tarp', 'varnish']);
+  const castShadow = new Set(['white', 'whiteScreen', 'buff', 'funnelBuff', 'black', 'whitePlain', 'roof', 'canvas', 'machinery', 'ironwork', 'tarp', 'varnish']);
   const group = B.build(materials, { castShadow });
   group.name = 'exterior';
   const rigGeo = new THREE.BufferGeometry();
   rigGeo.setAttribute('position', new THREE.Float32BufferAttribute(rig, 3));
-  const rigMat = new THREE.LineBasicNodeMaterial({ color: 0x2a2826, transparent: true, opacity: 0.85 });
+  const rigMat = new THREE.LineBasicNodeMaterial({ color: 0x2a2826, transparent: true, depthWrite: false });
   rigMat.positionNode = bentPosition();
+  // A line is never thinner than a pixel, so wire is faded by the share of one it would cover: no cage round her from afar.
+  const metresAPixel = positionView.z.negate().mul(2).div(cameraProjectionMatrix.element(1).y.mul(screenSize.y));
+  rigMat.opacityNode = clamp(float(0.08).div(metresAPixel), 0.3, 0.92).mul(materialOpacity);
   const rigging = new THREE.LineSegments(rigGeo, rigMat);
   rigging.name = 'rigging';
   group.add(rigging);
@@ -1120,7 +1127,7 @@ function lifeboatParts(len: number, beam: number, depth: number) {
   }
   const hull = new THREE.BufferGeometry();
   hull.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  hull.computeVertexNormals();
+  rounded(hull);
   const ring: THREE.Vector3[] = [];
   for (let i = 0; i <= nx; i++) ring.push(new THREE.Vector3((i / nx - 0.5) * len, sheer(i / nx) + 0.03, half(i / nx) + 0.02));
   for (let i = nx - 1; i > 0; i--) ring.push(new THREE.Vector3((i / nx - 0.5) * len, sheer(i / nx) + 0.03, -half(i / nx) - 0.02));
@@ -1139,6 +1146,19 @@ function lifeboatParts(len: number, beam: number, depth: number) {
   }
   const cover = new THREE.BufferGeometry();
   cover.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
-  cover.computeVertexNormals();
+  rounded(cover);
   return { hull, gunwale, cover };
+}
+
+/** Lit as one curved skin: every corner takes the average lean of the faces that meet there. */
+function rounded(g: THREE.BufferGeometry) {
+  g.computeVertexNormals();
+  const p = g.attributes.position, n = g.attributes.normal, sums = new Map<string, THREE.Vector3>(), v = new THREE.Vector3();
+  const key = (i: number) => `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
+  for (let i = 0; i < p.count; i++) {
+    let s = sums.get(key(i));
+    if (!s) sums.set(key(i), (s = new THREE.Vector3()));
+    s.add(v.fromBufferAttribute(n, i));
+  }
+  for (let i = 0; i < p.count; i++) { v.copy(sums.get(key(i))!).normalize(); n.setXYZ(i, v.x, v.y, v.z); }
 }

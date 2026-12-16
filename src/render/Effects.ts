@@ -5,8 +5,16 @@ import { staticWater } from '../world/ShipWater';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import { machinery } from '../ship/titanic/machinery';
 import { clamp, rng } from '../core/math';
+import { WreckFx } from './WreckFx';
 
-function softTexture(kind: 'foam' | 'smoke'): THREE.Texture {
+/** A screw as it is now (ShipEntity.screws): `load` is its speed against Full Ahead's, `tips` are in its own turning frame. */
+export interface ScrewNow {
+  key: 'starboard' | 'port' | 'centre'; at: { x: number; y: number; z: number; diameter: number };
+  rpm: number; omega: number; angle: number; load: number; share: number; torn: boolean;
+  tips: readonly ({ x: number; y: number; z: number } | null)[];
+}
+
+export function softTexture(kind: 'foam' | 'smoke' | 'spray'): THREE.Texture {
   const N = 128, c = document.createElement('canvas');
   c.width = c.height = N;
   const g = c.getContext('2d')!;
@@ -29,6 +37,9 @@ function softTexture(kind: 'foam' | 'smoke'): THREE.Texture {
     const fall = Math.max(0, 1 - r);
     const a = kind === 'foam'
       ? Math.max(0, fall * fall * (n * 1.8 - 0.45))
+      // Spray: torn mist with drops in it, not a ball.
+      : kind === 'spray'
+      ? fall * Math.max(0, (n - 0.42) * 2.1) + (rand() < 0.09 * fall ? 0.55 * fall : 0)
       : Math.max(0, Math.pow(fall, 1.4) * (0.4 + n * 0.9));
     const i = (y * N + x) * 4;
     img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
@@ -52,13 +63,15 @@ interface Eye { p: THREE.Vector3; right: THREE.Vector3; up: THREE.Vector3; fwd: 
  * the frame rate), though all but the first few layers add nothing to be seen.
  */
 const MAX_COVER = 9;
+/** No current. */
+const STILL = { x: 0, z: 0 };
 const smooth = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 /**
  * Pool of camera-facing or sea-lying quads with per-instance opacity. Only live particles are kept
  * (packed at the front), integrated, uploaded and drawn, so an idle pool costs nothing.
  */
-class ParticlePool {
+export class ParticlePool {
   readonly mesh: THREE.Mesh;
   readonly px: Float32Array; readonly py: Float32Array; readonly pz: Float32Array;
   readonly vx: Float32Array; readonly vy: Float32Array; readonly vz: Float32Array;
@@ -123,7 +136,11 @@ class ParticlePool {
     this.all = [this.px, this.py, this.pz, this.vx, this.vy, this.vz, this.age, this.life, this.size0, this.grow, this.a0, this.spin];
   }
 
-  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, grow: number, a0: number) {
+  /** Carry a number a particle of the caller's along with them, as they are moved between slots. */
+  track(values: Float32Array) { this.all.push(values); }
+
+  /** @returns the slot it went into */
+  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, grow: number, a0: number): number {
     let i = this.count;
     if (i < this.n) this.count++;
     else { i = this.next % this.n; this.next = i + 1; }   // full: replace one of the older ones
@@ -132,6 +149,7 @@ class ParticlePool {
     this.age[i] = 0; this.life[i] = life; this.size0[i] = size; this.grow[i] = grow; this.a0[i] = a0;
     this.spin[i] = Math.random() * Math.PI * 2;
     this.alpha[i] = 0;
+    return i;
   }
 
   shift(dx: number, dz: number) {
@@ -252,8 +270,23 @@ export class Effects {
   readonly steam: ParticlePool;
   readonly fire: ParticlePool;
   readonly spray: ParticlePool;
+  /** Under water: air and torn water streaming off a sinking piece, and silt thrown up from the sea floor. */
+  readonly bubbles: ParticlePool;
+  readonly wake: ParticlePool;
+  readonly silt: ParticlePool;
+  /** The vapour and air the screws' blade tips tear out of the water (its own pool, beside the wreck's). */
+  readonly churn: ParticlePool;
+  /** The screws as they are now. */
+  screws: () => ScrewNow[] = () => [];
+  readonly wreck: WreckFx;
+  /** Something has struck the sea: where, how wide, how deep a hollow (the simulated sea takes it). */
+  onDisturb: ((x: number, z: number, radius: number, height: number) => void) | null = null;
+  private readonly underPools: ParticlePool[];
+  private readonly pools: ParticlePool[];
   readonly flash = new THREE.PointLight(0xffb060, 0, 600, 1.6);
   private emitAcc = new Map<string, number>();
+  /** As last drawn for (where the sea floor is). */
+  private phys: ShipPhysics | null = null;
   particleScale = 1;
   whistleOn = false;
 
@@ -262,13 +295,21 @@ export class Effects {
 
   constructor(private waves: WaveField) {
     this.foam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.92, 0.96, 0.97), { flat: true });
-    this.smoke = new ParticlePool(3000, softTexture('smoke'), new THREE.Color(0.3, 0.28, 0.26), { flat: false, shaded: true });
+    this.smoke = new ParticlePool(3000, softTexture('smoke'), new THREE.Color(0.16, 0.155, 0.155), { flat: false, shaded: true });
     this.steam = new ParticlePool(1500, softTexture('smoke'), new THREE.Color(0.95, 0.95, 0.95), { flat: false, shaded: true });
     this.fire = new ParticlePool(400, softTexture('smoke'), new THREE.Color(1.0, 0.55, 0.18), { flat: false, blending: THREE.AdditiveBlending });
-    this.spray = new ParticlePool(2500, softTexture('smoke'), new THREE.Color(0.9, 0.93, 0.95), { flat: false });
+    this.spray = new ParticlePool(2500, softTexture('spray'), new THREE.Color(0.8, 0.85, 0.88), { flat: false });
     this.bowFoam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.97, 0.99, 1.0), { flat: true, lift: 0.4 });
     this.foam.mesh.renderOrder = 2;
     this.bowFoam.mesh.renderOrder = 2;
+    this.bubbles = new ParticlePool(1800, softTexture('foam'), new THREE.Color(0.62, 0.82, 0.88), { flat: false });
+    this.wake = new ParticlePool(700, softTexture('smoke'), new THREE.Color(0.3, 0.52, 0.58), { flat: false });
+    this.silt = new ParticlePool(1800, softTexture('smoke'), new THREE.Color(0.4, 0.35, 0.26), { flat: false, shaded: true });
+    this.churn = new ParticlePool(2600, softTexture('foam'), new THREE.Color(0.78, 0.92, 0.95), { flat: false });
+    this.underPools = [this.bubbles, this.wake, this.silt, this.churn];
+    this.wreck = new WreckFx(this.bubbles, this.wake, this.silt);
+    for (const p of this.underPools) this.group.add(p.mesh);
+    this.pools = [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray, ...this.underPools];
     this.group.add(this.bowFoam.mesh, this.foam.mesh, this.smoke.mesh, this.steam.mesh, this.fire.mesh, this.spray.mesh, this.flash);
   }
 
@@ -278,18 +319,23 @@ export class Effects {
     this.slap = [];
     this.slapMean = [];
     this.emitAcc.clear();
+    this.wreck.reset();
+    this.churn.clear();
     this.flash.intensity = 0;
   }
 
   shiftOrigin(dx: number, dz: number) {
     for (const p of [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray]) p.shift(dx, dz);
+    this.wreck.shiftOrigin(dx, dz);
+    this.churn.shift(dx, dz);
     this.flash.position.x -= dx; this.flash.position.z -= dz;
   }
 
   /**
    * One-off bursts for the damage tools.
-   *  - explosion: fireball + smoke in air; below the surface a white water column, a foam ring and a
-   *    flash under the water (column height ∝ W^⅓ — rough figure).
+   *  - explosion: fireball + smoke in air; below the surface a flash, its gas rising in bubbles, and silt off
+   *    the bottom if that is near. The white column and foam ring (height ∝ W^⅓ — rough figure) only from a
+   *    charge shallow enough to vent: all of it to 1.5 W^⅓ m deep, none from 6 W^⅓.
    *  - sparks/debris for hammer blows, ice crumbs for the ice tool, grinding sparks for the slicer.
    */
   burst(kind: 'explosion' | 'hammer' | 'ice' | 'cut', p: THREE.Vector3, scale: number, underwater = false, normal?: THREE.Vector3) {
@@ -300,10 +346,14 @@ export class Effects {
       this.flash.position.copy(p).addScaledVector(n, 4);
       this.flash.intensity = 4e5 * W3;
       if (underwater) {
+        const deep = Math.max(0, -p.y), vents = 1 - THREE.MathUtils.smoothstep(deep, 1.5 * W3, 6 * W3);
+        if (deep > 3) this.burstBelow(p, W3);
+        if (vents < 0.02) return;
+        this.onDisturb?.(p.x, p.z, 3 + 1.8 * W3, -Math.min(4, 0.55 * W3) * vents);
         const top = new THREE.Vector3(p.x, Math.max(p.y, 0) + 1, p.z);
-        const N = Math.min(160, 30 + 18 * W3);
+        const N = Math.min(160, 30 + 18 * W3) * vents;
         for (let i = 0; i < N; i++) {
-          const up = (10 + 14 * W3) * (0.4 + Math.random() * 0.8);
+          const up = (10 + 14 * W3) * (0.4 + Math.random() * 0.8) * Math.sqrt(vents);
           this.spray.emit(top.x + R() * 2 * W3, top.y, top.z + R() * 2 * W3, R() * 6 * W3 + n.x * 3, up, R() * 6 * W3 + n.z * 3, 2.5 + Math.random() * 3, 1 + 0.6 * W3, 0.5 + 0.3 * W3, 0.85);
         }
         for (let i = 0; i < N; i++) {
@@ -349,12 +399,30 @@ export class Effects {
     }
   }
 
+  /** A blast with water all round it: the gas, broken up and rising, and the bottom stirred up if it is near. */
+  private burstBelow(p: THREE.Vector3, W3: number) {
+    const R = () => Math.random() - 0.5, k = this.particleScale, bed = this.phys?.groundY(p.x, p.z) ?? -Infinity;
+    for (let i = Math.min(170, 30 + 16 * W3) * k; i > 0; i--) {
+      this.bubbles.emit(p.x + R() * W3, p.y + R() * W3, p.z + R() * W3, R() * 5 * W3, (R() + 0.35) * 4 * W3, R() * 5 * W3,
+        3 + Math.random() * 6, 0.4 + 0.25 * W3 * Math.random(), 0.5, 0.75);
+    }
+    const near = 1 - (p.y - bed) / (4 * W3);
+    if (near <= 0) return;
+    for (let i = Math.min(170, 25 + 14 * W3) * near * k; i > 0; i--) {
+      const a = Math.random() * Math.PI * 2, out = W3 * (0.8 + 2.2 * Math.random()), up = Math.random() ** 2;
+      this.silt.emit(p.x + R() * 2 * W3, bed + 0.5 + Math.random() * 2, p.z + R() * 2 * W3, Math.cos(a) * out, 0.4 + up * W3, Math.sin(a) * out,
+        20 + 30 * Math.random(), 1.5 + 0.6 * W3, 0.3 + 0.4 * Math.random(), 0.2 + 0.25 * Math.random());
+    }
+  }
+
   /**
    * Trapped air driven out as a part of the hull goes under: a burst of white water and spray thrown
    * up from the surface, foam spreading on the water and a little mist. `strength` ≈ 0.2 (a porthole row
    * slipping under) … 3 (a whole section plunging, the break, the final plunge).
    */
   airBurst(p: THREE.Vector3, strength: number) {
+    if (p.y < -15) { this.burstBelow(p, 2 * Math.max(0.2, strength)); return; }    // (far down, none of it reaches the surface)
+    this.onDisturb?.(p.x, p.z, 3 + 2 * strength, -Math.min(2.5, 0.6 * strength));
     const R = () => Math.random() - 0.5;
     const s = Math.max(0.1, strength) * this.particleScale;
     const N = Math.min(220, Math.round(18 + 40 * s));
@@ -373,6 +441,7 @@ export class Effects {
 
   /** Something falling into the sea: a crown of spray and a patch of foam of its own size, soon gone. */
   splash(p: THREE.Vector3, strength: number) {
+    this.onDisturb?.(p.x, p.z, 2 + 1.5 * strength, -Math.min(1.5, 0.35 * strength));
     const R = () => Math.random() - 0.5, s = strength, n = this.particleScale;
     for (let i = (5 + 14 * s) * n; i > 0; i--) {
       this.spray.emit(p.x + R() * 2 * s, p.y + 0.2, p.z + R() * 2 * s, R() * 4 * s, (3 + 7 * Math.random()) * Math.sqrt(s), R() * 4 * s,
@@ -427,6 +496,9 @@ export class Effects {
     }
   }
 
+  /** Draw a pool that is not one of its own, as the camera saw things in the last update. */
+  presentPool(p: ParticlePool) { p.present(this.eye); }
+
   private rate(key: string, perSec: number, dt: number): number {
     const a = (this.emitAcc.get(key) ?? 0) + perSec * dt * this.particleScale;
     const n = Math.floor(a);
@@ -434,16 +506,47 @@ export class Effects {
     return n;
   }
 
+  /**
+   * Cavitation: where a blade tip goes fast enough for its depth the water boils in the vortex off it, and the bubbles
+   * are left along the helix it has drawn and carried astern by the race. Deeper, slower or shorter: less. A torn edge
+   * starts it sooner [E].
+   */
+  private cavitate(dt: number, screws: readonly ScrewNow[], toWorld: (x: number, y: number, z: number) => THREE.Vector3,
+    surf: (x: number, z: number) => number, av: { x: number; y: number; z: number }, fwd: THREE.Vector3) {
+    const R = () => Math.random() - 0.5, step = Math.min(dt, 0.05);
+    for (const s of screws) {
+      if (!s.share || Math.abs(s.omega) < 0.2) continue;
+      const hub = toWorld(s.at.x, s.at.y, s.at.z), depth = surf(hub.x, hub.z) - hub.y;
+      if (depth < -s.at.diameter / 2 || depth > 250) continue;
+      const dir = Math.sign(s.rpm), race = dir * (1.5 + 3.5 * s.load);
+      s.tips.forEach((t, k) => {
+        if (!t) return;
+        const v = Math.abs(s.omega) * Math.hypot(t.y, t.z);
+        const cav = smooth(0.2, 1.8, ((v * v) / (2 * 9.81 * (10 + Math.max(0, depth)))) * (s.torn ? 1.6 : 1));
+        if (cav <= 0) return;
+        for (let n = this.rate(`tip${s.key}${k}`, 75 * cav, step); n > 0; n--) {
+          // Anywhere along the arc it has swept since the last frame.
+          const a = s.angle - s.omega * step * Math.random(), c = Math.cos(a), q = Math.sin(a), f = 0.88 + 0.14 * Math.random();
+          const w = toWorld(s.at.x + t.x - dir * Math.random() * 0.4, s.at.y + (t.y * c - t.z * q) * f, s.at.z + (t.y * q + t.z * c) * f);
+          if (w.y > surf(w.x, w.z) - 0.2) continue;
+          this.churn.emit(w.x, w.y, w.z, av.x * 0.15 - fwd.x * race + R() * 0.5, -fwd.y * race + R() * 0.5, av.z * 0.15 - fwd.z * race + R() * 0.5,
+            1.1 + Math.random() * 1.5, 0.22 + Math.random() * 0.3, 0.45, 0.45 + 0.4 * cav);
+        }
+      });
+    }
+  }
+
   private readonly eye: Eye = { p: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(), fwd: new THREE.Vector3(), f: 1, aspect: 1 };
 
   update(dt: number, simTime: number, phys: ShipPhysics, toWorld: (x: number, y: number, z: number) => THREE.Vector3,
     camera: THREE.PerspectiveCamera, wind: { speed: number; fromDeg: number }, night: number, frameDt = dt) {
+    this.phys = phys;
     this.simulate(dt, simTime, phys, toWorld, camera, wind, night, frameDt);
     const e = this.eye, q = camera.quaternion;
     e.p.copy(camera.position);
     e.right.set(1, 0, 0).applyQuaternion(q); e.up.set(0, 1, 0).applyQuaternion(q); e.fwd.set(0, 0, -1).applyQuaternion(q);
     e.f = 1 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360); e.aspect = camera.aspect || 1;
-    for (const p of [this.foam, this.bowFoam, this.smoke, this.steam, this.fire, this.spray]) p.present(e);
+    for (const p of this.pools) p.present(e);
   }
 
   private simulate(dt: number, simTime: number, phys: ShipPhysics, toWorld: (x: number, y: number, z: number) => THREE.Vector3,
@@ -455,7 +558,6 @@ export class Effects {
     camRight.value.set(1, 0, 0).applyQuaternion(camera.quaternion);
     camUp.value.set(0, 1, 0).applyQuaternion(camera.quaternion);
     if (dt <= 0) return;
-    const pr = phys.propulsion;
     // Once she has broken, the screws and the stem are on different pieces, each with its own motion.
     const aft = phys.segments[phys.segments.length - 1].body, ar = aft.rotation(), av = aft.linvel();
     const aftFwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(ar.x, ar.y, ar.z, ar.w));
@@ -464,34 +566,30 @@ export class Effects {
     const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w));
     const extra = this.surfaceExtra;
     const surf = extra ? (x: number, z: number) => this.waves.height(x, z, simTime) + extra(x, z) : (x: number, z: number) => this.waves.height(x, z, simTime);
-    const P = machinery.propellers;
     /** Velocity of the piece holding ship-frame x. */
     const velAt = (x: number) => phys.segmentAt(x).body.linvel();
     const keelUp = 1 - 2 * (rot.x * rot.x + rot.z * rot.z);   // 1 upright, −1 bottom up
 
-    // ---- Propeller wash ----
-    const screws = [
-      { key: 'port', rpm: pr.engines.port.rpm, p: P.port },
-      { key: 'stbd', rpm: pr.engines.starboard.rpm, p: P.starboard },
-      { key: 'centre', rpm: pr.turbineRpm, p: P.centre },
-    ];
+    // ---- Propeller wash: each screw its own, while it turns and has blades to do it with ----
+    const screws = this.screws();
+    this.cavitate(dt, screws, toWorld, surf, av, aftFwd);
     if (staticWater.on) for (const s of screws) {
-      const load = Math.abs(s.rpm) / machinery.maxRpm;
+      const load = (Math.abs(s.rpm) / machinery.maxRpm) * Math.sqrt(s.share);
       if (load < 0.02) continue;
-      const hub = toWorld(s.p.x, s.p.y, s.p.z);
+      const hub = toWorld(s.at.x, s.at.y, s.at.z);
       const depth = surf(hub.x, hub.z) - hub.y;
-      if (depth > 18 || depth < -s.p.diameter / 2) continue;   // too deep to break the surface (sinking stern), or out of the water
+      if (depth > 18 || depth < -s.at.diameter / 2) continue;   // too deep to break the surface (sinking stern), or out of the water
       const vis = clamp(1.2 - depth / 14, 0, 1);      // shallower → whiter
       const dir = Math.sign(s.rpm);
       const jet = (2 + 6 * load) * dir;               // slipstream speed relative to the ship
       const n = this.rate(s.key, 45 * load * vis, dt);
       for (let i = 0; i < n; i++) {
         const back = dir > 0 ? -(4 + Math.random() * 10) : 6 + Math.random() * 14;
-        // The races of the three screws run together and spread: white water about as wide as the ship.
-        const lat = (Math.random() - 0.5) * s.p.diameter * 1.8, out = (Math.random() - 0.5) * (2 + 5 * load) + Math.sign(s.p.z) * load;
-        const w = toWorld(s.p.x + back, 0, s.p.z + lat);
+        // Each race as wide as its screw, spreading slowly: they run together only well astern.
+        const lat = (Math.random() - 0.5) * s.at.diameter * 1.1, out = (Math.random() - 0.5) * (1 + 2 * load) + Math.sign(s.at.z) * 0.3 * load;
+        const w = toWorld(s.at.x + back, 0, s.at.z + lat);
         const jx = -aftFwd.x * jet * 0.6 - aftFwd.z * out, jz = -aftFwd.z * jet * 0.6 + aftFwd.x * out;
-        this.foam.emit(w.x, 0, w.z, av.x * 0.2 + jx, 0, av.z * 0.2 + jz, 25 + Math.random() * 35, 4 + Math.random() * 4 * load + s.p.diameter * 0.3, 0.25 + 0.2 * Math.random(), 0.75 * vis);
+        this.foam.emit(w.x, 0, w.z, av.x * 0.2 + jx, 0, av.z * 0.2 + jz, 25 + Math.random() * 35, 3 + Math.random() * 3 * load + s.at.diameter * 0.25, 0.25 + 0.2 * Math.random(), 0.75 * vis);
       }
     }
     // ---- Bow wave ----
@@ -503,9 +601,10 @@ export class Effects {
     const L = phys.p.lengthBP;
     const stem = toWorld(L - 1, 10.5, 0);
     const stemDepth = surf(stem.x, stem.z) - stem.y;   // the stem's waterline still at the surface?
-    if (staticWater.on && sp > 0 && Math.abs(stemDepth) < 4 && keelUp > 0.7) {
+    if (sp > 0 && Math.abs(stemDepth) < 4 && keelUp > 0.7) {
       const latX = -fwd.z, latZ = fwd.x;               // starboard in the world (ship +z)
-      const crestN = this.rate('bow', 260 * sp * sp, dt);
+      // (A simulated sea raises and whitens the crest itself: only its lip is left to these.)
+      const crestN = this.rate('bow', (staticWater.on ? 260 : 80) * sp * sp, dt);
       for (let i = 0; i < crestN; i++) {
         const side = i % 2 ? 1 : -1;
         const along = Math.pow(Math.random(), 1.8);     // densest right at the stem
@@ -556,7 +655,7 @@ export class Effects {
     // ---- Waves slapping the hull ----
     // Water rising fast against the side (a crest meeting the hull, or the hull pitching and rolling
     // into the sea) is thrown up as spray, ∝ the excess relative speed. Sampled along the waterline.
-    if (staticWater.on && dt > 1e-4) {                                       // paused: no time has passed, nothing rises
+    if (dt > 1e-4) {                                       // paused: no time has passed, nothing rises
       const N = 22, xa = -phys.hull.counterLength + 6, xb = phys.hull.LBP - 4, wl = 10.5;
       for (let i = 0; i < N; i++) {
         const x = xa + ((i + 0.5) / N) * (xb - xa);
@@ -595,7 +694,7 @@ export class Effects {
     // ---- Funnel smoke (funnels 1–3) ----
     const wd = (wind.fromDeg * Math.PI) / 180;
     const windV = { x: -Math.cos(wd) * wind.speed, z: -Math.sin(wd) * wind.speed };
-    const firing = (0.12 + 0.88 * pr.firing) * pr.steamAvailable;
+    const pr = phys.propulsion, firing = (0.12 + 0.88 * pr.firing) * pr.steamAvailable;
     phys.p.funnels.forEach((f, idx) => {
       // Each funnel smokes only while the fires in its own two boiler rooms burn.
       const fired = firing * (pr.fires[idx] ?? 1);
@@ -625,6 +724,21 @@ export class Effects {
     this.spray.setLight(light);
     this.sprayGravity(dt, simTime);
     this.spray.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.2)), null, 0.4, windV, -6);
+  }
+
+  /** What drifts under water, lit as the water there is (`light` 0…1). Call before update, which draws it. */
+  updateUnderwater(dt: number, light: number) {
+    for (const p of this.underPools) p.setLight(light);
+    if (dt <= 0) return;
+    const b = this.bubbles;
+    b.update(dt, (t) => (t < 0.06 ? t / 0.06 : Math.pow(1 - t, 1.4)), null, 0.5, STILL, 1.6);
+    this.wake.update(dt, (t) => (t < 0.15 ? t / 0.15 : Math.pow(1 - t, 1.2)), null, 0.4, STILL, 0.15);
+    const c = this.churn;
+    c.update(dt, (t) => (t < 0.04 ? t / 0.04 : Math.pow(1 - t, 1.3)), null, 0.6, STILL, 0.9);
+    for (let i = 0; i < c.count; i++) if (c.py[i] > -0.3) c.age[i] = c.life[i];
+    this.silt.update(dt, (t) => (t < 0.025 ? t / 0.025 : Math.pow(1 - t, 1.1)), null, 0.14, STILL, 0.05);
+    // (Bubbles that reach the surface are gone.)
+    for (let i = 0; i < b.count; i++) if (b.py[i] > -0.5) b.age[i] = b.life[i];
   }
 
   /** Water thrown up falls back (the pool's 'rise' handles terminal velocity; this adds gravity). */

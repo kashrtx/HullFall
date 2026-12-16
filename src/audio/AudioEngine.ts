@@ -7,7 +7,9 @@ export interface P3 { x: number; y: number; z: number }
 
 /**
  * Web Audio graph:  sources → panner → [delay] → group gain → master → underwater low-pass → limiter → out.
- * Everything is synthesised (no samples to download): noise buffers shaped by filters and envelopes.
+ *                   music → its own volume → limiter (not of the world: never muffled by the sea, nor turned down with it).
+ * Everything is synthesised, from noise buffers shaped by filters and envelopes, but for two recordings: the menus'
+ * music (MenuMusic) and the sea's waves (WorldSounds).
  * Audio starts only after a user gesture (browser autoplay rules).
  */
 export class AudioEngine {
@@ -18,12 +20,18 @@ export class AudioEngine {
   readonly noise: AudioBuffer;
   readonly brown: AudioBuffer;
   private limiter: DynamicsCompressorNode;
+  private ceiling: GainNode;
   /** Subtitle callback ([caption], seconds to show). */
   onCaption: ((text: string, secs: number) => void) | null = null;
+  /** Music goes in here. */
+  readonly music: GainNode;
   private hiddenMute = 1;
+  private duck = 1;
 
   constructor() {
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    // (48 kHz whatever the device runs at: nothing here reaches higher, and at 96 kHz every panner and filter costs
+    // twice. A little more buffer, so that a busy moment is not a dropout.)
+    this.ctx = new AudioContext({ latencyHint: 'balanced', sampleRate: 48000 });
     this.limiter = this.ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -6;
     this.limiter.knee.value = 6;
@@ -35,7 +43,20 @@ export class AudioEngine {
     this.underwater.type = 'lowpass';
     this.underwater.frequency.value = 20000;
     this.master = this.ctx.createGain();
-    this.master.connect(this.underwater).connect(this.limiter).connect(this.ctx.destination);
+    // Whatever gets past the limiter's attack is rounded off, never clipped.
+    const curve = new Float32Array(4097);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / 2048 - 1) * 4, a = Math.abs(x);
+      curve[i] = Math.sign(x) * (a < 0.8 ? a : 0.8 + 0.18 * Math.tanh((a - 0.8) / 0.18));
+    }
+    this.ceiling = this.ctx.createGain();
+    this.ceiling.gain.value = 0.25;
+    const round = this.ctx.createWaveShaper();
+    round.curve = curve;
+    this.master.connect(this.underwater).connect(this.limiter).connect(this.ceiling).connect(round).connect(this.ctx.destination);
+    this.music = this.ctx.createGain();
+    this.music.gain.value = 0;
+    this.music.connect(this.limiter);
     const g = (): GainNode => { const n = this.ctx.createGain(); n.connect(this.master); return n; };
     this.groups = { engines: g(), water: g(), collisions: g(), horns: g(), ambience: g(), people: g(), ui: g() };
 
@@ -58,6 +79,8 @@ export class AudioEngine {
       d[j] = d[j] * (1 - a) + d[i] * a;
     }
 
+    // (A page can be opened hidden, and is then never told that it is.)
+    this.hiddenMute = document.hidden && settings.data.audio.muteWhenHidden ? 0 : 1;
     settings.onChange((d) => this.applySettings(d));
     document.addEventListener('visibilitychange', () => {
       this.hiddenMute = document.hidden && settings.data.audio.muteWhenHidden ? 0 : 1;
@@ -73,8 +96,16 @@ export class AudioEngine {
 
   applySettings(d: SettingsData) {
     const t = this.ctx.currentTime;
-    this.master.gain.setTargetAtTime(d.audio.master * this.hiddenMute, t, 0.05);
+    this.master.gain.setTargetAtTime(d.audio.master * this.hiddenMute * this.duck, t, 0.05);
+    this.music.gain.setTargetAtTime(d.audio.master * this.hiddenMute * d.audio.music, t, 0.05);
     for (const k of Object.keys(this.groups) as AudioGroup[]) this.groups[k].gain.setTargetAtTime(d.audio[k], t, 0.05);
+  }
+
+  /** Turn the world down (1: not at all) under music. */
+  setDuck(level: number) {
+    if (level === this.duck) return;
+    this.duck = level;
+    this.master.gain.setTargetAtTime(settings.data.audio.master * this.hiddenMute * level, this.ctx.currentTime, 0.7);
   }
 
   caption(text: string, secs = 3) {
@@ -160,16 +191,23 @@ export class Emitter {
   private pos: P3 = { x: 0, y: 0, z: 0 };
   private placed = false;
   private lastDelay = 0;
+  /**
+   * Keep the speed-of-sound delay as it is, for as long as a sound is in it: moving a delay with sound in it plays
+   * that sound faster or slower (a held note swung from 25 to 445 Hz as the camera zoomed, like a record scratched).
+   */
+  holdDelay = false;
+  /** Seconds the sound takes to reach the listener, as last set. */
+  get travel() { return this.lastDelay; }
 
   constructor(readonly audio: AudioEngine, group: AudioGroup, opts: {
     refDistance?: number; rolloff?: number; maxDistance?: number; model?: DistanceModelType;
-    propagationDelay?: boolean; cone?: boolean;
+    propagationDelay?: boolean; cone?: boolean; panning?: PanningModelType;
   } = {}) {
     const ctx = audio.ctx;
     this.input = ctx.createGain();
     this.input.gain.value = 0;
     this.panner = new PannerNode(ctx, {
-      panningModel: 'HRTF',
+      panningModel: opts.panning ?? 'HRTF',
       distanceModel: opts.model ?? 'inverse',
       refDistance: opts.refDistance ?? 10,
       rolloffFactor: opts.rolloff ?? 1,
@@ -186,6 +224,7 @@ export class Emitter {
   }
 
   setPosition(p: P3, listener?: P3) {
+    if (!Number.isFinite(p.x + p.y + p.z)) return;
     const t = this.audio.ctx.currentTime;
     // The first placement (a new one-shot sound) and large jumps (camera mode switch, floating
     // origin) are set at once: easing them would start the sound at the wrong place, with no
@@ -199,17 +238,23 @@ export class Emitter {
     set(this.panner.positionX, p.x, 0.02);
     set(this.panner.positionY, p.y, 0.02);
     set(this.panner.positionZ, p.z, 0.02);
-    if (this.delay && listener) {
+    if (this.delay && listener && !this.holdDelay) {
       const d = Math.min(29, Math.hypot(p.x - listener.x, p.y - listener.y, p.z - listener.z) / SPEED_OF_SOUND);
-      // A listener jump (camera switch) changes the delay a lot at once: snap rather than warble.
-      const big = Math.abs(d - this.lastDelay) > 0.08;
+      // Only ever changed while nothing is in it (see holdDelay), so it can simply be set.
       this.lastDelay = d;
-      if (jump || big) { this.delay.delayTime.cancelScheduledValues(t); this.delay.delayTime.setValueAtTime(d, t); }
-      else this.delay.delayTime.setTargetAtTime(d, t, 0.1);
+      this.delay.delayTime.cancelScheduledValues(t);
+      this.delay.delayTime.setValueAtTime(d, t);
     }
   }
 
   get position() { return this.pos; }
+
+  /** Out of the mixer for good. */
+  dispose() {
+    this.input.disconnect();
+    this.panner.disconnect();
+    this.delay?.disconnect();
+  }
 
   setLevel(v: number, tc = 0.08) {
     this.input.gain.setTargetAtTime(Math.max(0, v), this.audio.ctx.currentTime, tc);

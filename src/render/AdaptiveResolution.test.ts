@@ -45,6 +45,20 @@ describe('AdaptiveResolution', () => {
     expect(run(a, 50, 30)).toBe(1); // a 50 Hz screen
   });
 
+  it('finds a GPU that was too slow from the start', () => {
+    const a = new AdaptiveResolution({ target: 60 });
+    // Frame time going with the pixels: 40 fps at full resolution.
+    for (let t = 0; t < 30;) { const dt = (a.scale * a.scale) / 40; a.update(dt); t += dt; }
+    expect(a.scale).toBeLessThanOrEqual(0.85);
+    expect(a.scale).toBeGreaterThanOrEqual(0.6);
+  });
+
+  it('stops where the screen, not the GPU, becomes the limit', () => {
+    const a = new AdaptiveResolution({ target: 120 });
+    for (let t = 0; t < 40;) { const dt = Math.max(1 / 75, (a.scale * a.scale) / 60); a.update(dt); t += dt; }
+    expect(a.scale).toBeGreaterThan(0.6);
+  });
+
   it('returns to full resolution when disabled', () => {
     const a = new AdaptiveResolution({ target: 60 });
     run(a, 120, 3); run(a, 30, 10);

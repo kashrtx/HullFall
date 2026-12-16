@@ -7,7 +7,7 @@ import { DEFAULT_TERRAIN, type TerrainSettings } from '../world/Terrain';
 export type Action =
   | 'bothAhead' | 'bothAstern' | 'portAhead' | 'portAstern' | 'stbdAhead' | 'stbdAstern'
   | 'helmPort' | 'helmStbd' | 'helmCentre' | 'whistle'
-  | 'camera' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
+  | 'camera' | 'freeCamera' | 'watchBow' | 'watchStern' | 'wreckGuide' | 'realDark' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
   | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7' | 'tool8' | 'tool9'
   | 'camForward' | 'camBack' | 'camLeft' | 'camRight' | 'camUp' | 'camDown';
 
@@ -23,6 +23,11 @@ export const ACTION_LABELS: Record<Action, string> = {
   helmCentre: 'Wheel — midships',
   whistle: 'Whistle (hold)',
   camera: 'Cycle camera',
+  freeCamera: 'Free camera on / off (WASD flies while it is on)',
+  watchBow: 'Go to the bow',
+  watchStern: 'Go to the stern',
+  wreckGuide: 'Show / hide the wreck outlines and paths',
+  realDark: 'Under water: real darkness on / off (until you surface)',
   cutaway: 'Cutaway view',
   pause: 'Pause',
   hideAll: 'Hide / show all panels',
@@ -53,45 +58,51 @@ export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
 export interface SettingsData {
   audio: {
     master: number; engines: number; water: number; collisions: number; horns: number;
-    ambience: number; people: number; ui: number; muteWhenHidden: boolean;
+    ambience: number; people: number; ui: number; music: number; muteWhenHidden: boolean;
   };
   graphics: { preset: GraphicsPreset; pixelRatio: number; shadows: boolean; particles: number; stars: boolean; shadowRes: number; oceanDetail: number; reflections: number; postFx: 'off' | 'fast' | 'full'; adaptiveRes: boolean; targetFps: number; underwaterView: 'clear' | 'realistic';
+    /** 'simulated': the water moves by itself (High and Ultra). 'drawn': the lighter drawn effects (Low and Medium). */
+    water: 'drawn' | 'simulated';
     /** Ambient occlusion: soft shade where surfaces meet (under boats, in corners, at the waterline). */
     ao: boolean;
+    /** The camera's lens: focus, film grading and grain. */
+    lens: boolean;
+    /** FSR 1: the share of the resolution drawn and scaled up from. 'auto': all of it, less only as dynamic resolution needs. */
+    upscale: 'off' | 'auto' | 'quality' | 'balanced' | 'performance';
     /** How much lighter than true the night is shown, 0…1. */
     nightBrightness: number };
   physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
   /** The sea floor and the land. `keepMap`: the same place every visit; off: a new one each time. */
   world: TerrainSettings & { keepMap: boolean };
   controls: Record<Action, string>;
-  interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean };
+  interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; wreckGuide: boolean; underwaterNote: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean };
   accessibility: { subtitles: boolean; reduceMotion: boolean; uiScale: number };
   camera: { fov: number; sensitivity: number };
 }
 
 export const DEFAULT_SETTINGS: SettingsData = {
-  audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear', ao: true, nightBrightness: 0 },
+  audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 60, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
     bothAhead: 'KeyW', bothAstern: 'KeyS', portAhead: 'KeyR', portAstern: 'KeyF', stbdAhead: 'KeyT', stbdAstern: 'KeyG',
     helmPort: 'KeyA', helmStbd: 'KeyD', helmCentre: 'KeyC', whistle: 'KeyB',
-    camera: 'KeyV', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
+    camera: 'KeyV', freeCamera: 'KeyZ', watchBow: 'BracketLeft', watchStern: 'BracketRight', wreckGuide: 'KeyN', realDark: 'KeyL', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
     tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8', tool9: 'Digit9',
     camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
   },
-  interface: { showBridge: true, showMetrics: true, showPanel: true, units: 'nautical', showHints: true },
+  interface: { showBridge: true, showMetrics: true, showPanel: true, wreckGuide: true, underwaterNote: true, units: 'nautical', showHints: true },
   accessibility: { subtitles: false, reduceMotion: false, uiScale: 1 },
   camera: { fov: 42, sensitivity: 1 },
 };
 
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, Partial<SettingsData['graphics']>> = {
-  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off', ao: false },
-  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast', ao: false },
-  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', ao: true },
+  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off', ao: false, lens: false, upscale: 'off', water: 'drawn' },
+  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast', ao: false, lens: false, upscale: 'auto', water: 'drawn' },
+  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', ao: true, lens: true, upscale: 'quality', water: 'simulated' },
   // Dedicated GPUs (e.g. RTX 3060): full-resolution rendering, 8k shadows, densest ocean mesh.
-  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full', ao: true },
+  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full', ao: true, lens: true, upscale: 'auto', water: 'simulated' },
 };
 
 /** Set everything a preset decides (commit() afterwards). */
@@ -112,13 +123,13 @@ function merge<T>(base: T, over: unknown): T {
 
 /** Allowed values for every enumerated setting, and [min, max] for every numeric one. */
 const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
-  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [30, 60, 90, 120], underwaterView: ['clear', 'realistic'] },
+  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [30, 60, 90, 120], underwaterView: ['clear', 'realistic'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
   physics: { helmOrders: ['modern', 'tiller1912'] },
   world: { kind: ['flat', 'dunes', 'hills', 'ridges', 'canyon', 'seamounts'], land: ['off', 'islands', 'coast', 'strait'] },
   interface: { units: ['nautical', 'metric', 'imperial'] },
 };
 const RANGES: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], [number, number]>> } = {
-  audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5] },
+  audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5], music: [0, 1] },
   graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5], nightBrightness: [0, 1] },
   physics: { maxTimeScale: [1, 60] },
   world: { relief: [0, 1], roughness: [0, 1], detail: [0, 1], scale: [250, 3000], landBearing: [0, 359], landDistance: [700, 8000], landHeight: [15, 600], seed: [1, 999999] },
@@ -180,6 +191,9 @@ class SettingsStore {
     const g = (stored as { graphics?: Record<string, unknown> } | null)?.graphics;
     if (!this.data.world.keepMap) this.data.world.seed = 1 + Math.floor(Math.random() * 99998);
     if (g && g.postFx === undefined) this.data.graphics.postFx = GRAPHICS_PRESETS[this.data.graphics.preset].postFx ?? 'full';
+    if (g && g.water === undefined) this.data.graphics.water = GRAPHICS_PRESETS[this.data.graphics.preset].water ?? 'drawn';
+    if (g && g.lens === undefined) this.data.graphics.lens = GRAPHICS_PRESETS[this.data.graphics.preset].lens ?? false;
+    if (g && g.upscale === undefined) this.data.graphics.upscale = GRAPHICS_PRESETS[this.data.graphics.preset].upscale ?? 'off';
     if (g && g.ao === undefined) this.data.graphics.ao = GRAPHICS_PRESETS[this.data.graphics.preset].ao ?? false;
   }
 
@@ -215,6 +229,8 @@ export const settings = new SettingsStore();
 /** Readable key name for a KeyboardEvent.code. */
 export function keyLabel(code: string) {
   if (!code) return '—';
+  if (code === 'BracketLeft') return '[';
+  if (code === 'BracketRight') return ']';
   return code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ').replace(/^Arrow/, 'Arrow ');
 }
 

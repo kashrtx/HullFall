@@ -82,7 +82,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const side = abs(n0.z).greaterThan(0.25);       // the sides (not the counter's after face)
 
   // --- Paint ---
-  const red = color(0x6e2418), black = color(0x050506), white = color(0xe9e6dc), gold = color(0xc49a3c);
+  const red = color(0x6e2418), black = color(0x0d0e10), white = color(0xe9e6dc), gold = color(0xc49a3c);
   const boot = float(ex.livery.bootTop);
   const isRed = smoothstep(boot.add(aaY), boot.sub(aaY), y);
   let c: any = mix(black, red, isRed);
@@ -104,7 +104,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const bx = fract(butt).sub(0.5).mul(PLATE);     // metres from the middle of this plate
   const toButt = float(PLATE * 0.5).sub(abs(bx)); // metres to the nearest butt
   // Close-up relief fades out by ~2 cm a pixel; seam lines take over by ~6 cm a pixel.
-  const relief = clamp(float(1).sub(px.div(0.045)), 0, 1);
+  const relief = clamp(float(1).sub(px.div(0.022)), 0, 1);
   const lines = clamp(float(1).sub(px.div(0.4)), 0, 1);
   // Slopes ∂h/∂x, ∂h/∂y of the plating height h (m per m).
   const lapK = LAP_STEP / LAP_BEVEL;
@@ -164,7 +164,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const patch = texture(noiseMap(), vec2(x, y).div(17)).toVar(), runs = texture(noiseMap(), vec2(x.div(5.2), y.div(61))).toVar();
   c = c.mul(patch.g.mul(0.1).add(0.95).mul(runs.r.mul(0.1).add(0.95)));
   const salt = smoothstep(0.55, 1, runs.b).mul(smoothstep(boot.add(8), boot.add(1), y)).mul(isRed.oneMinus()).mul(isWhite.oneMinus());
-  c = mix(c, color(0x6f7274), salt.mul(0.09));
+  c = mix(c, color(0x6f7274), salt.mul(0.14));
   c = mix(c, color(0x8b8577), smoothstep(0.5, 1, runs.g).mul(isWhite).mul(0.1));
   const tide = smoothstep(boot.add(1.4), boot, y).mul(isRed.oneMinus());
   c = mix(c, color(0x1b1a16), tide.mul(0.5));

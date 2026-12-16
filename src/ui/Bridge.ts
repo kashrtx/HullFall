@@ -331,7 +331,7 @@ export class Bridge {
     r.rpmS.textContent = `${pr.engines.starboard.rpm.toFixed(0)} rpm`;
     r.rpmT.textContent = `${pr.turbineRpm.toFixed(0)} rpm`;
     r.spd.textContent = `${speedKn.toFixed(1)} kn`;
-    r.steam.textContent = `${(pr.steamAvailable * 100).toFixed(0)} %`;
+    r.steam.textContent = pr.fault() ? 'None' : `${(pr.steamAvailable * 100).toFixed(0)} %`;
     const open = this.doorsOpen();
     this.doorLamp.className = `lamp ${open ? 'green' : 'red'}`;
     this.doorBtn.querySelector('.st')!.textContent = open ? 'Open' : 'Closed';

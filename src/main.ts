@@ -24,10 +24,16 @@ import { installTheme } from './ui/theme';
 import { MenuCamera } from './render/MenuCamera';
 import { settings, keyLabel, isTypingTarget, type Action } from './ui/Settings';
 import { CameraRig, CAMERA_LABELS } from './render/CameraRig';
+import { NightSlider } from './ui/NightSlider';
+import { UnderwaterNote } from './ui/UnderwaterNote';
+import { MAIN_PIECE, WreckGuide, type Watch } from './render/WreckGuide';
 import { Effects } from './render/Effects';
 import { AudioEngine } from './audio/AudioEngine';
 import { ShipSounds } from './audio/ShipSounds';
 import { WorldSounds } from './audio/WorldSounds';
+import { MenuMusic } from './audio/MenuMusic';
+import { ShipAmbience } from './audio/ShipAmbience';
+import { DynamicWater } from './render/water/DynamicWater';
 import { Tools, TOOL_ORDER, type ToolId } from './ui/Tools';
 import { PhysicsHost } from './sim/PhysicsHost';
 import { PostFX } from './render/PostFX';
@@ -47,10 +53,19 @@ const REBASE_DISTANCE = 5000;
 const ORIGIN_LAT = 41.732, ORIGIN_LON = -49.946;
 /** Helm change while a wheel key is held (degrees of helm per second; the steering gear lags behind). */
 const HELM_KEY_RATE = 8;
+/** Clear underwater view: least light in the water (as a share of daylight's), and the fill light in it. */
+const CLEAR_LIGHT = 0.5, CLEAR_FILL = 0.9;
 /** Re-light the sky after the ship's clock has moved this far (hours): 5 simulated minutes. */
 const SKY_RELIGHT_H = 5 / 60;
 
 async function main() {
+  // Sound first: the music plays over the loading screen.
+  const audio = new AudioEngine(), music = new MenuMusic(audio);
+  const wakeHint = () => loading.soundHint(!(audio.running && music.inUse) && settings.data.audio.music > 0);
+  for (const e of ['focus', 'blur']) window.addEventListener(e, wakeHint);
+  audio.ctx.addEventListener('statechange', wakeHint);
+  wakeHint();
+  music.show('loading', true);
   await loading.step(0.03, 'Starting the physics');
   await RAPIER.init();
   await loading.step(0.07, 'Starting the graphics');
@@ -72,7 +87,10 @@ async function main() {
   const dynRes = new AdaptiveResolution({ minScale: 0.6 });
   const applyPixelRatio = () => {
     const g = settings.data.graphics;
-    const pr = Math.max(0.5, Math.min(window.devicePixelRatio, g.pixelRatio) * dynRes.scale);
+    // Upscaled, the canvas keeps every pixel and the scene is what is drawn smaller.
+    const up = postFx.upscales, share = { off: 1, auto: 1, quality: 0.77, balanced: 0.67, performance: 0.59 }[g.upscale];
+    if (up) postFx.setScale(share * dynRes.scale);
+    const pr = Math.max(0.5, Math.min(window.devicePixelRatio, g.pixelRatio) * (up ? 1 : dynRes.scale));
     if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) renderer.setPixelRatio(pr);
   };
   // Start low off her starboard bow, about where a tender would lie: at 14 m the horizon cuts across
@@ -100,7 +118,11 @@ async function main() {
   if (storedEnv.clarity !== undefined) ocean.clarity.value = storedEnv.clarity;
   scene.add(ocean.mesh);
   postFx.openSea = (xz) => ocean.openSea(xz);
-  postFx.setTier(settings.data.graphics.postFx, settings.data.graphics.ao);
+  {
+    const g = settings.data.graphics;
+    postFx.setTier(g.postFx, g.ao, g.lens, g.upscale !== 'off');
+    applyPixelRatio();
+  }
   const effects = new Effects(waves);
   effects.surfaceExtra = (x, z) => ocean.shipWaveHeight(x, z);
   scene.add(effects.group);
@@ -152,6 +174,10 @@ async function main() {
   const rovLight = new THREE.SpotLight(0xdfeeff, 0, 420, Math.PI / 4.5, 0.6, 1);
   rovLight.castShadow = false;
   scene.add(rovLight, rovLight.target);
+  // Clear view: the glow of the water all round, so that the side turned from the lamp still has a shape. (Always in
+  // the scene, like the lamp: dark above water.)
+  const waterFill = new THREE.HemisphereLight(0xb4dde8, 0x3b5f6b, 0);
+  scene.add(waterFill);
   let lampNear = 60;
   const lampAt = new THREE.Vector3();
   const backdrop = new THREE.Mesh(new THREE.SphereGeometry(4000, 32, 16), backdropMat);
@@ -173,6 +199,8 @@ async function main() {
   // ---------- UI ----------
   installTheme();
   const strip = new CompartmentStrip(phys);
+  const dynWater = new DynamicWater(renderer, ship, ocean, waves, effects, strip);
+  scene.add(dynWater.group);
   /** She goes back to where she started, on the map too: the ground there is clear. */
   const resetShip = () => {
     const o = waves.origin;
@@ -211,6 +239,7 @@ async function main() {
   const reenact = () => {
     struck1912 = null;
     world1912();
+    sim.follow = 'auto';
     resetShip();
     panel.usePreset('night1912');
     sim.paused = false;
@@ -236,13 +265,20 @@ async function main() {
     else if (e === 'missed') hud.toast('She has cleared it. Well steered: no sinking tonight');
     else hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
   };
-  const panel = createSandboxPanel({ objects, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
+  const panel = createSandboxPanel({ objects, onEngineFault: noAnswer, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys);
   bridge.getSimTime = () => sim.simTime;
   const hud = new Hud();
   const rig = new CameraRig(camera, rigCam, controls, renderer.domElement);
+  const guide = new WreckGuide(phys);
+  const uwNote = new UnderwaterNote();
+  const nightSlider = new NightSlider((v) => env.setNightBrightness(v));
+  /** Under water the view is lightened to see by, unless that is set otherwise or real darkness has been asked for. */
+  const clearView = () => settings.data.graphics.underwaterView !== 'realistic' && !uwNote.realDark;
+  scene.add(guide.group);
   rig.inputBlocked = () => menu.isOpen || title.isOpen;
   const hint = document.getElementById('hint')!;
   let allHidden = false;
@@ -327,6 +363,9 @@ async function main() {
       item([kl('wtDoors')], 'doors'));
     row('Camera',
       item([kl('camera')], 'mode'),
+      item([kl('freeCamera')], 'fly (WASD, Q/E, Shift)'),
+      item([kl('watchBow'), kl('watchStern')], 'bow/stern'),
+      item([kl('wreckGuide')], 'wreck paths'),
       item(['←↑↓→'], 'move'),
       item([kl('camUp'), kl('camDown')], 'up/down'),
       item([kl('cutaway')], 'cutaway'));
@@ -366,9 +405,9 @@ async function main() {
     dynRes.enabled = d.graphics.adaptiveRes;
     dynRes.target = Number(d.graphics.targetFps) || 60;
     dynRes.reset();
-    applyPixelRatio();
     renderer.shadowMap.enabled = d.graphics.shadows;
-    if (postFx.setTier(d.graphics.postFx, d.graphics.ao)) void regraph?.();
+    if (postFx.setTier(d.graphics.postFx, d.graphics.ao, d.graphics.lens, d.graphics.upscale !== 'off')) void regraph?.();
+    applyPixelRatio();
     env.setShadows(d.graphics.shadows);
     env.setNightBrightness(d.graphics.nightBrightness);
     const sres = Number(d.graphics.shadowRes) || 2048;
@@ -380,6 +419,8 @@ async function main() {
     ocean.setResolution(Number(d.graphics.oceanDetail) || 256);
     ocean.setReflections(Number(d.graphics.reflections) || 0);
     effects.particleScale = d.graphics.particles;
+    strip.setStill(d.accessibility.reduceMotion);
+    dynWater.setOn(d.graphics.water === 'simulated');
     weather.starsEnabled = d.graphics.stars;
     phys.propulsion.instantResponse = d.physics.instantEngines;
     sim.timeScale = Math.min(sim.timeScale, d.physics.maxTimeScale);
@@ -395,7 +436,7 @@ async function main() {
   objects.begin();
 
   // ---------- Audio ----------
-  const audio = new AudioEngine();
+  title.soundOn = () => audio.running && music.inUse;
   audio.onCaption = (t, s) => hud.caption(t, s);
   // Browsers start audio only after a click or key press: say so until it is running.
   const soundHint = document.createElement('div');
@@ -413,12 +454,14 @@ async function main() {
   window.addEventListener('keydown', onGesture);
   checkSound();
   const sinkingFx = new SinkingFx(ship, effects, waves);
-  ship.onReset.push(() => { effects.reset(); sinkingFx.reset(); });
+  ship.onReset.push(() => { effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
   ship.funnels.onSplash = (p, k) => effects.airBurst(p, k);
   ship.fittings.debris.onSplash = (p, k) => effects.splash(p, k);
   ship.fittings.debris.waterY = (x, z) => waves.height(x, z, host.renderTime());
+  effects.screws = () => ship.screws();
+  ship.fittings.onScrew = (label, what) => audio.caption(what === 'shakes' ? `[${label} shaking: out of balance]` : `[${label} throws a blade]`, 3);
   ship.funnels.onFall = (label, cause) => hud.toast(`${label} is down: ${cause}`);
   let lastImpactToast = 0;
   phys.onSeabedImpact.push((_p, E) => {
@@ -432,10 +475,14 @@ async function main() {
     : 'The double bottom has parted: bow and stern are free'));
   const shipSounds = new ShipSounds(audio, phys);
   const worldSounds = new WorldSounds(audio);
+  const shipAmbience = new ShipAmbience(audio, phys, worldSounds.waves, ship.funnels.down);
   shipSounds.whistle.onChange = (on) => { effects.whistleOn = on; };
   bridge.onRing = (side, answered) => {
     shipSounds.gong(answered ? 1 : 2, answered ? 0.92 : 1);
-    if (!answered) audio.caption(`[Telegraph — ${side}: ${phys.propulsion.engines[side].order.replace(/_/g, ' ').toLowerCase()}]`, 2);
+    if (answered) return;
+    audio.caption(`[Telegraph — ${side}: ${phys.propulsion.engines[side].order.replace(/_/g, ' ').toLowerCase()}]`, 2);
+    const fault = phys.engineFault();
+    if (fault) noAnswer(fault);
   };
   bridge.onWhistle = (on) => shipSounds.whistle.set(on);
   bridge.onDoors = (open) => {
@@ -663,7 +710,7 @@ async function main() {
   // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
   // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
 
-  if (import.meta.env.DEV) Object.assign(window, { __sim: { designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, effects, rig, settings, weather, hud, menu, title } });
+  if (import.meta.env.DEV) Object.assign(window, { __sim: { designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
 
   // ---------- Input ----------
   const held = new Set<Action>();
@@ -677,6 +724,7 @@ async function main() {
   // The main menu: the first time over a running sea; opened again, the voyage waits (the settings left it as it was).
   let afloat = false, pausedBeforeTitle = false;
   title.onChange = (open) => {
+    music.show('main', open);
     if (open) {
       held.clear(); shipSounds.whistle.set(false);
       toolsUi.select('none');
@@ -693,6 +741,26 @@ async function main() {
     applyVisibility();
     panel.pane.refresh();
   };
+  /** Go to a half of her, hand the choice back to the camera, or fly. */
+  const watch = (w: Watch) => {
+    if (w === 'free') {
+      hud.toast(`Camera: ${CAMERA_LABELS[rig.set(rig.mode === 'free' ? 'orbit' : 'free')]}`);
+      return;
+    }
+    const pieces = ship.pieceRefs();
+    if (w !== 'auto' && pieces.length < 2 && phys.founderedAt === null) return;
+    sim.follow = w;
+    if (w === 'auto') {
+      rig.set('orbit');
+      rig.touched = false;
+    } else {
+      const main = pieces.filter((p) => p.xb - p.xa >= MAIN_PIECE), from = main.length ? main : pieces;
+      const pc = w === 'bow' ? from[0] : from[from.length - 1];
+      rig.frame(pc.g.localToWorld(new THREE.Vector3((pc.xa + pc.xb) / 2, 12, 0)), pc.xb - pc.xa);
+    }
+    panel.pane.refresh();
+  };
+  guide.onWatch = watch;
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape' && title.isOpen && !menu.isOpen) { title.back(); return; }
     // Esc always reaches the menu, even with a slider or checkbox focused.
@@ -717,6 +785,17 @@ async function main() {
       case 'helmCentre': bridge.setHelm(0); break;
       case 'whistle': shipSounds.whistle.set(true); break;
       case 'camera': hud.toast(`Camera: ${CAMERA_LABELS[rig.cycle()]}`); break;
+      case 'freeCamera': watch('free'); break;
+      case 'watchBow': watch('bow'); break;
+      case 'watchStern': watch('stern'); break;
+      case 'realDark': uwNote.toggle(); break;
+      case 'wreckGuide': {
+        const i = settings.data.interface;
+        i.wreckGuide = !i.wreckGuide;
+        settings.commit();
+        hud.toast(i.wreckGuide ? 'Wreck outlines and paths on' : 'Wreck outlines and paths off');
+        break;
+      }
       case 'cutaway': sim.cutaway = !sim.cutaway; ship.cutaway.setEnabled(sim.cutaway); panel.pane.refresh(); break;
       case 'pause': sim.paused = !sim.paused; panel.pane.refresh(); hud.toast(sim.paused ? 'Paused' : 'Running'); break;
       case 'hideAll': allHidden = !allHidden; applyVisibility(); break;
@@ -759,9 +838,11 @@ async function main() {
     phys.shiftOrigin(dx, dz);
     ship.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
+    dynWater.shiftOrigin(dx, dz);
     ocean.shiftOrigin(dx, dz);
     tools?.thrown.shiftOrigin(dx, dz);
     rig.shiftOrigin(dx, dz);
+    guide.shiftOrigin(dx, dz);
     terrain.shiftOrigin();
     obstacles.shiftOrigin(dx, dz);
   };
@@ -783,6 +864,7 @@ async function main() {
   const groundY = (x: number, z: number) => phys.groundY(x, z);
   const camFwd = new THREE.Vector3(), camUp = new THREE.Vector3(), shipFwd = new THREE.Vector3();
   const pieceMids: THREE.Vector3[] = [];
+  const wrecks: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[] = [];
   /** The piece the auto camera is on (by its group), or null when framing the whole wreck site. */
   let autoFollow: THREE.Object3D | null = null;
 
@@ -819,6 +901,7 @@ async function main() {
     regraph = async () => {
       if (preparing) return;
       preparing = true;
+      music.show('loading', true);
       await loading.show('Preparing the new graphics settings');
       await prepare(0.05, 0.85, 'Compiling shaders');
       frames?.update(); postFx.render();
@@ -827,6 +910,7 @@ async function main() {
       lastT = lastFrameAt = performance.now();
       dynRes.reset();
       loading.hide();
+      music.show('loading', false);
     };
     await loading.step(1);
   }
@@ -834,6 +918,7 @@ async function main() {
   lastT = lastFrameAt = performance.now();
   title.open();
   loading.hide();
+  music.show('loading', false);
 
   // A fault in one of the gameplay updates must not take the frame with it (an uncaught error here
   // skipped the draw every frame and the game looked frozen): it is reported once and the frame goes on.
@@ -897,7 +982,8 @@ async function main() {
     ship.animate(simAdvance);
     const pieces = ship.pieceRefs();
     const breaksX = phys.breaks.map((b) => b.x);
-    guard('funnels', () => ship.funnels.update(simAdvance, pieces, breaksX, groundY));
+    const tornX = phys.breaks.filter((b) => b.separated && b.hog && b.sev < 0.85).map((b) => b.x);
+    guard('funnels', () => ship.funnels.update(simAdvance, pieces, breaksX, groundY, tornX));
     {
       const a = (env.settings.windFromDeg * Math.PI) / 180, u = 0.025 * env.settings.windSpeed + 0.04 * waves.state.significantHeight;
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
@@ -905,7 +991,7 @@ async function main() {
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
     guard('thrown', () => tools?.thrown.update(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
-    ocean.followCrush(ship.crumple);
+    ocean.followCrush(ship.crumple, ship.damageView);
     ocean.setHullPose(pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
 
     // Camera: follows the ship, or the chosen piece once she has broken.
@@ -917,14 +1003,19 @@ async function main() {
       pieces.forEach((pc, i) => pc.g.localToWorld(pieceMids[i].set((pc.xa + pc.xb) / 2, 12, 0)));
       const mids = pieceMids.slice(0, pieces.length);
       let pick = -1;   // −1: frame them all
-      if (sim.follow === 'bow') pick = 0;
-      else if (sim.follow === 'stern') pick = pieces.length - 1;
+      const len = pieces.map((pc) => Math.min(pc.xb, titanic.lengthBP) - Math.max(pc.xa, 0));
+      const halves = pieces.map((pc, i) => (pc.xb - pc.xa >= MAIN_PIECE ? i : -1)).filter((i) => i >= 0);
+      const held = rig.touched && autoFollow ? pieces.findIndex((pc) => pc.g === autoFollow) : -1;
+      if (sim.follow === 'bow') pick = halves[0] ?? 0;
+      else if (sim.follow === 'stern') pick = halves[halves.length - 1] ?? pieces.length - 1;
+      // (Once the view has been moved by hand, it stays with what it is on.)
+      else if (held >= 0) pick = held;
       else {
         // The piece still nearest the surface is where things are happening (the stern floats on
         // after the bow goes, rears up and goes down last). With 10 m hysteresis so it never
         // flip-flops; once every piece lies on the bottom, frame the wreck site. A fragment broken off her
         // (short against the longest piece) is never what is followed; at the break, the longest is.
-        const len = pieces.map((pc) => Math.min(pc.xb, titanic.lengthBP) - Math.max(pc.xa, 0)), longest = len.indexOf(Math.max(...len));
+        const longest = len.indexOf(Math.max(...len));
         const main = len.map((l) => l > 0.3 * len[longest]);
         const settled = mids.every((m, i) => !main[i] || m.y < groundY(m.x, m.z) + 45);
         if (!settled) {
@@ -938,7 +1029,14 @@ async function main() {
       if (pick >= 0) { followed = pieces[pick].g; focus.copy(mids[pick]); }
       else { focus.set(0, 0, 0); for (const m of mids) focus.add(m); focus.multiplyScalar(1 / mids.length); }
     }
+    wrecks.length = 0;
+    if (ship.broken || phys.flooding.damageTime !== null) pieces.forEach((pc, i) => {
+      while (pieceMids.length <= i) pieceMids.push(new THREE.Vector3());
+      pc.g.localToWorld(pieceMids[i].set((pc.xa + pc.xb) / 2, 12, 0));
+      wrecks.push({ g: pc.g, at: pieceMids[i], radius: (pc.xb - pc.xa) / 2 });
+    });
     rig.update(frameDt, followed, focus, {
+      wrecks,
       surface: (x, z) => waves.height(x, z, renderT),
       canDive: sim.underwater,
       ground: groundY,
@@ -952,7 +1050,7 @@ async function main() {
       const fwdV = shipFwd.set(1, 0, 0).applyQuaternion(mainQ);
       const upY = camUp.set(0, 1, 0).applyQuaternion(mainQ).y;
       const even = THREE.MathUtils.smoothstep(upY, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(fwdV.y), 0.06, 0.16));
-      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance);
+      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance, ship.screws());
       ocean.setWind(env.settings.windSpeed, env.settings.windFromDeg + 180);
       ocean.setLight(env.keyDir, env.sun.color, env.sunLight, env.hemi.color, env.skyLight, env.night * (1 - env.settings.cloudCover));
       setWaterLight(env.keyDir, env.sun.color, env.sunLight, renderT, waves.origin);
@@ -969,7 +1067,11 @@ async function main() {
     iceScrape *= Math.exp(-4 * frameDt);
     if (iceScrape > 0.005) worldSounds.scrape('berg', iceAt, sim.paused || iceScrape < 0.02 ? 0 : iceScrape);
     deep.position.x = camera.position.x; deep.position.z = camera.position.z;
+    if (wrecks.length) guard('wreck effects', () => effects.wreck.update(simAdvance, phys, pieces, groundY, effects.particleScale));
+    effects.updateUnderwater(simAdvance, !clearView() ? 0.15 + 0.6 * (1 - env.night) : 0.55 + 0.4 * (1 - env.night));
+    guard('wreck guide', () => guide.update(frameDt, pieces, camera, groundY, !allHidden && !title.isOpen && !designing, rig.underwater, rig.mode === 'free' ? 'free' : sim.follow));
     effects.update(simAdvance, renderT, phys, toWorld, camera, phys.wind, env.night, frameDt);
+    guard('simulated water', () => dynWater.update(simAdvance, frameDt, renderT, camera, rig.underwater && clearView() ? Math.max(0.55, 1 - 0.85 * env.night) : 1 - 0.85 * env.night));
     sinkingFx.update(simAdvance, renderT);
     // Rain stops when paused, but never falls faster than real time (streaks at 60× would be noise).
     if (simAdvance > 0) weatherClock += frameDt;
@@ -978,7 +1080,7 @@ async function main() {
     {
       // Daylight is used up on its way down.
       const depth = rig.underwater ? Math.max(0, -camera.position.y) : 0;
-      env.dim = settings.data.graphics.underwaterView !== 'realistic' ? 0.35 + 0.65 * Math.exp(-depth / 250) : Math.exp(-depth / 70);
+      env.dim = clearView() ? 0.35 + 0.65 * Math.exp(-depth / 250) : Math.exp(-depth / 70);
     }
     env.update(focus, camera, sim.paused ? 0 : frameDt);
     {
@@ -989,20 +1091,30 @@ async function main() {
       // Surfacing: the environment re-derives its fog (the sky may have moved on while we were down).
       if (!below && wasBelow) { env.set({}); env.update(focus, camera); }
       wasBelow = below;
-      const clear = settings.data.graphics.underwaterView !== 'realistic';
-      let rov = 0;
+      const clear = clearView();
+      let lightened = 0;
+      let rov = 0, fill = 0;
       if (below && fog) {   // no fog while the dev inspect view is on
-        const depth = Math.max(0, -camera.position.y), lit = Math.min(1, 0.02 + 0.98 * (1 - env.night) ** 1.5 + env.night * (0.1 * env.moonlight + 0.22 * settings.data.graphics.nightBrightness)) * (1 - 0.4 * env.settings.cloudCover);
+        const depth = Math.max(0, -camera.position.y);
+        let veil = 0;
+        let lit = Math.min(1, 0.02 + 0.98 * (1 - env.night) ** 1.5 + env.night * (0.1 * env.moonlight + 0.22 * settings.data.graphics.nightBrightness)) * (1 - 0.4 * env.settings.cloudCover);
         if (clear) {
           // Follow-the-wreck view: long visibility, water that never goes fully black, an ROV light
           // and auto-exposure, so the ship stays readable all the way down (and on the 1912 night).
           // On a moonless night no light comes down at all: black water, what her own lights and the lamp show.
           const k = 0.35 + 0.65 * Math.exp(-depth / 250);
+          // (Never black: her black plating needs something paler behind it to be seen by, day or night.)
+          // (As far as it is lightened, so is the window overhead: none by day.)
+          veil = Math.max(0, 1 - lit / CLEAR_LIGHT);
+          // (Deep down it is the lamp and the exposure that do it, by day as well.)
+          lightened = Math.max(veil, Math.min(1, depth / 250));
+          lit = Math.max(lit, CLEAR_LIGHT);
+          fill = CLEAR_FILL;
           fog.color.setRGB(0.02 + 0.07 * k, 0.08 + 0.22 * k, 0.12 + 0.26 * k).multiplyScalar(lit);
           fog.near = 15;
           fog.far = 380 + 320 * Math.exp(-depth / 800);
           waterTop.setRGB(0.05 + 0.14 * k, 0.17 + 0.34 * k, 0.22 + 0.36 * k).multiplyScalar(lit);
-          rov = Math.min(1, 0.25 * (1 - 0.7 * env.night) + depth / 150);
+          rov = Math.min(1, 0.5 + depth / 150);
           renderer.toneMappingExposure = env.exposure * (1 + 1.2 * (1 - Math.exp(-depth / 200)) * (1 - 0.5 * env.night));
         } else {
           const k = Math.exp(-depth / 120);
@@ -1017,6 +1129,7 @@ async function main() {
         waterDeep.copy(fog.color).multiplyScalar(1 - 0.65 * bottom);
         waterHaze.copy(fog.color);
         ocean.uBelow.value.copy(fog.color);
+        ocean.uVeil.value = Math.min(1, 4 * veil);
         backdrop.position.copy(camera.position);
       }
       // ROV light: always in the scene (adding a light later would recompile every shader, a hitch),
@@ -1030,6 +1143,9 @@ async function main() {
         }
         lampNear += (THREE.MathUtils.clamp(near, 6, 300) - lampNear) * (1 - Math.exp(-frameDt * 3));
       }
+      nightSlider.update(frameDt, env.night > 0.6, phys.flooding.damageTime !== null || phys.broken, below, !allHidden && !title.isOpen && !designing);
+      uwNote.update(frameDt, below, lightened, !allHidden && !title.isOpen && !designing);
+      waterFill.intensity = fill / renderer.toneMappingExposure;
       rovLight.intensity = (rov * 2.6 * (lampNear + 4)) / renderer.toneMappingExposure;
       rovLight.position.copy(camera.position);
       camera.getWorldDirection(rovLight.target.position).multiplyScalar(60).add(camera.position);
@@ -1037,6 +1153,12 @@ async function main() {
       backdrop.visible = below;
       env.sky.visible = !below;
       terrain.update(camera.position, below, fog ? fog.far : 1e9, renderT, Math.max(0, env.sunDir.y) * (1 - env.night) * (1 - 0.8 * env.settings.cloudCover));
+    }
+    {
+      // Deeper than one sees through the water, the surface is only the haze: not drawn (293,000 triangles on High,
+      // all the way down to a wreck and the whole time on the bottom with it).
+      const fogFar = (scene.fog as THREE.Fog | null)?.far ?? Infinity;
+      ocean.mesh.visible = !(rig.underwater && -camera.position.y > fogFar + waves.state.significantHeight);
     }
     if (inspecting) {
       env.sky.visible = false; backdrop.visible = false; ocean.mesh.visible = false;
@@ -1051,7 +1173,7 @@ async function main() {
     darkness.value = env.night;
     // Ship's lights follow the dynamos; they flicker as the steam fails (as survivors described).
     shipLights.value = phys.lights < 0.98 && phys.lights > 0.02 ? phys.lights * (0.75 + 0.25 * Math.sin(now * 0.037) * Math.sin(now * 0.011)) : phys.lights;
-    postFx.update(env.night, rig.underwater, ocean.clarity.value);
+    postFx.update(env.night, rig.underwater, ocean.clarity.value, camera.position.distanceTo(controls.target), !sim.paused && !settings.data.accessibility.reduceMotion);
     postFx.setSun(env.sunDir, env.sun.color, env.settings.haze, env.settings.cloudCover);
     if (fitCanvas()) { if (designing) renderer.render(scene, camera); else postFx.render(); }
     const t3 = performance.now();
@@ -1064,7 +1186,8 @@ async function main() {
     audio.setListener(camera.position, camFwd, camUp);
     audio.setUnderwater(waves.height(camera.position.x, camera.position.z, renderT) - camera.position.y);
     shipSounds.update(toWorld, camera.position, camFwd, sim.paused);
-    worldSounds.update(frameDt, env.settings, waves.state.significantHeight, camera.position.y, sim.paused);
+    shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
+    worldSounds.update(frameDt, env.settings, waves.state.significantHeight, camera.position.y, music.onMenu);
 
     fpsAcc += frameDt; fpsFrames++; uiTimer += frameDt;
     if (dynRes.update((now - lastFrameAt) / 1000)) applyPixelRatio();

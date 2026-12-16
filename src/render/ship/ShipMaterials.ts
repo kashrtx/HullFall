@@ -1,12 +1,13 @@
 import * as THREE from 'three/webgpu';
-import { bentNormal, bentPosition } from './ShipBend';
+import { attached, bentNormal, bentPosition } from './ShipBend';
+import { exterior } from '../../ship/titanic/exterior';
 import * as TSL from 'three/tsl';
 import { noiseMap } from '../Textures';
 
 // TSL's TypeScript typings fight generic shader code; the node graph is checked when it compiles.
 const {
   abs, attribute, clamp, color, float, floor, fract, fwidth, hash, length, materialOpacity, max, min, mix, faceDirection, normalLocal, positionGeometry,
-  select, smoothstep, texture, uniform, vec2, vec3,
+  select, smoothstep, step, texture, uniform, vec2, vec3,
 } = TSL as any;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -67,11 +68,42 @@ export function windowMask(): any {
   return select(spacing.greaterThan(0), m, float(0));
 }
 
-function glassMix(base: any, mask: any, lit = 0.9): { colorNode: any; emissiveNode: any } {
-  const glass = color(0x0e1316);
+/**
+ * Depth for openings that have none (they are drawn on a flat wall): the lintel and the side toward the sun's usual
+ * quarter shade the glass, a room or its curtains stand behind it, no two alike, and round it a frame stands proud
+ * of the wall, dark under the sill where the rain has run.
+ */
+function windowLook(): { glass: any; around: any; room: any } {
+  const win = attribute('win', 'vec4') as any, p = positionGeometry;
+  const along = select(abs(normalLocal.x).greaterThan(0.5), p.z, p.x), at = along.div(max(win.x, 1e-3));
+  const cell = fract(at).sub(0.5).mul(win.x), w = max(win.y, 0.05), h = max(abs(win.w), 0.05);
+  const u = cell.div(w), v = p.y.sub(win.z).div(h), aa = max(fwidth(along), fwidth(p.y)).add(1e-4);
+  const id = floor(at).add(floor(win.z.mul(3)).mul(173)), r1 = hash(id.add(4000)), r2 = hash(id.add(9000));
+  // A roller blind part of the way down in some, curtains drawn to the sides in others.
+  const blind = smoothstep(0.0, 0.03, v.sub(float(1).sub(r2.mul(0.45)))).mul(float(1).sub(step(0.4, r1)));
+  const drape = smoothstep(0.0, 0.04, abs(u).sub(r2.mul(0.18).add(0.22))).mul(step(0.4, r1)).mul(float(1).sub(step(0.85, r1)));
+  const folds = fract(u.mul(11)).sub(0.5).abs().mul(0.5).add(0.6);
+  let glass: any = mix(color(0x0b1013), color(0x35434b), smoothstep(0, 1, v).mul(r1.mul(0.5).add(0.5)));
+  glass = mix(glass, color(0x8c8270).mul(folds), max(blind, drape).mul(0.75));
+  // The wall's own thickness.
+  const lintel = smoothstep(float(0.11).div(h), 0, float(1).sub(v)), jamb = smoothstep(float(0.08).div(w), 0, u.add(0.5));
+  glass = glass.mul(float(1).sub(max(lintel, jamb).mul(0.8)));
+  const room = r2.mul(0.5).add(0.55).mul(float(1).sub(max(blind, drape).mul(0.45))).mul(float(1).sub(lintel.mul(0.6)));
+  // Outside it: the frame's shadow, and the run below the sill. (Gone before it could shimmer.)
+  const square = max(abs(cell).sub(w.mul(0.5)), max(win.z.sub(p.y), p.y.sub(win.z.add(h))));
+  const round = length(vec2(cell, p.y.sub(win.z.add(h.mul(0.5))))).sub(h.mul(0.5)), out = select(win.w.lessThan(0), round, square);
+  const ring = smoothstep(0.075, 0.03, out).mul(step(-0.01, out)).mul(0.32);
+  const below = smoothstep(win.z.sub(0.75), win.z, p.y).mul(step(p.y, win.z)).mul(smoothstep(w.mul(0.55), w.mul(0.25), abs(cell))).mul(0.16);
+  const near = clamp(float(1.25).sub(aa.mul(9)), 0.15, 1);
+  const around = select(win.x.greaterThan(0), float(1).sub(max(ring, below).mul(near)), float(1));
+  return { glass, around, room };
+}
+
+function glassMix(base: any, mask: any, lit: any = float(0.9)): { colorNode: any; emissiveNode: any } {
+  const W = windowLook();
   return {
-    colorNode: mix(base, glass, mask),
-    emissiveNode: WARM.mul(mask.mul(shipLights).mul(darkness).mul(lit * 1.6)),
+    colorNode: mix(base.mul(W.around), W.glass, mask),
+    emissiveNode: WARM.mul(mask.mul(shipLights).mul(darkness).mul(lit).mul(W.room).mul(1.9)),
   };
 }
 
@@ -87,6 +119,8 @@ export interface Paint {
   both?: boolean;
   /** Light given off: colour, strength by day, and what darkness adds. */
   glow?: number; day?: number; night?: number;
+  /** Its `glow` is the deck lamps' light thrown up onto it: strongest at the boat deck, gone a funnel's height above. */
+  spill?: boolean;
   /** Sooty patches (0…1: how much darker the worst are). */
   soot?: number;
 }
@@ -94,16 +128,19 @@ export const PAINTS: Record<string, Paint> = {
   // Plain white for small parts (rails, davits, boat covers) — no window logic.
   whitePlain: { color: 0xece9e0, rough: 0.55, both: true },
   // Roofs of deckhouses: painted canvas-covered steel, slightly grey from soot.
-  roof: { color: 0xc5c1b5, rough: 0.85, soot: 0.0825 },
+  roof: { color: 0xa5a196, rough: 0.8, soot: 0.12 },
   // Lifeboat covers (canvas).
-  canvas: { color: 0xd6d0bf, rough: 0.95, both: true },
+  canvas: { color: 0xbcb3a0, rough: 0.95, both: true, soot: 0.06 },
   // Dome glazing (wrought-iron and glass): dark greenish glass with a faint sky reflection; at night the staircase lights
   // show through it, a lantern rather than a lamp.
   glass: { color: 0x2f4044, rough: 0.15, metal: 0.2, glow: 0xffd9a0, night: 0.28 },
   // The navigating bridge's windows: kept dark at night so the watch can see out; a faint glow only.
   glassDark: { color: 0x1a2328, rough: 0.12, metal: 0.2, glow: 0xffd9a0, night: 0.06 },
   // Funnel / ventilator buff and black tops.
-  buff: { color: 0xc08a4a, rough: 0.6 },
+  buff: { color: 0xd89448, rough: 0.5, soot: 0.03 },
+  // The funnels' own buff: at night the boat deck's lamps and lit deckhouses light them from below, as both reference
+  // night views show. No floodlights (none are recorded on her): it is spill, and goes out with the lights.
+  funnelBuff: { color: 0xd89448, rough: 0.46, soot: 0.03, glow: 0xffc98e, night: 1.05, spill: true },
   black: { color: 0x0c0c0c, rough: 0.75 },
   // Bare/dark steel fittings (winches, bollards, anchor gear).
   ironwork: { color: 0x1d1f20, rough: 0.5, metal: 0.3 },
@@ -143,10 +180,14 @@ function paintMaterial(side: THREE.Side) {
   const m = new THREE.MeshStandardNodeMaterial({ side });
   const tint = attribute('tint', 'vec4') as any, finish = attribute('finish', 'vec4') as any, glow = attribute('glow', 'vec3') as any;
   const g = grime();
-  m.colorNode = tint.xyz.mul(float(1).sub(g.patch.mul(tint.w.mul(2.2)))).mul(g.patch.mul(-0.1).add(g.fine.mul(0.06)).add(1.02)).mul(mix(vec3(1), vec3(0.8, 0.75, 0.68), g.run.mul(0.28)));
+  m.colorNode = tint.xyz.mul(float(1).sub(g.patch.mul(tint.w.mul(2.2)))).mul(g.patch.mul(-0.1).add(g.fine.mul(0.06)).add(1.02)).mul(mix(vec3(1), vec3(0.72, 0.65, 0.56), g.run.mul(0.42)));
   m.roughnessNode = clamp(finish.x.add(g.patch.sub(0.5).mul(0.16)), 0.05, 1);
   m.metalnessNode = finish.y;
-  m.emissiveNode = glow.mul(shipLights).mul(finish.z.add(darkness.mul(finish.w)));
+  // Spill is marked by a negative day glow (see GeoBuilder): a warm pool at the funnel's foot, brighter on the sides
+  // toward the rows of lamps along the boats, fading up into the dark.
+  const spill = finish.z.lessThan(0), up = max(positionGeometry.y.sub(exterior.deck.boat), 0);
+  const pool = up.div(-3.2).exp().mul(1.15).add(up.div(-10).exp().mul(0.22)).mul(abs(normalLocal.z).mul(0.6).add(0.5)).mul(attached);
+  m.emissiveNode = glow.mul(shipLights).mul(select(spill, darkness.mul(finish.w).mul(pool), max(finish.z, 0).add(darkness.mul(finish.w))));
   return m;
 }
 
@@ -158,23 +199,26 @@ export function makeShipMaterials() {
     // Dirt washed down the walls, seams between the plates (seen close), paint of uneven gloss.
     const w = grime(), p = positionGeometry, along = select(abs(normalLocal.x).greaterThan(0.5), p.z, p.x), aa = fwidth(along).add(1e-4);
     const seam = smoothstep(float(0.018).add(aa), 0, abs(fract(along.div(5.5)).sub(0.5)).mul(5.5)).mul(clamp(float(1).sub(aa.mul(14)), 0, 1));
-    const paint = color(0xeeebe2).mul(w.patch.mul(0.05).add(0.95)).mul(mix(vec3(1), vec3(0.78, 0.72, 0.63), w.run.mul(0.3))).mul(seam.mul(-0.22).add(1));
+    const paint = color(0xeeebe2).mul(w.patch.mul(0.05).add(0.95)).mul(mix(vec3(1), vec3(0.74, 0.67, 0.57), w.run.mul(0.42))).mul(seam.mul(-0.22).add(1));
     const g = glassMix(paint, m);
     white.colorNode = g.colorNode;
     white.emissiveNode = g.emissiveNode;
     white.roughnessNode = mix(w.patch.mul(0.22).add(0.42), float(0.04), m);
-    white.metalnessNode = m.mul(0.0);
+    white.metalnessNode = m.mul(0.3);   // (glass takes the sky)
   }
 
-  // The windowed screen of the A-deck promenade: the same paint, but behind the glass is the open
-  // promenade, not a lit room, so at night it shows only the faint light of the deck lamps.
+  // The windowed screen of the A-deck promenade, its lamps lit at night nearly as bright as the rooms, and the
+  // bridge-wing cabs, which are kept dark for the watch. One material for both (one draw): the screen's windows
+  // are told by their wider pitch.
   const whiteScreen = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
   {
     const m = windowMask();
-    const g = glassMix(color(0xeeebe2), m, 0.05);
+    const screen = (attribute('win', 'vec4') as any).x.greaterThan(exterior.aDeck.windowPitch - 0.1);
+    const g = glassMix(color(0xeeebe2), m, select(screen, float(0.82), float(0.05)));
     whiteScreen.colorNode = g.colorNode;
     whiteScreen.emissiveNode = g.emissiveNode;
     whiteScreen.roughnessNode = mix(float(0.5), float(0.04), m);
+    whiteScreen.metalnessNode = m.mul(0.3);
   }
 
   // The same paint in the shade of a covered promenade (under the deck overhead, ≈45 % of the light

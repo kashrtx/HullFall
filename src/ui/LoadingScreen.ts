@@ -10,7 +10,7 @@ const TIPS = [
   () => `Press ${keyFor('cutaway')} to cut her open and watch the water find its way from room to room.`,
   () => 'She was built to float with her first four compartments flooded. The iceberg opened six.',
   () => 'Scroll down past the surface: the sinking goes on under water.',
-  () => 'Night too dark? Raise “Brighten night” under Environment, or ask for a full moon.',
+  () => 'Night too dark? Raise “Brighten night” under Sky & sea, or ask for a full moon.',
   () => 'A slow machine? Settings › Graphics has a Low preset, and the resolution follows your frame rate by itself.',
   () => `The watertight doors are yours to close: ${keyFor('wtDoors')}. Close them early.`,
   () => 'Trimmed by the bow, her screws lift clear of the water, and then she will not answer the helm.',
@@ -52,6 +52,12 @@ class LoadingScreen {
     if (this.bar) this.bar.style.transform = `scaleX(${this.at})`;
     if (this.pct) this.pct.textContent = String(Math.round(this.at * 100));
     if (what && this.what) this.what.textContent = what;
+  }
+
+  /** Browsers start sound only after a click or a key: say so until it has. */
+  soundHint(on: boolean): void {
+    const h = this.el?.querySelector<HTMLElement>('.sound');
+    if (h) h.hidden = !on;
   }
 
   async show(what: string): Promise<void> {

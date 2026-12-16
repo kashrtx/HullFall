@@ -41,6 +41,14 @@ export interface HydroDynParams {
 
 /** Drag of a foundered hull in any direction, as a share of its plan (length × breadth) at Cd 1. */
 const WRECK_DRAG = 0.3;
+/**
+ * What a broken piece's sideways way through the sea costs it, as a share of its plan at Cd 1: hanging at a slant it is
+ * driven along as it falls, but it is no glider (decks peeling, open end, wreckage streaming). The halves of 1912 lie
+ * some 600 m apart after falling 3,800 [E].
+ */
+const GLIDE_DRAG = 2.4;
+/** Height (m) of the middle of her side profile, upper works included, over her centre of mass [E]. */
+const PROFILE_ARM = 2;
 /** Extra drag at a torn end, as a multiple of the plan's own there. */
 const TORN_DRAG = 8;
 
@@ -55,16 +63,19 @@ export class Hydrodynamics {
    * @param mass, inertia current mass properties (inertia: roll, yaw, pitch)
    * @param submergence displaced volume / design volume
    * @param dt step (s): drag may at most stop the motion it acts on within the step (0 = no limit)
+   * @param immersed how far she is wholly under (0…1). Unlike `submergence` it stays 0 for a heavily flooded piece still afloat
+   * @param swirl rate about the vertical (rad/s) at which the water turns her as she falls through it (a torn stern winds
+   *   down like a sycamore seed): all the rotational drag acts on her turning relative to that, so it never fights it
    */
   compute(
     linVel: Vec3, angVel: Vec3, rot: Quat, comLocal: Vec3,
-    mass: number, inertia: Vec3, submergence: number, dt = 0,
+    mass: number, inertia: Vec3, submergence: number, dt = 0, immersed = 0, swirl = 0,
   ): { force: Vec3; torque: Vec3 } {
     const s = clamp(submergence, 0, 1.6);
     if (s <= 0) return { force: v3(), torque: v3() };
     const p = this.p;
     const v = rotateInv(rot, linVel);   // surge x, heave y, sway z
-    const w = rotateInv(rot, angVel);   // roll x, yaw y, pitch z
+    const w = rotateInv(rot, v3(angVel.x, angVel.y - swirl, angVel.z));   // roll x, yaw y, pitch z (through the water)
 
     const crit = (k: number, m: number) => 2 * Math.sqrt(Math.max(k, 0) * m);
     // Translational added mass in heave ≈ the ship's own mass for a long slender hull.
@@ -115,7 +126,15 @@ export class Hydrodynamics {
     for (let i = 0; i < N; i++) {
       const xr = p.xMin + (i + 0.5) * dx - comLocal.x;
       const vl = v.z - w.y * xr; // lateral velocity of the strip
-      const df = -0.5 * RHO_SEA * cd * T * dx * vl * Math.abs(vl) - 300 * T * dx * vl;
+      let df = -0.5 * RHO_SEA * cd * T * dx * vl * Math.abs(vl) - 300 * T * dx * vl;
+      if (immersed > 0 && p.torn) {
+        // A torn end trailing behind holds her head to her way as a drogue does (else a gliding bow wanders into circles).
+        const aft = p.torn[0] && v.x > 0, fore = p.torn[1] && v.x < 0;
+        if (aft || fore) {
+          const off = aft ? (i + 0.5) * dx : (N - i - 0.5) * dx;
+          df -= 0.5 * RHO_SEA * TORN_DRAG * Math.exp(-off / 10) * T * dx * immersed * Math.hypot(v.x, v.y) * vl;
+        }
+      }
       cz += df;
       cyaw -= xr * df;
     }
@@ -129,7 +148,9 @@ export class Hydrodynamics {
     f.z += fz;
     t.y += myaw;
     // The lateral force acts low on the hull, not at the COM: a turning ship heels outward.
-    t.x += (p.lateralForceY - comLocal.y) * fz;
+    // Wholly under, the water pushes on her whole profile, houses and all: that is above her heavy bottom, so it rights
+    // her. (Taken at half her draught, as afloat, it tipped a sinking hull over onto her back.)
+    t.x += ((p.lateralForceY - comLocal.y) * (1 - immersed) + PROFILE_ARM * immersed) * fz;
     // Roll and pitch damping: linear (radiation) + quadratic (bilge keels, eddy-making) for large-angle motion.
     // The quadratic coefficient is an estimate, to be calibrated against roll-decay data (PLAN.md §12).
     t.x -= stop((cRoll * w.x + 2.0 * inertia.x * w.x * Math.abs(w.x)) * s, w.x, inertia.x);
@@ -197,6 +218,13 @@ export class Hydrodynamics {
     }
 
 
-    return { force: rotate(rot, f), torque: rotate(rot, t) };
+    const force = rotate(rot, f);
+    if (immersed > 0 && (p.torn?.[0] || p.torn?.[1])) {
+      const B = p.breadth ?? p.designVolume / (p.draft * (p.xMax - p.xMin) * 0.7);
+      const k = 0.5 * RHO_SEA * GLIDE_DRAG * B * (p.xMax - p.xMin) * immersed * Math.hypot(linVel.x, linVel.y, linVel.z);
+      force.x -= stop(k * linVel.x, linVel.x, mass);
+      force.z -= stop(k * linVel.z, linVel.z, mass);
+    }
+    return { force, torque: rotate(rot, t) };
   }
 }

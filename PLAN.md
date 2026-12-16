@@ -809,7 +809,7 @@ Still to do for collisions:
 12. **More speed:** run pieces on separate threads after a break, or move pressure integration to the GPU (compute shader). Either would lift the ≈ 100× ceiling, which many pieces lower.
 13. **Deferred world features:** torpedoes, FFT ocean, replay and save, passengers and lifeboats, walkable interior (M5, M7–M10). NPC ships and other ships are dropped (decision 10).
 
-### Fluid water: the detailed plan (not started)
+### Fluid water: the detailed plan (built, but for what the session notes list as left)
 
 **What was asked for**
 - The water is natural and dynamic everywhere round her. The bow cuts it and pushes it aside: real bow waves, with foam.
@@ -873,6 +873,59 @@ Before building anything whose real appearance or behaviour isn't certain, we se
 - **Funnel 1 falls before the break** (at 7° by the head with water over its base, not 14°). **Each funnel's smoke dies with its boiler rooms** (1 ← 6 and 5, 2 ← 4 and 3, 3 ← 2 and 1). **On the night of 1912 the ship's clock reads 23:40 at the strike** and runs with the time since. **No stars or rain under water.**
 - **Sound, all made in code:** ice scraping, crunching and breaking up; steady steam engines and turbine; screws; the bow cutting the water; one flooding sound for all the breaches (they no longer stack up into a roar). The triple-chime whistle was rebuilt: no crackle or warble as it dies away. Recordings were tried and dropped.
 
+### Session: engines, the fall of the wreck, the camera under water (December 2026)
+- **No engines under water.** `ShipPhysics.engineFault()` says why the machinery can't drive her (steam pipes or shafts parted, engines under water, engine room flooded, fires out, lying too far over). The telegraph, `setImmediate`, `setForwardSpeed` and the thrust all obey it. Stored steam still keeps the lights up.
+- **Why both halves capsized.** Deep down the side force acted at half the draught (keel height), a flooded hull's pressure couple was top-heavy, and the stern's spin torque went mostly into roll. Now: the drag acts on the whole profile, a flooded piece hangs keel down (`keelDown`), and the spin is the water's (`swirl`).
+- **Calibrated, not emergent:** the halves' hanging trim (`BOW_TRIM`, `STERN_TRIM`), the spin for each m/s of fall (`STERN_SPIN`), the glide drag that puts the halves about 600 m apart (`GLIDE_DRAG`), and No. 4 funnel's release at the tear (`WHIP_REACH`).
+- **1912 run:** still breaks at 02:22. The stern settles back, rises on end and goes about 2.3 min later (was 1.3); she founders at 02:24. The bow dives at up to 58° and eases to about 28°. The stern turns about once in 2 min. They lie about 630 m apart, upright, some 3 m into the clay.
+- **Sea floor:** the bottom under 120 m of water is sediment whatever its shape (`MUD`); a piece lying across a hollow bends down onto it (`sag`, `Crush.bend`).
+- **Under water:** free-look camera, bow/stern buttons, outlines and paths (`render/WreckGuide.ts`), bubbles and silt (`render/WreckFx.ts`), a clear view that is never black.
+- **Seen from below at night:** the window onto the sky is never darker than the lightened water, and the surface always ripples (`UNDER_RIPPLE`). A note offers real darkness until surfacing (`ui/UnderwaterNote.ts`).
+- **Seeing in the dark:** above water, a Night brightness slider is there all night, damaged or not (user decision), folded into ☾ after 10 s. It opens out again as she is first damaged (`ui/NightSlider.ts`).
+- **Funnels at night:** spill from the boat deck's lamps at their feet (`funnelBuff`); no floodlights are recorded on her, so none are modelled.
+- **Deep wrecks keep their paint:** the light thrown up off the water overflowed below 443 m (`waterLight`) and blacked out the plating. Clamp any `exp` of a world height or depth in a shader.
+- **The berg of 1912 can be rammed:** its set damage is only for the glancing blow (`RAMMED`). Steered into, or with the helm left alone, it crushes her like any other.
+- **Frame rate:** the sea is drawn in one pass (`forceSinglePass`; three.js drew it twice), and not at all from deeper than one can see.
+
+### Session: screws, their wakes, and the menu's music (December 2026)
+- **Cutting a screw** (`render/cut/Screw.ts`, `Fittings.cutScrew`): its groups are the boss and each blade. The slicer cuts across a blade as far in as it came (inside 0.3 R, the whole blade); across the boss, the screw comes off. While at work on a screw it does not slit what shows between the blades.
+- **Thrust left** is the blades' second moment of area (the boss pushes nothing). The main thread works it out and sends `propulsion.wreck`, which must reach the worker even from inside another command (`PhysicsHost` NESTED): otherwise Reset left a cut screw without thrust.
+- **Out of balance:** load = imbalance × (rpm / Full Ahead)². Under 0.22 it holds. A cracked blade lets go after a dose of 4 load-seconds, a sound one beside two bad ones after 9 [E, compressed]. One blade cleanly gone shakes but holds, as Olympic's did on 24 February 1912 [D].
+- **Afterpeak water:** sections close together at the stern, split at the knuckle and at the screw's opening, each capped by itself. Straight between six sections it stood up to 8.7 m outside the hull.
+- **Wakes:** a race, a foam wash and tip-vortex bubbles for each screw, by its speed and blades.
+- **Menu music** (`audio/MenuMusic.ts`, `public/music/the-titanic-curse.mp3`): from references/the-titanic-curse.wav, cut at 289.6 s, high-passed at 30 Hz, the hit at 256 s turned down, compressed 2.6:1 slowly, faded at both ends, -21.4 LUFS, MP3 96 kb/s. It is streamed, and the world is ducked to 0.45 under it. No credit needed (user decision).
+- **Waves under it, and where it plays** (same file, now 112 kb/s): BigSoundBank #2570 "Cliff #1" (CC0, https://bigsoundbank.com/cliff-1-s2570.html), from 3.5 s, band-passed 90 Hz to 5.2 kHz, compressed 2:1, about 11 LU under the music, its end crossfaded into its start over 8 s so the sea carries on through the loop. It plays on the loading screen and main menu only (not the in-game settings: user decision) (`MenuMusic.show`), and is gone within a second of leaving them. It also needs the window in use (`inUse`): other open copies of the game reload to their menu at every save, and were heard over the one being played.
+- **The sea's ambience** (`public/audio/ocean-waves.mp3`, `WorldSounds`): the same recording, 113-191 s, 110 Hz to 6 kHz, compressed 3:1, a 72 s loop with a 6 s crossfade, played twice over out of step. Level and brightness follow the sea state, level also the eye's height and depth. The synthesised bed it replaces had not been connected to the output since 9a22f31.
+- **A living ship** (`audio/ShipAmbience.ts`): waves from the recording washing at the waterline nearest the ear on each side, and a faint breath at each funnel with fires, audible only beside it. Entering, the game measured -63 dBFS; it now measures -35 to -37 at the orbit camera's 210-260 m (the washes along her side a little over the open sea), -30 alongside and -26 right by a funnel under way, against the menu music's -27.
+- **Continuous filtered noise is heard as wind** (a first version with noise lapping, draught, steam and fans measured -22 to -14 and was rejected as "a tornado"): water comes from the recording, and anything soft comes as separate events with gaps (`eventLoop`). No steady tones either (they read as music).
+- **The speed-of-sound delay is set when a sound begins, never while it plays** (`Emitter.holdDelay`): moved under a held note it scratches like a record.
+- **One-shot sounds** go through `WorldSounds.once`: a capped pool, started late by the sound's travel time, plainly panned, taken out of the mixer as they end. Never an HRTF panner or a delay line each (they silenced the game under any tool held down). Start every envelope's gain at 0: a new GainNode stands at 1 until its first scheduled value.
+- **Testing beside running dev servers:** build with `write: false`. An index.html written anywhere in the project reloads every open copy.
+
+### Session: dynamic water (December 2026)
+- **The sea** (`world/water/`): 512² cells over 640 m, linear waves stepped exactly in wavenumber by WebGPU compute (an FFT axis to a dispatch), at most 64 steps a second. The hull's change in each cell is the source, shallow and deep. This replaces the plan's fragment passes and mip octaves: exact, and about 1 ms of GPU on the development machine (1024² took 6.8 ms: not used). Checked: dispersion 0.996 against the exact solution, bow wave 2.46 m at 22 kn (Noblesse: about 2.4), stern waves about 80 m (2πV²/g: 82).
+- **Water in her** (`sim/FloodSurface`, `FloodFlows`): virtual-pipe columns, 9 across, on the main thread (0.17 ms with all sixteen spaces wet), since only the eye uses them. The amounts stay the network's.
+- **Screws:** tip cavitation from σ (`sim/Cavitation`), and thrust lost near the surface (whole at the design draught: trials unchanged).
+- **Tiers:** `graphics.water`, decision 12. Nothing of it runs on Low or Medium, and WebGL2 falls back to the drawn water.
+- **Wreckage is drawn batched** (`cut/DebrisBatches`): 180 scraps were 300 draw calls. Its physics skips what can touch nothing (`Debris.canTouch`): at 60 times speed it was 9 ms a frame.
+- **The diagram marks every hole** at its place along and up the box (filled starboard, ring port, bright while it pours).
+- **Probing a live game:** never hide `effects.group` or anything else with a light in it. The light count changes, every material recompiles and the game freezes for seconds.
+- **Left of the plan:** A6 green water on deck, A8 feedback of the waves to the physics, a deck-by-deck layer in C, WebGL2.
+
+### The sea round a crushed hull
+- **The sea's cut-out** (`world/HullCut.ts`) is a signed reach each side, laid from the crushed plating with the folds it is drawn with (`CrumpleField.folded`, which must match ShipBend's `pushed`). As a half-breadth each side it cut up to 100 m² of open sea away beside a bow knocked sideways, and serrated the waterline along the folds.
+- **At a hole** the simulated sea is drawn down and whitened, air comes out in bubbles and froth, and every stream starts where the crushed plating has taken the hole.
+
+- **Reflection** off her side is a relaxation of the water inside her toward what cancels the sea's waves (forced by their rate of rise it heaped 1.88 m mounds). It soaks up her own bow wave too (1.72 m of 2.40 left at 22 kn in a 1.2 m sea), so it fades with her speed (`REFLECT_SPEED`).
+- **Through the holes** (`render/water/GashWater.ts`): wherever the drawn hole (HullDamageView.openAt) crosses the sea's surface, and at broken ends, a sheet carries the surface over the lip, down a free-fall curve and out on the water inside. The cut-out follows dents too (`inwardAt`): cut as built, a dark dry trench lay round every blast hole.
+- **Water in her, seen through them:** a stream may heap a column only `HEAP` fuller than its space (piles stood 4.7 m over the sea), the surface ends where the floor rises clear of it (it climbed the dry stem to 13.9 m), and its walls go in with dented plating (they stood out through it as a dark wedge).
+- **Reflection off her side is a relaxation toward minus the sea's wave inside her, never a source by its rate of rise.** As a source it resonated along her length: 1.9 m mounds and solid foam beside an undamaged ship in a moderate sea. Check waterline probes in Hs 1.2 after touching it.
+- **A pull on the sea is a pressure (on φ), never a repeated impulse on h.**
+- **To see a wreck, use an isolated headless browser** (Chrome, `--headless=new --enable-unsafe-webgpu`, a profile under node_modules/.cache), never the game the user is playing.
+
+### Lit windows
+- The A-deck promenade screen is lit at 0.82, close to the rooms' 0.9 (user decision: at 0.05 it read as a dead row). The bridge-wing cabs share its material and stay at 0.05 for the watch. About one porthole in seven is dark on purpose (a cabin turned in).
+
 ### Next: dynamic water and a photoreal Ultra (starting next session)
 Both are for the higher settings only: no cheap stand-ins on High or Ultra. Low keeps today's water and look, and every preset stays playable.
 
@@ -882,7 +935,14 @@ Both are for the higher settings only: no cheap stand-ins on High or Ultra. Low 
 - Water inside her (C): a shallow-water grid per flooded deck that pours in through the real damage, runs downhill as she tilts, sloshes and spills over bulkheads. Jets from the breaches. The amounts still come from `Flooding.ts`, so the calibrated timeline holds.
 - Done means: the 1912 scenario, speed trials and turning circle stay unchanged, and each preset stays within its GPU budget.
 
-**2. Photoreal graphics.** Right now Ultra looks like a toy. It should look like a film still.
+**2. Photoreal graphics.** First pass built (December 2026), by tricks rather than modelling (user decision):
+- **Sea:** the mirror is read where the waves throw it and smeared upright. It must never choose by the depth of what it shows straight below: that cut it into hard blots. A hull is not a shoal for the surf band.
+- **Light:** the baked sky has dark sea below the horizon, which gives paint and steel their form. Contact shade reads pixel centres and its 4 × 4 turns are averaged exactly (so are the underwater shafts' steps).
+- **Disguise:** windows have drawn reveals, blinds, curtains and frames; rigging fades by the share of a pixel it covers; boats are lit as curved skins.
+- **Lens (High, Ultra):** focus by the orbit target's distance, grading, grain, fringing.
+- **Upscaling:** FSR 1 (three's MIT node). FSR 2/3 or TAAU need motion vectors, and three's velocity pass does not see positions moved by shaders (sea, ship's bend, rigging, particles): write those first. FSR 4 ships as signed DirectX DLLs, and its leaked source is not to be used.
+
+What was planned, for what is still open:
 - **Anti-aliasing:** no jagged or shimmering edges on rails, rigging, masts or hull lines. Temporal AA, or MSAA plus a resolve, on High and Ultra; keep FXAA for Low. Thin geometry (wires, rails) gets coverage-aware lines so it does not flicker.
 - **Materials:** physically based steel with plate seams, rivet rows, weld and paint wear, rust streaks and soot, read as normal and roughness detail. Teak decks with planking and caulking. Glass that reflects. Higher texture resolution on Ultra.
 - **Light:** soft shadows of better quality (cascades, contact hardening), ambient occlusion (GTAO), screen-space reflections on the hull and in wet decks, a proper sky and sea reflection, a volumetric smoke and fog look, bloom from her lights.
@@ -919,5 +979,5 @@ Both are for the higher settings only: no cheap stand-ins on High or Ultra. Low 
 9. **Settings:** a full menu for audio (a slider for each sound group), graphics, physics, controls, interface, accessibility and camera.
 10. **One ship only (user decision, after S1):** the Titanic is the only ship that will be modelled. Modelling one ship accurately from 2D references took many iterations, so the ship library (M11), NPC ships and other vessels are dropped. Effort goes into the Titanic's fidelity and into **performance**: every change is measured, and the frame rate is kept stable on mid-range GPUs.
 11. **Destruction sandbox (user decision, after S2):** the whole ship is breakable everywhere, as a sandbox to play with, through the same physics. Breakups are real rigid pieces with their own buoyancy and flooding, not voxels. A per-polygon (block-game) break isn't feasible at 1:1 with real flooding. The cap is 24 pieces of at least 6 m, with no wait between a break and its flooding.
-12. **Simulated water is costly (user decision, December 2026):** on by default only in the Ultra preset, with its own checkbox under custom graphics. Low to High keep the drawn water.
+12. **Simulated water is for stronger PCs (user decision, December 2026; replaces "Ultra only"):** High and Ultra have it on by default (sea round her, cavitation, water spilling in, the animated compartment strip), with its own setting under custom graphics. Low and Medium keep the present effects as they are.
 13. **More ships, later (user decision, December 2026; reopens decision 10):** ships are to be built from pictures with the ship designer (`ui/ShipDesigner.ts`): flat starboard, port, plan, bow and stern views laid over or beside calibrated reference drawings, with live editing. Keep it free of anything Titanic-specific so another ship brings its own hull profile, openings and drawings. NPC ships sharing it need cheap levels of detail; performance first.

@@ -36,6 +36,11 @@ const CSS = `
 #menu .back button { padding: 9px 20px; border: 1px solid rgba(240,220,174,.4); border-radius: 4px; background: rgba(6,13,20,.6); color: #f6ecd6; }
 #menu .back button:hover { background: rgba(90,64,24,.7); }
 #menu .cards button:focus-visible, #menu .back button:focus-visible, #menu input:focus-visible { outline: 2px solid #ffd98a; outline-offset: 2px; }
+#menu .music { position: absolute; right: clamp(14px, 3vw, 40px); bottom: calc(7.5vh + 12px); display: flex; align-items: center; gap: 10px; color: #cfc6b1; font: 13px/1.4 system-ui, sans-serif; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
+#menu .music button { min-width: 24px; padding: 2px 4px; color: #ffd98a; font-size: 18px; text-align: center; }
+#menu .music button[aria-pressed=false] { color: #8d8779; text-decoration: line-through; }
+#menu .music button:focus-visible { outline: 2px solid #ffd98a; outline-offset: 2px; }
+#menu .music input { width: 110px; margin: 0; accent-color: #e0b85a; }
 #menu [hidden] { display: none; }
 body.in-menu #sound-hint { display: none; }
 @media (max-width: 720px) { #menu .shade { background: linear-gradient(to top, rgba(4,10,16,.9), rgba(4,10,16,.5) 60%, rgba(4,10,16,.15)); } #menu .col { justify-content: flex-end; padding-bottom: 16px; box-sizing: border-box; } }
@@ -47,8 +52,8 @@ body.in-menu #sound-hint { display: none; }
 const CARDS: [GraphicsPreset, string, string][] = [
   ['low', 'Low', 'For older laptops and phones. No shadows or reflections.'],
   ['medium', 'Medium', 'Shadows, reflections and glow, on most computers.'],
-  ['high', 'High', 'Sharper, with finer waves and soft contact shadows.'],
-  ['ultra', 'Ultra', 'Everything at its best, for a gaming graphics card.'],
+  ['high', 'High', 'For strong PCs: simulated water, sharper, soft contact shadows.'],
+  ['ultra', 'Ultra', 'Simulated water and everything at its best, for a gaming graphics card.'],
 ];
 
 /**
@@ -70,6 +75,9 @@ export class MainMenu {
   private played = false;
   private open_ = false;
   private timer = 0;
+  private musicWas = 0.7;
+  /** Whether the browser is letting sound play yet. */
+  soundOn: () => boolean = () => true;
 
   constructor() {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -91,7 +99,8 @@ export class MainMenu {
         <label class="opt"><span>Brighten the night</span><small>See her on a moonless night. 0 is as dark as it was.</small><input type="range" data-k="night" min="0" max="1" step="0.01"></label>
         <label class="opt"><span>Keep it smooth</span><small>Lowers the resolution by itself when the frame rate drops.</small><input type="checkbox" data-k="adaptive"></label>
         <p class="fps"></p>
-        <div class="back"><button data-a="back">Back</button><button data-a="more">More graphics settings</button></div></section></div>`;
+        <div class="back"><button data-a="back">Back</button><button data-a="more">More graphics settings</button></div></section></div>
+      <div class="music"><span class="wake">Click anywhere for music</span><button data-a="music" aria-label="Music" title="Music on / off">♪</button><input type="range" data-k="music" min="0" max="1" step="0.01" aria-label="Music volume"></div>`;
     document.body.appendChild(el);
     this.root = el.querySelector('nav')!;
     this.gfx = el.querySelector('section')!;
@@ -109,11 +118,19 @@ export class MainMenu {
         case 'back': this.page(false); break;
         case 'all': this.onSettings(); break;
         case 'more': this.onSettings('graphics'); break;
+        case 'music': {
+          const a = settings.data.audio;
+          if (a.music > 0) { this.musicWas = a.music; a.music = 0; } else a.music = this.musicWas;
+          settings.commit();
+          break;
+        }
       }
     });
     el.addEventListener('input', (e) => {
       const i = e.target as HTMLInputElement, g = settings.data.graphics;
-      if (i.dataset.k === 'night') g.nightBrightness = Number(i.value); else g.adaptiveRes = i.checked;
+      if (i.dataset.k === 'music') settings.data.audio.music = Number(i.value);
+      else if (i.dataset.k === 'night') g.nightBrightness = Number(i.value);
+      else g.adaptiveRes = i.checked;
       settings.commit();
     });
     el.addEventListener('keydown', (e) => {
@@ -140,7 +157,8 @@ export class MainMenu {
     this.el.classList.add('in');
     this.play.focus({ preventScroll: true });
     clearInterval(this.timer);
-    this.timer = window.setInterval(() => this.rate(), 500);
+    this.waking();
+    this.timer = window.setInterval(() => { this.rate(); this.waking(); }, 500);
     this.onChange(true);
   }
 
@@ -178,6 +196,15 @@ export class MainMenu {
     for (const b of this.gfx.querySelectorAll<HTMLElement>('[data-p]')) b.setAttribute('aria-checked', String(b.dataset.p === g.preset));
     this.gfx.querySelector<HTMLInputElement>('[data-k=night]')!.value = String(g.nightBrightness);
     this.gfx.querySelector<HTMLInputElement>('[data-k=adaptive]')!.checked = g.adaptiveRes;
+    const music = settings.data.audio.music;
+    this.el.querySelector<HTMLInputElement>('[data-k=music]')!.value = String(music);
+    this.el.querySelector('[data-a=music]')!.setAttribute('aria-pressed', String(music > 0));
+    this.waking();
+  }
+
+  /** (Browsers start sound only after a click or a key.) */
+  private waking() {
+    this.el.querySelector<HTMLElement>('.wake')!.hidden = settings.data.audio.music === 0 || this.soundOn();
   }
 
   private rate() {

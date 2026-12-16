@@ -22,6 +22,9 @@ export interface PropulsionLoads {
   forces: { fx: number; fy: number; fz: number; px: number; py: number; pz: number }[];
 }
 
+/** Share of working pressure under which the engines stall, and how fast they run down without steam (rpm/s) [E]. */
+const STALL_PRESSURE = 0.08, RUN_DOWN = 8;
+
 const orderRpm = (k: OrderKey) => machinery.orders.find((o) => o.key === k)!.rpm;
 
 /**
@@ -43,6 +46,11 @@ export class Propulsion {
   rudderAngle = 0;
   /** 0..1 share of boiler power still available. */
   steamAvailable = 1;
+  /**
+   * Why the machinery can't run (null: it can). Worked out from the ship's state whenever asked, never stored, so
+   * the bridge's copy of the ship and the physics always give the same answer to an order.
+   */
+  fault: () => string | null = () => null;
   /** Fires still burning under each funnel's boilers (0..1, funnels 1–3; uptakes from two boiler rooms each). */
   fires = [1, 1, 1];
   /** Thrust in N for display / effects. */
@@ -74,14 +82,24 @@ export class Propulsion {
 
   /** Set both engines to an order immediately (scenario setup). */
   setImmediate(order: OrderKey) {
+    if (orderRpm(order) && this.fault()) return;
     for (const e of Object.values(this.engines)) { e.order = e.answered = order; e.rpm = orderRpm(order); e.reversalTimer = 0; e.lastDir = Math.sign(e.rpm); }
     const avg = (this.engines.port.rpm + this.engines.starboard.rpm) / 2;
     this.turbineRpm = avg >= machinery.turbineMinRpm ? avg * machinery.turbineRatio : 0;
   }
 
   step(dt: number, simTime: number) {
-    const maxRpm = machinery.maxRpm * Math.cbrt(clamp(this.steamAvailable, 0, 1)); // power ∝ rpm³
+    const dead = this.fault() !== null;
+    // (Below the pressure that overcomes their own friction they stop: the cube root alone still gave 20 rpm on 2 % steam.)
+    const steam = this.steamAvailable < STALL_PRESSURE ? 0 : clamp(this.steamAvailable, 0, 1);
+    const maxRpm = machinery.maxRpm * Math.cbrt(steam); // power ∝ rpm³
     for (const e of Object.values(this.engines)) {
+      if (dead) {
+        // Nobody answers the telegraph, and with no steam behind them the engines run down.
+        e.rpm = this.instantResponse ? 0 : Math.sign(e.rpm) * Math.max(0, Math.abs(e.rpm) - RUN_DOWN * dt);
+        e.reversalTimer = 0;
+        continue;
+      }
       if (e.answered !== e.order && (this.instantResponse || simTime - e.rungAt >= machinery.engineerResponse)) e.answered = e.order;
       const target = clamp(orderRpm(e.answered), -maxRpm, maxRpm);
       if (this.instantResponse) { e.rpm = target; continue; }
@@ -99,7 +117,7 @@ export class Propulsion {
     }
     // Turbine: exhaust steam from the reciprocating engines, ahead only.
     const p = this.engines.port.rpm, s = this.engines.starboard.rpm;
-    const engaged = p > 0 && s > 0 && (p + s) / 2 >= machinery.turbineMinRpm;
+    const engaged = !dead && p > 0 && s > 0 && (p + s) / 2 >= machinery.turbineMinRpm;
     const tTarget = engaged ? ((p + s) / 2) * machinery.turbineRatio : 0;
     const dT = tTarget - this.turbineRpm, stepT = machinery.turbineRate * dt * (engaged ? 1 : 2.5);
     this.turbineRpm = Math.abs(dT) <= stepT ? tTarget : this.turbineRpm + Math.sign(dT) * stepT;
@@ -109,7 +127,8 @@ export class Propulsion {
     const maxR = machinery.rudder.maxAngleDeg;
     const cmd = clamp(this.helmCommand, -maxR, maxR);
     const dr = cmd - this.rudderAngle, sr = machinery.rudder.rateDegPerSec * dt;
-    this.rudderAngle = Math.abs(dr) <= sr ? cmd : this.rudderAngle + Math.sign(dr) * sr;
+    // (The steering gear is steam too: without it the rudder stays where it was.)
+    if (!dead) this.rudderAngle = Math.abs(dr) <= sr ? cmd : this.rudderAngle + Math.sign(dr) * sr;
   }
 
   /** Propeller thrust (N, + ahead) for one screw. */
@@ -132,15 +151,17 @@ export class Propulsion {
    * @param u surge speed (m/s, ship frame), @param vz sway (+stbd), @param yawRate (+ = bow to port, rad/s)
    * @param comX longitudinal centre of mass (for the flow angle at the rudder)
    */
-  loads(u: number, vz: number, yawRate: number, comX: number, submergence: number): PropulsionLoads {
+  loads(u: number, vz: number, yawRate: number, comX: number, submergence: number, covered = { port: 1, starboard: 1, centre: 1 }): PropulsionLoads {
     const m = machinery;
     const forces: PropulsionLoads['forces'] = [];
     const sub = clamp(submergence, 0, 1);
+    // A screw running down with nothing driving it pushes nothing.
+    const on = this.fault() ? 0 : 1, driven = (w: keyof typeof covered) => on * Math.min(sub, covered[w]);
     const va = u * (1 - m.wakeFraction);
     const P = m.propellers;
-    this.thrust.port = this.propThrust(this.engines.port.rpm, P.port.diameter, P.port.pitch, va) * sub * this.intact.port;
-    this.thrust.starboard = this.propThrust(this.engines.starboard.rpm, P.starboard.diameter, P.starboard.pitch, va) * sub * this.intact.starboard;
-    this.thrust.centre = this.propThrust(this.turbineRpm, P.centre.diameter, P.centre.pitch, va) * sub * this.intact.centre;
+    this.thrust.port = this.propThrust(this.engines.port.rpm, P.port.diameter, P.port.pitch, va) * driven('port') * this.intact.port;
+    this.thrust.starboard = this.propThrust(this.engines.starboard.rpm, P.starboard.diameter, P.starboard.pitch, va) * driven('starboard') * this.intact.starboard;
+    this.thrust.centre = this.propThrust(this.turbineRpm, P.centre.diameter, P.centre.pitch, va) * driven('centre') * this.intact.centre;
     forces.push({ fx: this.thrust.port, fy: 0, fz: 0, px: P.port.x, py: P.port.y, pz: P.port.z });
     forces.push({ fx: this.thrust.starboard, fy: 0, fz: 0, px: P.starboard.x, py: P.starboard.y, pz: P.starboard.z });
     forces.push({ fx: this.thrust.centre, fy: 0, fz: 0, px: P.centre.x, py: P.centre.y, pz: P.centre.z });

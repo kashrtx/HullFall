@@ -178,8 +178,10 @@ export class ShipSounds {
     {
       const p = toWorld(4, 8, 0);
       this.screws.em.setPosition(p);
-      const load = (Math.abs(pr.engines.port.rpm) + Math.abs(pr.engines.starboard.rpm)) / (2 * machinery.maxRpm) + pr.turbineRpm / 400;
-      const bladeRate = (Math.max(Math.abs(pr.engines.port.rpm), Math.abs(pr.engines.starboard.rpm)) / 60) * 3;
+      // Only blades make the noise: a bare boss turns silently.
+      const port = Math.abs(pr.engines.port.rpm) * Math.sqrt(pr.intact.port), stbd = Math.abs(pr.engines.starboard.rpm) * Math.sqrt(pr.intact.starboard);
+      const load = (port + stbd) / (2 * machinery.maxRpm) + (pr.turbineRpm * Math.sqrt(pr.intact.centre)) / 400;
+      const bladeRate = (Math.max(port, stbd) / 60) * 3;
       this.screws.lfo.frequency.setTargetAtTime(bladeRate, ctx.currentTime, 0.2);
       this.screws.filt.frequency.setTargetAtTime(180 + 220 * load, ctx.currentTime, 0.3);
       this.screws.churn.frequency.setTargetAtTime(300 + 250 * load, ctx.currentTime, 0.3);
@@ -345,11 +347,19 @@ export class Whistle {
     out.connect(room).connect(wet).connect(this.em.input);
   }
 
-  setPosition(p: P3, listener: P3) { this.em.setPosition(p, listener); }
+  setPosition(p: P3, listener: P3) {
+    // From the valve opening until the last of the echo is out, the distance it was blown from stands.
+    this.em.holdDelay = this.blowing || this.audio.ctx.currentTime < this.quietAt;
+    this.em.setPosition(p, listener);
+  }
+  private quietAt = 0;
 
   set(on: boolean) {
     if (on === this.blowing) return;
     this.blowing = on;
+    this.em.holdDelay = true;
+    // (The note's dying away and 3.2 s of echo, and all that is still on its way over the water.)
+    if (!on) this.quietAt = this.audio.ctx.currentTime + 4.8 + this.em.travel;
     const ctx = this.audio.ctx, t = ctx.currentTime;
     const g = this.gate.gain, b = this.breathGate.gain;
     // Hold each where it is now, mid-ramp or not (reading .value and setting it can jump, and a jump clicks).

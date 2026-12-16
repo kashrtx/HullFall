@@ -12,6 +12,8 @@ import { SortedMesh } from '../render/ship/PieceGeometry';
 import { FunnelFall, type PieceRef } from '../render/FunnelFall';
 import { Fittings } from '../render/cut/Fittings';
 import { cutMaterials } from '../render/ship/ShipMaterials';
+import type { ScrewNow } from '../render/Effects';
+import { machinery } from './titanic/machinery';
 export type { PieceRef };
 
 interface Pose { pos: THREE.Vector3; rot: THREE.Quaternion }
@@ -23,6 +25,9 @@ const HISTORY = 5;
 const HIDDEN_LAYER = 31;
 /** Piece copies made and warmed at load (more are made if she breaks further, at ≈ 0.1 s each). */
 const WARM_PIECES = 12;
+/** Which way each screw turns going ahead (about +x): the wings outward, the centre with the port one. */
+const HAND = { starboard: 1, port: -1, centre: -1 } as const;
+const FULL_AHEAD = machinery.orders.find((o) => o.key === 'FULL_AHEAD')!.rpm;
 /** Meshes longer than this are drawn by range (see PieceGeometry). */
 const LONG_MESH = 20;
 
@@ -120,7 +125,13 @@ export class ShipEntity {
     const own = new Set<THREE.Object3D>();
     for (const o of vis.own) {
       own.add(o.mesh);
-      this.fittings.addOwn(o.mesh, o.label, o.anchor, o.what ? (share) => this.phys.propulsion.wreck(o.what!, share) : undefined);
+      const w = o.what;
+      const screw = w && w !== 'rudder' ? {
+        radius: o.radius!, blades: machinery.propellers[w].blades,
+        omega: () => HAND[w] * (this.screwRpm(w) / 60) * 2 * Math.PI,
+        full: ((w === 'centre' ? machinery.turbineRatio : 1) * FULL_AHEAD * 2 * Math.PI) / 60,
+      } : undefined;
+      this.fittings.addOwn(o.mesh, o.label, o.anchor, w ? (share) => this.phys.propulsion.wreck(w, share) : undefined, screw);
     }
     this.fittings.velocityAt = (q, x) => this.velocityAt(q, x);
     this.sortLongMeshes(own);
@@ -149,6 +160,22 @@ export class ShipEntity {
       if (v.type === 'reset') { this.funnels.reset(); this.fittings.restore(); this.crumple.reset(); }
       else if (v.type === 'crush') this.crumple.crush(v.c);
     });
+  }
+
+  /** Each screw as it is now: turning how fast, how much of it left, and where its blades' tips are. */
+  screws(): ScrewNow[] {
+    return (['starboard', 'port', 'centre'] as const).map((w) => {
+      const g = this.props[w], s = this.fittings.screwState(g.children[0])!, rpm = this.screwRpm(w);
+      return {
+        key: w, rpm, at: machinery.propellers[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
+        torn: s.left.some((f) => f > 0.02 && f < 0.985), load: Math.min(1.2, Math.abs(s.spec.omega()) / s.spec.full),
+      };
+    });
+  }
+
+  private screwRpm(w: keyof typeof HAND) {
+    const pr = this.phys.propulsion;
+    return w === 'centre' ? pr.turbineRpm : pr.engines[w].rpm;
   }
 
   /** Sort the triangles of every mesh that runs along the ship by x (see PieceGeometry). */
@@ -395,10 +422,11 @@ export class ShipEntity {
    */
   animate(dt: number) {
     const pr = this.phys.propulsion;
+    const { port, starboard, centre } = HAND;
     const turn = (g: THREE.Group, rpm: number, hand: number) => { g.rotation.x += hand * (rpm / 60) * 2 * Math.PI * dt; };
-    turn(this.props.starboard, pr.engines.starboard.rpm, 1);
-    turn(this.props.port, pr.engines.port.rpm, -1);
-    turn(this.props.centre, pr.turbineRpm, -1);
+    turn(this.props.starboard, pr.engines.starboard.rpm, starboard);
+    turn(this.props.port, pr.engines.port.rpm, port);
+    turn(this.props.centre, pr.turbineRpm, centre);
     this.rudder.rotation.y = (pr.rudderAngle * Math.PI) / 180; // + = trailing edge to starboard
     for (const v of this.views) for (const [o, c] of v.movers) c.rotation.copy(o.rotation);
   }

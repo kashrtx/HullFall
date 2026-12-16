@@ -44,6 +44,8 @@ export function waterLight(n: any): any {
   const net = caustic(select(y.greaterThan(0), positionWorld.xz.add(vec2(y.mul(0.9), y.mul(-0.7))), entry));
   const below = exp(under.negate().div(13)).mul(clamp(dot(n, lightBent), 0, 1)).mul(0.5).mul(smoothstep(0, -0.8, y));
   const toward = clamp(dot(normalize(lightDir.xz.add(vec2(1e-5, 0))), n.xz).mul(1.2).add(0.15), 0, 1);
-  const above = exp(y.negate().div(5)).mul(toward).mul(float(1).sub(clamp(n.y, 0, 1))).mul(smoothstep(0, 0.35, y)).mul(clamp(abs(lightDir.y).mul(1.4), 0.05, 1)).mul(0.16);
+  // (Never of a depth: e^(depth/5) is past what a float holds from 443 m down, and infinity times nothing is not a number:
+  // it painted the whole of a deep wreck's plating black.)
+  const above = exp(max(y, 0).negate().div(5)).mul(toward).mul(float(1).sub(clamp(n.y, 0, 1))).mul(smoothstep(0, 0.35, y)).mul(clamp(abs(lightDir.y).mul(1.4), 0.05, 1)).mul(0.16);
   return lightCol.mul(net).mul(mix(below, above, smoothstep(-0.3, 0.3, y))).mul(smoothstep(0.0, 0.08, lightDir.y));
 }

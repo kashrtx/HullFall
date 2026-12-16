@@ -2,7 +2,7 @@
 
 **[▶ Play it in your browser](https://hullfall.netlify.app/)** (desktop Chrome or Edge, nothing to install)
 
-![Titanic at full speed against the setting sun, smoke streaming from her funnels](docs/images/sunset.webp)
+![Titanic in the last of the afternoon sun, her funnels mirrored in the sea](docs/images/hero.webp)
 
 A physics-driven sandbox in the browser where you sail, wreck and sink a full-size ship modelled on RMS Titanic. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
 
@@ -12,19 +12,14 @@ You can play out a version of the 1912 night, or take her apart: slice her into 
 
 | | |
 |---|---|
-| ![Titanic seen from close under her bow, in daylight](docs/images/bow.webp) | ![Going down by the bow on a moonlit night, lights still burning, her hull breaking](docs/images/breaking.webp) |
-| **Full size**, approximated in code from published dimensions | **She breaks under her own weight**, and each piece floats or sinks by itself |
-| ![The bow folded up like an accordion behind a steel ball](docs/images/crumpled-bow.webp) | ![A funnel folded over after being struck](docs/images/funnel.webp) |
-| **The hull crumples**: a 5,000-tonne ball, head-on | **Funnels buckle** and fold over where they are hit |
+| ![Full ahead, the bow wave breaking along her black hull](docs/images/full-ahead.webp) | ![The ship and an iceberg on a calm morning sea](docs/images/iceberg.webp) |
+| **Full ahead**: 22 knots, pushing up her own bow wave | **Icebergs**, solid above the water and below it |
+| ![Every porthole lit under a moonlit cloud, mirrored in the sea](docs/images/moon.webp) | ![Down by the bow at night, stern lifting, lights still burning](docs/images/sinking.webp) |
+| **Moonlight**, with the moon's real phases | **She sinks by the physics**, compartment by compartment |
+| ![Her silhouette against the setting sun, smoke drifting from her funnels](docs/images/sunset.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
+| **Any hour, any weather**, from glassy calm to hurricane | **A simulated sea** that carries her wake |
 
-| | |
-|---|---|
-| ![The ship on a moonlit sea](docs/images/moon.webp) | ![The ship in a storm, whitecaps all round her](docs/images/storm.webp) |
-| **Moonlight**, with the moon's real phases | **Weather** from glassy calm to hurricane |
-
-![Under water, with shafts of light coming down past the hull](docs/images/underwater.webp)
-
-*Dive under her: the sky and the ship above show through the waves, bent by the water. Every picture here is straight from the game.*
+*Every picture here is straight from the game on Ultra, with no retouching.*
 
 The full design, progress log and roadmap are in [PLAN.md](PLAN.md).
 
@@ -67,13 +62,13 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
   - **Fatigue:** working the hull up and down past yield fatigues the steel until it cracks through.
 - **Breaks anywhere, into any number of pieces** (up to 24, at least 6 m each). Every piece floats, floods, sinks and can be cut again, and the water comes in the moment she parts.
 - **Funnels and masts** come down when she lists, breaks or goes under, or when you knock them off. They pivot, snap their guy wires, hit the decks, go over the side and sink.
-- **The wreck:** spaces still full of air are crushed by the pressure as she goes down. Her halves topple, strike the bottom and each other, crumple, and come to rest. The seabed lies anywhere from 40 m to 3,800 m (about the depth of the real wreck).
+- **The wreck:** spaces still full of air are crushed by the pressure as she goes down. The bow dives steeply and eases to a slant, the stern winds down in a slow corkscrew, and both come round deck up. They trail bubbles, throw up silt where they land, and bed into the clay under their own weight. The seabed lies anywhere from 40 m to 3,800 m (about the depth of the real wreck).
 - **Lifeboats float off** when the sea reaches them, and loose woodwork drifts away with the wind.
 - **Icebergs** are solid, above the water and below it, with ledges that reach out under the surface.
   - **A glancing blow** opens seams along her side.
   - **Head-on at full speed** her bow folds up by some 20 m, the first three to five compartments flood, and the ice is gouged and breaks. Small bergs she smashes.
 - **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
-- **The 1912 scenario:** an approximation of the iceberg damage floods the bow; in the current model she breaks near the after expansion joint and founders at about 02:22 (the real ship sank at about 02:20). The outcome comes from the simplified models and can differ from run to run and from history.
+- **The 1912 scenario:** an approximation of the iceberg damage floods the bow; in the current model she breaks near the after expansion joint and founders at about 02:24 (the real ship sank at about 02:20). The outcome comes from the simplified models and can differ from run to run and from history.
 
 ### Destruction tools
 | Tool | What it does |
@@ -96,10 +91,14 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.
 - **Main menu** over the living scene: play, the night of 1912, or pick the graphics preset. All shaders are compiled behind the loading screen, so play doesn't stutter later.
 - **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it. On a moonless night the water is black, and her lights and the stars show through the surface.
-- **Sky and weather:** sun and moon from date, time and latitude, both casting shadows; the moon's phases; clouds lit by either; fog, rain and stars. *Brighten night* makes a moonless night easier to watch. Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
-- **Graphics presets:** Low, Medium, High and Ultra, with one suggested for your machine. Bloom, sun shafts, glare and contact shadows on the higher ones; dynamic resolution holds the frame rate.
-- **Cameras:** orbit, chase, bridge and free. The free camera dives underwater, flies fast at depth, and can auto-follow the piece still afloat.
-- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. All made in code.
+- **Sky and weather:** sun and moon from date, time and latitude, both casting shadows; the moon's phases; clouds lit by either; fog, rain and stars. *Brighten night* makes a moonless night easier to watch; all night its slider is in the bottom right corner while you are above the water (after a few seconds it folds into the ☾ button). Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
+- **Graphics presets:** Low, Medium, High and Ultra, with one suggested for your machine. Bloom, sun shafts, glare and contact shadows on the higher ones, and on High and Ultra a cinematic lens (focus, film colour, grain). AMD FSR 1 upscaling and dynamic resolution hold the frame rate.
+- **Cameras:** orbit, chase, bridge and free. Once she breaks, go to the bow or the stern, or fly freely: close to a piece on its way down the free camera falls along with it. Outlines and dashed paths show where each half is and where it will land.
+- **Simulated water (High and Ultra, WebGPU):** her hull pushes the sea aside into a real bow wave, Kelvin wake and stern waves, which wash back off her side and are dented by blasts and falling wreckage. Blade tips cavitate by their speed and depth. The sea's surface carries on through holes at the waterline and broken ends, over the lip and down to the water inside. Where it rushes in it is drawn down and foams, and the air driven out rises in bubbles and froth. Water jets in through the damage, pours over bulkheads and sloshes to the low side, in the cutaway and in the animated compartment diagram. Low and Medium keep the lighter effects.
+- **Screws:** each makes its own wash, wake and tip-vortex bubbles while it turns and has blades to do it with. The slicer takes them off blade by blade (across the boss, the whole screw). One torn and still driven fast shakes out of balance and throws its blades.
+- **Music:** "The Titanic Curse" plays softly, with waves breaking under it, on the loading screen and the main menu (Play or Continue), and nowhere else. Its volume is on the menu and under Settings → Audio.
+- **Ambience:** the open sea swells and draws back even in a flat calm, waves wash along her side as you come near, and right by a funnel you can just hear its smoke breathe. Under water the sea is muffled overhead and fades as you go down.
+- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. All made in code (the menus' music and the sea's waves are the only recordings). The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
 
 ## Controls
 
@@ -113,6 +112,10 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 | C | Wheel to midships |
 | B (hold) | Horn |
 | V | Camera: orbit → chase → bridge → free (switches glide, never jump) |
+| Z | Free camera on / off. In it W / A / S / D fly, E / Q go up / down, Shift is faster, drag looks round and the wheel moves along the view (R / F and T / G still work the telegraphs) |
+| [ / ] | Go to the bow / the stern |
+| N | Wreck outlines and paths on / off |
+| L | Under water: real darkness instead of the brightened view, until you surface |
 | Arrow keys, PageUp / PageDown | Move the camera: fly where you look in free mode; orbit/zoom/tilt in orbit; swing in chase; look in bridge. Shift + arrows = faster |
 | Shift + W / A / S / D, Shift + Q / E | Same as the arrows and PageDown / PageUp (WASD alone stays on the telegraphs and wheel) |
 | Y | Watertight doors switch |
@@ -134,12 +137,12 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 
 ## Performance
 
-The target is 60 fps on a mid-range GPU. On the development machine a frame on High takes about 12 ms at 1840 × 1120, with the ship whole or in pieces; Low takes a fraction of the graphics work, for older laptops. One full physics step takes 1 to 2 ms in the worker. If it is slow, pick a lower preset under **Graphics** in the main menu. Measurements are logged in [PLAN.md](PLAN.md) §9.
+The target is 60 fps on a mid-range GPU. On the development machine (RTX 30 class), with the ship whole at 1920 × 1080: about 200 fps on Low, 170 on Medium, 145 on High and 95 on Ultra. At higher resolutions FSR 1 upscaling takes up the slack: Ultra at 2560 × 1440 goes from 75 to about 110 fps when dynamic resolution is aiming at 120. One full physics step takes 1 to 2 ms in the worker. If it is slow, pick a lower preset under **Graphics** in the main menu. Measurements are logged in [PLAN.md](PLAN.md) §9.
 
 ## What's next
 
 From the roadmap in [PLAN.md](PLAN.md):
-- **Fluid water** for the higher settings: a bow wave and wake she really pushes up, waves that crash on her, cavitating screws, and floodwater that runs where gravity takes it. Planned in detail in PLAN.md, "Fluid water".
+- **More fluid water:** green water over the bow and her pieces rocking in each other's waves (the rest of "Fluid water" in PLAN.md is in).
 - Pieces that bend and break again on their own under the sea's loads.
 - Further out: a higher-detail model, replay and save, passengers, and a walkable interior.
 
@@ -180,7 +183,9 @@ src/
   render/SinkingFx.ts       air bursts as the hull goes under
   render/TerrainView.ts     seabed and land, drawn in tiles as you go
   render/ObstacleView.ts    icebergs and mines
-  render/PostFX.ts          bloom, sun shafts, glare, anti-aliasing
+  render/PostFX.ts          bloom, sun shafts, glare, lens, anti-aliasing, FSR 1 upscaling
+  render/water/              simulated water on screen: floodwater, spills, water through holes, cavitation
+  world/water/               the simulated sea round her (WebGPU compute)
   render/ContactShade.ts    soft shadows where things meet (High, Ultra)
   render/WaterShafts.ts     light shafts under water
   render/Textures.ts        plating, rust, planks: made in code
@@ -206,5 +211,7 @@ src/
 Hullfall is a fan-made game. It is not affiliated with or endorsed by any company or organisation connected with RMS Titanic, and it does not claim to be historically or technically exact.
 
 Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
+
+The menu music in `public/music/` mixes "The Titanic Curse" (no copyright) with a public-domain (CC0) recording of waves, which is also the sea's ambience (`public/audio/`). Neither needs a credit, and neither is claimed under this project's license.
 
 The libraries it uses keep their own licenses: three.js and Tweakpane (MIT), Rapier (Apache 2.0).

@@ -4,7 +4,7 @@ import { settings, isTypingTarget, type Action } from '../ui/Settings';
 
 export type CameraMode = 'orbit' | 'chase' | 'bridge' | 'free';
 export const CAMERA_LABELS: Record<CameraMode, string> = {
-  orbit: 'Orbit (follows ship)', chase: 'Chase', bridge: 'Bridge (wheelhouse)', free: 'Free (fly with arrows)',
+  orbit: 'Orbit (follows ship)', chase: 'Chase', bridge: 'Bridge (wheelhouse)', free: 'Free (WASD, Q/E, drag to look)',
 };
 const ORDER: CameraMode[] = ['orbit', 'chase', 'bridge', 'free'];
 
@@ -25,7 +25,15 @@ export interface CameraWorld {
   ground: (x: number, z: number) => number;
   /** Significant wave height (m), for the clearance kept above the sea when diving is off. */
   hs: number;
+  /** Pieces that may be flown round as they fall: each one's group, its middle and half its length. */
+  wrecks?: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[];
 }
+/** Free camera: within this far (m) of a sinking piece it falls along with it, not at all beyond the second. */
+const RIDE = [350, 1000] as const;
+/** Free camera: slowest and fastest (m/s) before Shift, and how much of the distance to the nearest thing it covers in a second. */
+const FLY = [14, 350] as const, FLY_BY_DISTANCE = 0.45;
+/** Free camera: furthest (rad) it looks up or down. */
+const FLY_PITCH = 1.54;
 
 /** Critically damped spring toward a target (Unity-style SmoothDamp), per component. */
 class Smooth3 {
@@ -57,7 +65,8 @@ export const CAMERA_SHIFT_CODES = Object.keys(SHIFT_KEYS);
  *  - orbit: drag to orbit around the ship, which it follows;
  *  - chase: astern and above, swinging with the ship's heading;
  *  - bridge: eye height in the wheelhouse, looking forward; drag to look around;
- *  - free: fly anywhere (arrows / Shift+WASD, Shift+Q/E or PageDown/PageUp for down/up).
+ *  - free: fly anywhere: drag looks round from where you are, WASD (or the arrows) move, E/Q go up and down, Shift is
+ *    faster, the wheel moves along the view. Close to a piece on its way down it falls along with it.
  *
  * OrbitControls and every mode drive a virtual camera (`rigCam`). The camera that is drawn follows
  * it, blending smoothly whenever the mode changes, so nothing ever jumps. The followed point is
@@ -85,6 +94,16 @@ export class CameraRig {
   private chase = { yaw: 0, dist: 230, height: 24, heading: new THREE.Vector3(1, 0, 0), init: false };
   private chaseSpring = new Smooth3();
   private flyVel = new THREE.Vector3();
+  private readonly flyEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private flySpeed: number = FLY[0];
+  /** Still to move by the wheel (notches) and by the middle button (pixels). */
+  private dolly = 0;
+  private pan = new THREE.Vector2();
+  private panning = false;
+  private readonly wreckWas = new Map<THREE.Object3D, THREE.Vector3>();
+  private followWas: { g: THREE.Object3D; at: THREE.Vector3 } | null = null;
+  /** The view has been turned, zoomed or moved by hand: it is the user's, and isn't taken away to another piece. */
+  touched = false;
   private orbitOffset = new THREE.Vector3(254, 14, 170).sub(new THREE.Vector3(134, 12, 0));
   private blend = { t: 1, time: BLEND_TIME, pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
   private seaSmooth = 0;
@@ -107,12 +126,25 @@ export class CameraRig {
    */
   constructor(readonly camera: THREE.PerspectiveCamera, readonly rigCam: THREE.PerspectiveCamera, readonly controls: OrbitControls, dom: HTMLElement) {
     dom.addEventListener('pointerdown', (e) => {
-      if (this.mode === 'bridge' && (!this.toolActive || e.button === 2 || this.leftTurns())) this.drag = { x: e.clientX, y: e.clientY };
+      if (this.cinema) return;
+      const turns = !this.toolActive || e.button === 2 || (e.button === 0 && this.leftTurns());
+      if (this.mode === 'free' && e.button === 1) { e.preventDefault(); this.panning = true; this.drag = { x: e.clientX, y: e.clientY }; }
+      else if ((this.mode === 'bridge' || this.mode === 'free') && turns) this.drag = { x: e.clientX, y: e.clientY };
+      else if (this.mode === 'orbit' && turns) this.touched = true;
     });
+    dom.addEventListener('wheel', (e) => {
+      if (this.cinema) return;
+      if (this.mode === 'orbit') this.touched = true;
+      if (this.mode !== 'free') return;
+      e.preventDefault();
+      const notches = THREE.MathUtils.clamp((e.deltaY * (e.deltaMode ? 33 : 1)) / 100, -2, 2);
+      this.dolly = THREE.MathUtils.clamp(this.dolly - notches, -8, 8);
+    }, { passive: false });
     // A button let go where the page could not see it (another window, a dialog) must not leave the view stuck to the
     // mouse: no button down means no drag.
     const loose = () => {
       this.drag = null;
+      this.panning = false;
       const c = controls as unknown as { _pointers: number[]; state: number; _onPointerMove: EventListener; _onPointerUp: EventListener };
       if (!c._pointers.length) return;
       c._pointers.length = 0;
@@ -126,11 +158,20 @@ export class CameraRig {
     window.addEventListener('pointermove', (e) => {
       if (!this.drag) return;
       const s = 0.0045 * settings.data.camera.sensitivity;
+      if (this.mode === 'free') {
+        const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y, f = this.flyEuler;
+        if (this.panning) { this.pan.x -= dx; this.pan.y += dy; } else {
+          f.y -= dx * 0.8 * s;
+          f.x = THREE.MathUtils.clamp(f.x - dy * 0.8 * s, -FLY_PITCH, FLY_PITCH);
+        }
+        this.drag = { x: e.clientX, y: e.clientY };
+        return;
+      }
       this.look.yaw += (e.clientX - this.drag.x) * s;
       this.look.pitch = THREE.MathUtils.clamp(this.look.pitch + (e.clientY - this.drag.y) * s, -1.2, 1.2);
       this.drag = { x: e.clientX, y: e.clientY };
     });
-    for (const ev of ['pointerup', 'pointercancel'] as const) window.addEventListener(ev, () => { this.drag = null; });
+    for (const ev of ['pointerup', 'pointercancel'] as const) window.addEventListener(ev, () => { this.drag = null; this.panning = false; });
 
     // Keyboard flying / orbiting. Captured before the game's own key handler, so Shift+WASD
     // moves the camera and never rings the telegraphs.
@@ -140,7 +181,9 @@ export class CameraRig {
       const a = this.camAction(e);
       if (!a) return;
       e.preventDefault();
-      this.keys.set(a, e.shiftKey && SHIFT_KEYS[e.code] === a);
+      if (this.mode === 'orbit') this.touched = true;
+      // (Flying, the letters are the camera's with or without Shift, which only makes it faster.)
+      this.keys.set(a, this.mode !== 'free' && e.shiftKey && SHIFT_KEYS[e.code] === a);
     }, { capture: true });
     window.addEventListener('keyup', (e) => {
       this.shiftHeld = e.shiftKey;
@@ -162,7 +205,7 @@ export class CameraRig {
 
   /** The camera action for this key event, if any (bound key, or Shift+W/A/S/D/Q/E). */
   private camAction(e: KeyboardEvent): typeof CAM_ACTIONS[number] | null {
-    if (e.shiftKey && SHIFT_KEYS[e.code]) return SHIFT_KEYS[e.code];
+    if ((e.shiftKey || (this.mode === 'free' && !this.cinema)) && SHIFT_KEYS[e.code]) return SHIFT_KEYS[e.code];
     const a = settings.actionFor(e.code) as Action | null;
     return a && (CAM_ACTIONS as readonly string[]).includes(a) ? (a as typeof CAM_ACTIONS[number]) : null;
   }
@@ -178,8 +221,13 @@ export class CameraRig {
     this.blendFrom(BLEND_TIME);
     const rc = this.rigCam, c = this.controls;
     if (this.mode === 'orbit') this.orbitOffset.subVectors(rc.position, c.target);
+    if (this.mode === 'free') this.keys.clear();
     this.mode = m;
-    c.enabled = m === 'orbit' || m === 'free';
+    c.enabled = m === 'orbit';
+    this.drag = null;
+    this.panning = false;
+    this.dolly = 0;
+    this.pan.set(0, 0);
     this.flyVel.set(0, 0, 0);
     if (m === 'orbit') {
       c.target.copy(this.focus);
@@ -187,8 +235,10 @@ export class CameraRig {
     } else if (m === 'free') {
       // Fly on from the current view, looking where it looked.
       rc.position.copy(this.camera.position);
-      this.tmp.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      c.target.copy(rc.position).addScaledVector(this.tmp, Math.max(40, rc.position.distanceTo(this.focus) * 0.5));
+      const f = this.flyEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      f.z = 0;
+      f.x = THREE.MathUtils.clamp(f.x, -FLY_PITCH, FLY_PITCH);
+      rc.quaternion.setFromEuler(f);
     } else if (m === 'chase') {
       this.chase.init = false;
     } else if (m === 'bridge') {
@@ -197,6 +247,27 @@ export class CameraRig {
     const near = m === 'bridge' ? 0.2 : 0.5;
     for (const cam of [this.camera, rc]) { cam.near = near; cam.updateProjectionMatrix(); }
     return m;
+  }
+
+  /**
+   * Go and look at something `size` m long at `at`: orbit it from the side of it the camera is on, whatever the mode
+   * was and however far away it was.
+   */
+  frame(at: THREE.Vector3, size: number) {
+    this.set('orbit');
+    this.blendFrom(1.4);
+    const from = this.tmp.subVectors(this.camera.position, at).setY(0);
+    if (from.lengthSq() < 1) from.set(0.4, 0, 1);
+    from.normalize();
+    const d = Math.max(60, 1.05 * size + 40);
+    this.focus.copy(at);
+    this.focusSpring.reset();
+    this.followWas = null;
+    this.controls.target.copy(at);
+    this.rigCam.position.copy(at).addScaledVector(from, d).addScaledVector(this.Y, 0.3 * d);
+    this.rigCam.lookAt(at);
+    this.orbitOffset.subVectors(this.rigCam.position, at);
+    this.touched = false;
   }
 
   /** Go from what is on the screen now to the view of the present mode. */
@@ -215,7 +286,9 @@ export class CameraRig {
   }
 
   shiftOrigin(dx: number, dz: number) {
-    for (const v of [this.camera.position, this.rigCam.position, this.controls.target, this.focus, this.blend.pos]) { v.x -= dx; v.z -= dz; }
+    const moving = [this.camera.position, this.rigCam.position, this.controls.target, this.focus, this.blend.pos, ...this.wreckWas.values()];
+    if (this.followWas) moving.push(this.followWas.at);
+    for (const v of moving) { v.x -= dx; v.z -= dz; }
   }
 
   /** Keyboard input: x right, y forward, z up (each −1…1). */
@@ -238,6 +311,13 @@ export class CameraRig {
     // Followed point: smoothed (no jitter from render timing, no jump when the followed piece changes).
     if (!this.focusInit) { this.focus.copy(focusRaw); this.focusInit = true; c.target.copy(focusRaw); }
     const prevFocus = this.tmp2.copy(this.focus);
+    // A piece on its way down is followed exactly: smoothed, it was left 100 m behind at 60× time. The smoothing is
+    // for going from one piece to another.
+    const was = this.followWas;
+    if (was && was.g === ship && focusRaw.y < -20 && was.at.distanceToSquared(focusRaw) < 1e6) {
+      this.focus.add(this.tmp.subVectors(focusRaw, was.at));
+    }
+    if (was) { was.g = ship; was.at.copy(focusRaw); } else this.followWas = { g: ship, at: focusRaw.clone() };
     this.focusSpring.update(this.focus, focusRaw, FOLLOW_TIME, dt);
     const inp = this.input();
     // Shift speeds up the arrow keys ×4 (with WASD, Shift is what makes them camera keys).
@@ -265,24 +345,37 @@ export class CameraRig {
         break;
       }
       case 'free': {
-        // Fly: speed grows with the distance to what you look at; eases in and out (no jerks).
-        // Forward flies where you look (look down and fly forward to dive); strafing stays level.
-        const fwd = this.tmp.set(0, 0, -1).applyQuaternion(rc.quaternion).normalize();
-        const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
-        if (right.lengthSq() < 1e-4) right.set(1, 0, 0).applyQuaternion(rc.quaternion).setY(0);
-        right.normalize();
-        const dist = rc.position.distanceTo(c.target);
-        // Quick: deep down (a 3.8 km dive) it scales with the depth too, so the wreck is minutes away, not hours.
-        const speed = THREE.MathUtils.clamp(Math.max(dist * 1.5, Math.abs(rc.position.y) * 0.6), 25, 3000) * boost;
+        // Fly: forward is where you look (look down and fly forward to dive), strafing stays level, and it eases in
+        // and out. The pace goes by how near the nearest piece is: careful alongside a wreck, quick across a gulf.
+        rc.quaternion.setFromEuler(this.flyEuler);
+        let near = Math.max(0, rc.position.distanceTo(this.focus) - 120), rideD = Infinity;
+        const ride = this.tmp.set(0, 0, 0);
+        for (const w of world.wrecks ?? []) {
+          const d = Math.max(0, rc.position.distanceTo(w.at) - w.radius), last = this.wreckWas.get(w.g);
+          near = Math.min(near, d);
+          if (d < rideD && last && w.at.y < 0 && rc.position.y < 5) { rideD = d; ride.subVectors(w.at, last); }
+        }
+        // Falling along with what is being looked at, so it stays where it is in the view.
+        if (rideD < RIDE[1] && ride.lengthSq() < 1e6) rc.position.addScaledVector(ride, 1 - THREE.MathUtils.smoothstep(rideD, RIDE[0], RIDE[1]));
+        const fwd = this.tmp.set(0, 0, -1).applyQuaternion(rc.quaternion);
+        const right = new THREE.Vector3(Math.cos(this.flyEuler.y), 0, -Math.sin(this.flyEuler.y));
+        const pace = THREE.MathUtils.clamp(near * FLY_BY_DISTANCE, FLY[0], FLY[1]);
+        this.flySpeed += (pace - this.flySpeed) * (1 - Math.exp(-dt / 0.4));
+        const speed = this.flySpeed * sens * (this.shiftHeld ? 4 : 1);
         const want = new THREE.Vector3()
           .addScaledVector(fwd, inp.y * speed)
           .addScaledVector(right, inp.x * speed)
           .addScaledVector(this.Y, inp.z * speed * 0.6);
         this.flyVel.lerp(want, 1 - Math.exp(-dt / 0.12));
-        const step = this.tmp.copy(this.flyVel).multiplyScalar(dt);
-        rc.position.add(step);
-        c.target.add(step);
-        c.update();
+        rc.position.addScaledVector(this.flyVel, dt);
+        const roll = this.dolly * (1 - Math.exp(-dt / 0.1));
+        this.dolly -= roll;
+        rc.position.addScaledVector(fwd, roll * Math.max(6, 0.5 * this.flySpeed));
+        if (this.pan.x || this.pan.y) {
+          const k = Math.max(0.04, 0.0025 * this.flySpeed);
+          rc.position.addScaledVector(right, this.pan.x * k).addScaledVector(this.Y, this.pan.y * k);
+          this.pan.set(0, 0);
+        }
         break;
       }
       case 'chase': {
@@ -323,6 +416,12 @@ export class CameraRig {
         c.target.copy(this.focus);
         break;
       }
+    }
+
+    for (const w of world.wrecks ?? []) {
+      let last = this.wreckWas.get(w.g);
+      if (!last) this.wreckWas.set(w.g, (last = new THREE.Vector3()));
+      last.copy(w.at);
     }
 
     // Sea surface and seabed, applied smoothly to the virtual camera.

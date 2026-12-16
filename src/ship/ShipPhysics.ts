@@ -1,8 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { G, RHO_SEA, rng, rotate, rotateInv, v3, type Quat, type Vec3 } from '../core/math';
+import { G, RHO_SEA, rng, rotate, rotateInv, smoothstep, v3, type Quat, type Vec3 } from '../core/math';
 import { ParametricHull, type FormHydrostatics } from './HullForm';
 import { HullProfile } from './HullProfile';
-import { buildHullMeshes, buildSegmentMesh, type TriMesh } from './HullMesh';
+import { buildHullMeshes, buildSegmentMesh, signedVolume, type TriMesh } from './HullMesh';
 import type { ShipParticulars } from './titanic/particulars';
 import { DAMAGE_1912, titanicSubdivision } from './titanic/subdivision';
 import { HydrostaticSolver, type HydroResult, type PressureField, type Pose, type StationBins } from '../sim/Hydrostatics';
@@ -17,6 +17,8 @@ import { crushDepth } from '../sim/CrumpleField';
 import { Obstacles } from '../sim/Obstacles';
 import { GroundContact, type Touch } from './GroundContact';
 import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Terrain';
+import { machinery } from './titanic/machinery';
+import { surfaceLoss } from '../sim/Cavitation';
 
 /** A rope/crane pull on a hull point (the Pull tool). */
 export interface Pull {
@@ -69,6 +71,8 @@ export interface HullSegment {
   mass: MassModel;
   massProps: MassProperties;
   last: HydroResult | null;
+  /** Volume inside its buoyancy hull (m³). */
+  enclosed: number;
   /** Ship-frame x range of the piece. */
   xa: number; xb: number;
   /**
@@ -131,14 +135,38 @@ const OPEN_END_PERMEABILITY = 0.95;
 const DECK_COLLAPSE_HEAD = 15;
 /** Added mass of a piece right under, as a share of the water it displaces (an average over its directions of motion). */
 const ADDED_MASS = 0.5;
-/** Righting arm (m) of a flooded wreck: boilers, engines and double bottom lie low, joinery and deckhouses high (estimate). */
-const WRECK_GZ = 1.5, WRECK_GZ_LONG = 5;
-/** The sinking stern's spin about the vertical (rad/s, ≈ a turn a minute and a half), how fast it takes it up (s), and how many times its decks and sides tear on the way down. */
-const STERN_SPIN = (2 * Math.PI) / 90, STERN_SPIN_TIME = 8, STERN_TEARS = 14;
+/**
+ * Height (m) of what little buoyancy a flooded wreck's steel and fittings have over their weight: boilers, engines and
+ * double bottom lie low, joinery and deckhouses high. This is what lands her on her bottom [E].
+ */
+const WRECK_BG = 3;
+/** Damping of her roll and of her pitch about that, as shares of critical [E]. */
+const WRECK_ROLL_DAMPING = 0.6, WRECK_PITCH_DAMPING = 0.35;
+/** Share of flooding from which a piece under water begins to behave as a wreck, and by which it wholly does. */
+const WRECK_FLOODED = [0.55, 0.9] as const;
+/**
+ * How far nose down (°) each half hangs about that: as it goes under, and deep down once the wreckage trailing from the
+ * torn end has been stripped away (over DIVE_EASES m). The bow dives steeply, then eases to a slant and keeps it to the
+ * bottom (it ploughed in forefoot first); the stern's engines are at its torn end [E].
+ */
+const BOW_TRIM = [72, 33] as const, STERN_TRIM = [60, 9] as const, DIVE_EASES = 900;
+/**
+ * The sinking stern's spin about the vertical for each m/s it falls (rad/m: with her own sideslip added, a turn in ≈ 90 s), how slowly
+ * it takes it up (s), and how many times its decks and sides tear on the way down.
+ */
+const STERN_SPIN = 0.0085, STERN_SPIN_TIME = 25, STERN_TEARS = 14;
+/** Shortest piece (m) that falls as one of the two halves of her do, not as a fragment. */
+const MAIN_HALF = 50;
 /** Arm (m) by which a wreck standing on end topples, as the torn or crumpled end under it gives way (estimate). */
 const WRECK_TOPPLE = 30;
 /** Top of the deckhouses (m over the keel), and what her upper works run into: each other and hulls, not the sea floor (group 4). */
 const UPPER_TOP = 26, UPPER_GROUPS = 0x0002_0003, BED_GROUPS = 0x0004_0001;
+/**
+ * A wreck lying across a hollow does not span it stiffly: with her girder broken in the impact, what hangs over more
+ * than SAG_GAP (m) of nothing bends down onto the ground under its own weight, a little each SAG_EVERY (s), up to
+ * SAG_MOST (m) [E].
+ */
+const SAG_GAP = 1.6, SAG_EVERY = 1, SAG_STEP = 0.5, SAG_MOST = 9, SAG_STATIONS = 9;
 /** How far (rad) the two sides of a fracture can be pressed together before the plating there has crumpled solid. */
 const CRUSH_SHUT = 0.07;
 /** With the middle of both halves this far under (m), a broken hull's last hold on itself goes within this many seconds (estimate). */
@@ -164,7 +192,13 @@ const LATERAL_CAPACITY = 1.6;
 /** Opening (m²) in each compartment wrecked around a full break (≈ 30 m either side). */
 const BREAK_ZONE_AREA = 30;
 /** Share of the torn section open to the sea on the stern's side: most of it is choked by wreckage. */
-const STERN_CHOKE = 0.12;
+const STERN_CHOKE = 0.03;
+/** The same for the spaces wrecked round the break on the stern's side: they fill through that wreckage. */
+const STERN_ZONE_CHOKE = 0.12;
+/** Seconds over which a torn-through section falls open to the sea, its decks folding down out of the way [E]. */
+const TEAR_OPENS = 30;
+/** Seconds for a space stove in by the pressure to fill, at 15 m of head [E]. */
+const STOVE_IN_FILL = 35;
 /** How far (m) either side a full structural break wrecks the hull. */
 const BREAK_ZONE = 30;
 /** With this much of the section cut by the tools, the break follows the cut and wrecks nothing around it. */
@@ -189,6 +223,9 @@ const DOUBLE_BOTTOM_TENSION = 2.4e8;
  * and goes (as survivors described; an estimate). Held longer, the bow would drag it under like a submarine.
  */
 const DOUBLE_BOTTOM_ENDURANCE = 5;
+
+/** Water (m) over the engine-room floor that stops the engines, and cosine of the tilt at which they stop [E]. */
+const ENGINE_DROWNED = 4.5, MACHINERY_TILT = 0.5;
 
 export interface ShipTelemetry {
   speedKn: number;
@@ -379,6 +416,7 @@ export class ShipPhysics {
       lateralForceY: T / 2,
     };
     this.propulsion = new Propulsion();
+    this.propulsion.fault = () => this.engineFault();
 
     const desc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(-p.lengthBP / 2, -T, 0)
@@ -412,7 +450,7 @@ export class ShipPhysics {
       }
       if (pts.length) houses = new Float32Array(pts);
     }
-    const sg: HullSegment = { name, body, collider: null!, upper: null, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, xa, xb, ends: null };
+    const sg: HullSegment = { name, body, collider: null!, upper: null, mesh, solver: new HydrostaticSolver(mesh), dyn, mass, massProps: mass.compute(), last: null, enclosed: signedVolume(mesh), xa, xb, ends: null };
     this.shapes.set(sg, { solid: name === 'ship' ? null : solid, houses, version: -1 });
     this.fitColliders(sg, solid, houses);
     return sg;
@@ -567,8 +605,9 @@ export class ShipPhysics {
     body.applyImpulseAtPoint({ x: d.x * impulse, y: d.y * impulse, z: d.z * impulse }, { x: P.x + pos.x, y: P.y + pos.y, z: P.z + pos.z }, true);
   }
 
-  /** Set the ship moving ahead at this speed along her heading (sandbox shortcut). */
+  /** Set the ship moving ahead at this speed along her heading (sandbox shortcut; only while her engines could drive her). */
   setForwardSpeed(knots: number) {
+    if (this.engineFault()) return;
     const body = this.main.body, r = body.rotation();
     const fx = 1 - 2 * (r.y * r.y + r.z * r.z), fz = 2 * (r.x * r.z - r.w * r.y);
     const l = Math.hypot(fx, fz) || 1, v = knots * 0.514444;
@@ -708,30 +747,63 @@ export class ShipPhysics {
       const p = sg.body.translation(), y = rotate(sg.body.rotation() as Quat, v3(x, top, 0)).y + p.y;
       const label = `Stove in by the pressure: ${c.name}`;
       if (-y < DECK_COLLAPSE_HEAD || fl.openings.some((o) => o.label === label)) return;
-      fl.addBreach(i, v3(x, top, 0), Math.max(8, c.capacity / 60), label, simTime);
+      fl.addBreach(i, v3(x, top, 0), Math.max(4, c.capacity / (10 * STOVE_IN_FILL)), label, simTime);
       this.damage.crush({ x, y: top, z: 0, dx: 0, dy: -1, dz: 0, depth: 2.2, radius: Math.min(9, (c.xFwd - c.xAft) / 2) });
     });
   }
 
+  /** How far a piece is wholly under (0…1), by the share of its hull that displaces water. */
+  private immersion(sg: HullSegment) {
+    return smoothstep(0.88, 0.995, (sg.last?.volume ?? 0) / sg.enclosed);
+  }
+
   /**
-   * A wreck under water, `weight` (N) heavier than what it displaces. Its heavy parts lie low, so it turns keel down as it
-   * falls; and standing on the sea floor on one end it does not stay there: what it stands on folds up, and it comes down.
+   * What holds a flooded wreck keel down as it falls. Pressure over a hull that is full of water makes a couple that is
+   * none of the wreck's: the model spreads her steel evenly and leaves what can't flood (the packed holds low in her) as
+   * buoyancy, so full she was top-heavy. As she fills, that couple gives way to a wreck's own: her weight low and what
+   * little buoyancy she has above it, a little toward the after end so that she hangs by the nose. It is a pendulum:
+   * whatever attitude she went under in, she comes round deck up.
+   */
+  private keelDown(sg: HullSegment, r: HydroResult, com: Vec3, under: number, swirl: number) {
+    let water = 0, room = sg.ends?.capacity ?? 0;
+    for (const w of sg.mass.dynamic) water += w.massKg / RHO_SEA;
+    this.compartments.forEach((c, i) => { if (this.segments[this.flooding.segOf?.[i] ?? 0] === sg) room += c.capacity; });
+    const k = under * smoothstep(WRECK_FLOODED[0], WRECK_FLOODED[1], water / Math.max(1, room));
+    if (k <= 0) return;
+    let lean = 0;
+    const trim = sg.xb - sg.xa < MAIN_HALF ? null : sg.name === 'bow' ? BOW_TRIM : sg.name === 'stern' ? STERN_TRIM : null;
+    if (trim) lean = Math.tan(((trim[1] + (trim[0] - trim[1]) * Math.exp(com.y / DIVE_EASES)) * Math.PI) / 180);
+    const q = sg.body.rotation() as Quat, F = sg.mass.base.mass * G, I = sg.massProps.inertia, stiff = F * WRECK_BG;
+    // Arm × (0, F, 0): buoyancy pushing up at the point above her weight.
+    const arm = rotate(q, v3(-lean * WRECK_BG, WRECK_BG, 0)), av = sg.body.angvel(), w = rotateInv(q, v3(av.x, av.y - swirl, av.z));
+    let tx = -arm.z * F, tz = arm.x * F;
+    // (Dead on her back nothing turns her: she falls off it to one side.)
+    const u = rotate(q, v3(0, 1, 0)), f = rotate(q, v3(1, 0, 0));
+    if (u.y < -0.99) { tx += 0.05 * stiff * f.x; tz += 0.05 * stiff * f.z; }
+    const damp = rotate(q, v3(-2 * WRECK_ROLL_DAMPING * Math.sqrt(stiff * I.x) * w.x, 0, -2 * WRECK_PITCH_DAMPING * Math.sqrt(stiff * I.z) * w.z));
+    const t = r.torque;
+    sg.body.addTorque({ x: k * (tx + damp.x - t.x), y: k * (damp.y - t.y), z: k * (tz + damp.z - t.z) }, true);
+  }
+
+  /**
+   * A wreck under water, `weight` (N) heavier than what it displaces, standing on the sea floor on one end does not stay
+   * there: what it stands on folds up, and it comes down.
    */
   private fallOver(sg: HullSegment, com: Vec3, weight: number) {
     if (weight <= 0) return;
     const r = sg.body.rotation() as Quat, f = rotate(r, v3(1, 0, 0)), u = rotate(r, v3(0, 1, 0));
-    // What turns her deck to the sky: about her length only (roll), and about any level line.
-    const ax = -u.z, az = u.x, roll = ax * f.x + az * f.z;
-    const a = weight * WRECK_GZ * roll, b = weight * WRECK_GZ_LONG;
-    let x = f.x * a + (ax - f.x * roll) * b, y = f.y * a - f.y * roll * b, z = f.z * a + (az - f.z * roll) * b;
+    const ax = -u.z, az = u.x;
     const steep = Math.min(1, Math.max(0, (Math.abs(f.y) - 0.25) / 0.35)), l = Math.hypot(ax, az), L = (sg.xb - sg.xa) / 2;
     if (steep > 0 && l > 1e-3 && L > 15) {
       const low = com.y - L * Math.abs(f.y) - this.p.hullSideTop * 0.5 * Math.abs(u.y);
       // (Or on another piece of her.)
       const v = sg.body.linvel();
-      if (low < this.groundY(com.x, com.z) + 8 || Math.hypot(v.x, v.y, v.z) < 1.5) { const t = (weight * WRECK_TOPPLE * steep) / l; x += ax * t; z += az * t; }
+      // (Stalled near the surface she is still floating on end, as the stern of 1912 did: that is not standing on anything.)
+      if (low < this.groundY(com.x, com.z) + 8 || (com.y < -60 && Math.hypot(v.x, v.y, v.z) < 1.5)) {
+        const t = (weight * WRECK_TOPPLE * steep) / l;
+        sg.body.addTorque({ x: ax * t, y: 0, z: az * t }, true);
+      }
     }
-    sg.body.addTorque({ x, y, z }, true);
   }
 
   /**
@@ -740,15 +812,14 @@ export class ShipPhysics {
    * winds round into a corkscrew. Air still trapped in it bursts out through its decks and sides, and the rush of water
    * tears at its upper works: it reaches the bottom far more broken than the bow (as the stern of 1912 did).
    */
-  private corkscrew(sg: HullSegment, simTime: number) {
-    const b = sg.body, v = b.linvel(), w = b.angvel(), fall = Math.max(0, Math.min(1, (-v.y - 1.5) / 4));
+  private corkscrew(sg: HullSegment, under: number, dt: number, simTime: number): number {
+    if (sg.xb - sg.xa < MAIN_HALF) return 0;
+    const v = sg.body.linvel(), fall = Math.max(0, Math.min(1, (-v.y - 1.5) / 4));
     let k = this.screw.get(sg);
-    if (!k) { k = { sign: this.flooding.state.length % 2 ? 1 : -1, next: simTime + 4, torn: 0, rand: rng(1912) }; this.screw.set(sg, k); }
-    // Spin about the vertical, gathering as it falls.
-    const r = b.rotation() as Quat, I = sg.massProps.inertia, up = rotateInv(r, v3(0, 1, 0));
-    const Iv = I.x * up.x * up.x + I.y * up.y * up.y + I.z * up.z * up.z;
-    const want = k.sign * STERN_SPIN * fall;
-    b.addTorque({ x: 0, y: (Iv * (want - w.y)) / STERN_SPIN_TIME, z: 0 }, true);
+    if (!k) { k = { sign: this.spinSense(sg), next: simTime + 4, torn: 0, rate: 0, rand: rng(1912) }; this.screw.set(sg, k); }
+    // The water turns it in step with its fall, gathering slowly. (It was a torque about the vertical sized for one axis,
+    // which on a tilted stern went mostly into roll, where she has a thirtieth of the inertia: it threw her on her back.)
+    k.rate += (k.sign * STERN_SPIN * fall * under * Math.max(0, -v.y) - k.rate) * Math.min(1, dt / STERN_SPIN_TIME);
     // Torn apart as it goes: deck pressed in from above, sides burst outward, here and there along it.
     if (fall > 0.3 && simTime >= k.next && k.torn < STERN_TEARS) {
       k.next = simTime + 3 + 5 * k.rand();
@@ -760,8 +831,19 @@ export class ShipPhysics {
         this.damage.crush({ x, y, z: side * (half - 6), dx: 0, dy: 0, dz: side, depth: 1 + 1.5 * k.rand(), radius: 4 + 3 * k.rand(), xa: sg.xa, xb: sg.xb });
       }
     }
+    return k.rate;
   }
-  private screw = new Map<HullSegment, { sign: number; next: number; torn: number; rand: () => number }>();
+  /**
+   * Which way round she winds: the way she was already swinging as she went under, else by her list (her low side leads),
+   * else (dead upright and still, when either would do) clockwise seen from above.
+   */
+  private spinSense(sg: HullSegment): number {
+    const w = sg.body.angvel().y, list = rotate(sg.body.rotation() as Quat, v3(0, 0, 1)).y;
+    if (Math.abs(w) > 0.002) return Math.sign(w);
+    if (Math.abs(list) > 0.005) return Math.sign(list);
+    return -1;
+  }
+  private screw = new Map<HullSegment, { sign: number; next: number; torn: number; rate: number; rand: () => number }>();
 
   /** One physics step's worth of fluid work: flooding, mass update, loads. Call before world.step(). */
   preStep(dt: number, field: PressureField, simTime: number) {
@@ -800,15 +882,16 @@ export class ShipPhysics {
       const pose = this.poseOf(sg);
       const com = this.worldCom(sg);
       const r = (sg.last = sg.solver.compute(pose, field, com, whole ? this.bins : undefined));
-      const mp = sg.massProps;
-      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume, dt);
+      const mp = sg.massProps, under = this.immersion(sg);
+      const swirl = sg.name === 'stern' && com.y < -20 ? this.corkscrew(sg, under, dt, simTime) : 0;
+      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume, dt, under, swirl);
       sg.body.resetForces(false);
       sg.body.resetTorques(false);
       // (The added mass weighs nothing: hold it up.)
       sg.body.addForce({ x: r.force.x + d.force.x, y: r.force.y + d.force.y + sg.mass.added * G, z: r.force.z + d.force.z }, true);
       sg.body.addTorque({ x: r.torque.x + d.torque.x, y: r.torque.y + d.torque.y, z: r.torque.z + d.torque.z }, true);
+      if (under > 0) this.keelDown(sg, r, com, under, swirl);
       if (com.y < -12) this.fallOver(sg, com, mp.mass * G - r.force.y);
-      if (sg.name === 'stern' && com.y < -20) this.corkscrew(sg, simTime);
     }
 
     // Longitudinal strength: shear, bending and stress along the hull; failure forms a hinge.
@@ -867,11 +950,14 @@ export class ShipPhysics {
         const b = sg.body, pos = b.translation(), rot = b.rotation() as Quat;
         const lvW = b.linvel();
         const rel = rotateInv(rot, v3(-Math.cos(wd) * this.wind.speed - lvW.x, 0, -Math.sin(wd) * this.wind.speed - lvW.z));
+        // (No wind under water.)
+        const dry = 1 - this.immersion(sg);
+        if (dry <= 0) continue;
         const share = whole ? 1 : Math.max(0, Math.min(1, (sg.xb - sg.xa) / total));
         const latArea = 5000 * share, frontArea = 600;
         const fwx = q * 0.8 * frontArea * rel.x * Math.abs(rel.x);
         const fwz = q * 1.0 * latArea * rel.z * Math.abs(rel.z);
-        const Fw = rotate(rot, v3(fwx, 0, fwz));
+        const Fw = rotate(rot, v3(fwx * dry, 0, fwz * dry));
         const Pw = rotate(rot, v3(whole ? this.p.lengthBP * 0.47 : (sg.xa + sg.xb) / 2, 20, 0));
         b.addForceAtPoint(Fw, { x: Pw.x + pos.x, y: Pw.y + pos.y, z: Pw.z + pos.z }, true);
       }
@@ -939,7 +1025,10 @@ export class ShipPhysics {
       const sr = b.rotation() as Quat, sp = b.translation();
       const lv = rotateInv(sr, b.linvel()), av = rotateInv(sr, b.angvel());
       const sternImmersion = Math.max(0, Math.min(1, (-(rotate(sr, v3(0, 6, 0)).y + sp.y)) / 6 + 0.5));
-      const loads = pr.loads(lv.x, lv.z, av.y, sg.massProps.com.x, sternImmersion);
+      // Each screw draws air and races as it nears the surface.
+      const covered = (p: { x: number; y: number; z: number; diameter: number }) => surfaceLoss(-(rotate(sr, v3(p.x, p.y, p.z)).y + sp.y), p.diameter / 2);
+      const P3 = machinery.propellers;
+      const loads = pr.loads(lv.x, lv.z, av.y, sg.massProps.com.x, sternImmersion, { port: covered(P3.port), starboard: covered(P3.starboard), centre: covered(P3.centre) });
       for (const L of loads.forces) {
         const F = rotate(sr, v3(L.fx, L.fy, L.fz));
         const P = rotate(sr, v3(L.px, L.py, L.pz));
@@ -1008,6 +1097,7 @@ export class ShipPhysics {
       if (t.J / dt > 1e6) { const pre = this.preStepVel.get(sg); if (pre) this.runAground(sg, pts, t.up, pre.lin, dt, simTime); this.struckGround(sg, pts, t.J, t.up, simTime, t); }
     }
     this.collectSeabedSupport(dt);
+    for (const [sg, t] of this.aground) this.sag(sg, t, simTime);
     this.refitColliders(simTime);
   }
   private pieceOf(h: number) {
@@ -1055,6 +1145,29 @@ export class ShipPhysics {
       o.depth += by;
       if (o.depth >= 0.25) { this.damage.crush({ ...o, radius: 6, xa: sg.xa, xb: sg.xb }); o.depth = 0; }
     }
+  }
+
+  private sagged = new WeakMap<HullSegment, number>();
+  /** A piece come to rest on the sea floor settles onto it along the whole of her (see SAG_GAP). */
+  private sag(sg: HullSegment, on: Touch, simTime: number) {
+    const last = this.sagged.get(sg) ?? -Infinity;
+    if (simTime >= last && simTime < last + SAG_EVERY) return;
+    this.sagged.set(sg, simTime);
+    const b = sg.body, v = b.linvel(), w = b.angvel(), len = sg.xb - sg.xa;
+    if (len < MAIN_HALF || !on.pts.length || Math.hypot(v.x, v.y, v.z) > 1.2 || Math.hypot(w.x, w.y, w.z) > 0.03) return;
+    if (this.worldCom(sg).y > -2 * this.p.hullSideTop) return;   // (a ship run ashore is held up by her own strength and the sea)
+    const r = b.rotation() as Quat, p = b.translation(), down = rotateInv(r, v3(0, -1, 0));
+    if (down.y > -0.7) return;                                  // (not on her side)
+    const f = this.damage.field, L = this.p.lengthBP, d = v3(), q = v3();
+    let most = 0, at = 0, y = 0;
+    for (let i = 0; i < SAG_STATIONS; i++) {
+      const x = Math.min(L - 8, Math.max(0, sg.xa + (len * (i + 0.5)) / SAG_STATIONS));   // (the cut-up forefoot is meant to stand clear)
+      q.x = x; q.y = this.hull.bottom(x); q.z = 0;
+      f.at(q, d);
+      const o = rotate(r, v3(x + d.x, q.y + d.y, d.z)), over = o.y + p.y - this.groundY(o.x + p.x, o.z + p.z);
+      if (over > most && Math.hypot(d.x, d.y, d.z) < SAG_MOST) { most = over; at = x; y = q.y; }
+    }
+    if (most > SAG_GAP) this.damage.crush({ x: at, y, z: 0, dx: down.x, dy: down.y, dz: down.z, depth: Math.min(SAG_STEP, most / 2), radius: 22, bend: true, xa: sg.xa, xb: sg.xb });
   }
 
   /** Pieces touching hilly ground this step. */
@@ -1606,13 +1719,20 @@ export class ShipPhysics {
     const depth = hull.top(hb.x) - hull.bottom(hb.x);
     const beam = 2 * hull.halfBreadth(hb.x, hull.top(hb.x) - 1);
     // Torn structure either side of the break opens with the hinge.
-    for (const o of hb.openings.slice(2)) o.area = BREAK_ZONE_AREA * (hb.separated ? 1 : open * open);
+    // (Torn through, it goes on falling open for a while. A clean cut has no wreckage in the way and is open at once.)
+    const since = hb.separatedAt === null ? 0 : Math.max(0, simTime - hb.separatedAt);
+    const gape = hb.cut + (1 - hb.cut) * (1 - Math.exp(-since / TEAR_OPENS));
+    for (const o of hb.openings.slice(2)) {
+      const choke = o.pos.x < hb.x ? STERN_ZONE_CHOKE + (1 - STERN_ZONE_CHOKE) * hb.cut : 1;
+      o.area = choke * BREAK_ZONE_AREA * (hb.separated ? open * open + (1 - open * open) * gape : open * open);
+    }
     for (const o of hb.openings.slice(0, 2)) {
       // The crack runs down (hog) or up (sag) the section; its gap widens with the angle. Into the stern the way is choked
       // by what fell into it (decks, boilers, machinery): it fills over a minute or two, standing on end before it goes.
       // (Not where the tools cut her clean through: that is open.)
       const choke = o.pos.x < hb.x ? STERN_CHOKE + (1 - STERN_CHOKE) * hb.cut : 1;
-      o.area = choke * (hb.separated ? beam * depth * 0.5 : 2 + beam * depth * 0.35 * open * open);
+      const tearing = 2 + beam * depth * 0.35 * open * open;
+      o.area = choke * (hb.separated ? tearing + (beam * depth * 0.5 - tearing) * gape : tearing);
       o.pos.y = hb.hog ? hull.top(hb.x) - 1 - depth * 0.8 * open : hull.bottom(hb.x) + 2 + depth * 0.8 * open;
     }
     if (!hb.joint) return 0;
@@ -1718,6 +1838,24 @@ export class ShipPhysics {
     if (!this.broken) return { xa: -Infinity, xb: Infinity };
     const sg = this.segmentAt(this.plant.dynamoX);
     return { xa: sg.xa, xb: sg.xb };
+  }
+
+  /**
+   * Why her machinery can't drive her, or null if it can. From what the bridge's copy of the ship also has (breaks,
+   * poses, floodwater), so an order is refused alike on both sides. Stored steam keeps the lights up for a while after
+   * the fires are out (updateSteam); it doesn't drive 46,000 tons.
+   */
+  engineFault(): string | null {
+    const { engineX } = this.plant, sg = this.segmentAt(engineX);
+    if (this.steamCut()) return 'The steam pipes parted when she broke';
+    if (this.segmentAt(0) !== sg) return 'The propeller shafts have parted';
+    const r = sg.body.rotation() as Quat, deck = rotate(r, v3(engineX, this.hull.top(engineX), 0)).y + sg.body.translation().y;
+    if (deck < 0) return 'The engines are under water';
+    if (rotate(r, v3(0, 1, 0)).y < MACHINERY_TILT) return 'She lies too far over for the machinery to run';
+    const er = this.compartments.find((c) => engineX >= c.xAft && engineX < c.xFwd)!, st = this.flooding.state[er.index];
+    if (st.volume > 1e-3 && st.sol.level - st.sol.minY > ENGINE_DROWNED) return 'The engine room is flooded';
+    if (this.steamAvailable() < 0.02) return 'Every boiler fire is out';
+    return null;
   }
 
   private updateSteam(dt: number) {

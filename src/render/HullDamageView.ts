@@ -2,6 +2,10 @@ import * as THREE from 'three/webgpu';
 import type { DamageVisual, HullDamage } from '../sim/HullDamage';
 
 const W = 2048, H = 512;
+/** The coarse table of how far the plating is dented in (for the water): along her, and up each side. */
+const DW = 512, DH = 64;
+/** Share of a dent that is across her: the normal it goes in along, at the sides. */
+const ACROSS = 0.95;
 
 /**
  * Damage made visible:
@@ -21,6 +25,12 @@ export class HullDamageView {
   private geoDirty = false;
   private lastFlush = 0;
   readonly xMin: number; readonly xMax: number; readonly yMax: number;
+  /** The stretch of her (x) with a hole drawn anywhere in it. */
+  readonly holed = { from: Infinity, to: -Infinity };
+  /** The stretch dented, and a count of the changes to it. */
+  readonly dented = { from: Infinity, to: -Infinity };
+  dentVersion = 0;
+  private readonly inward = new Float32Array(DW * DH * 2);
 
   constructor(damage: HullDamage) {
     this.xMin = damage.xMin; this.xMax = damage.xMax; this.yMax = damage.yMax;
@@ -42,6 +52,21 @@ export class HullDamageView {
     this.normals = new Float32Array((g.attributes.normal as THREE.BufferAttribute).array as Float32Array);
     this.dents = new Float32Array(pos.count);
     this.half = pos.count / 2; // starboard side first, then port (HullMesh.buildHullMeshes)
+  }
+
+  /** Whether the plating is cut away at (x, y) of a side, as it is drawn. */
+  openAt(x: number, y: number, side: number): boolean {
+    if (y < 0 || y >= this.yMax || x < this.holed.from || x > this.holed.to) return false;
+    const i = Math.min(W - 1, Math.max(0, Math.floor(this.tx(x)))), j = Math.min(H - 1, Math.floor(this.ty(y, side)));
+    return this.data[(j * W + i) * 4] > 127;
+  }
+
+  /** How far the side is dented in across her at (x, y) (m). */
+  inwardAt(x: number, y: number, side: number): number {
+    if (x < this.dented.from || x > this.dented.to || y > this.yMax) return 0;
+    const fx = Math.max(0, Math.min(DW - 1.001, ((x - this.xMin) / (this.xMax - this.xMin)) * DW - 0.5)), fy = Math.max(0, Math.min(DH - 1.001, (y / this.yMax) * DH - 0.5));
+    const i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, o = (side > 0 ? 0 : DW * DH) + j * DW + i, d = this.inward;
+    return (d[o] * (1 - a) + d[o + 1] * a) * (1 - b) + (d[o + DW] * (1 - a) + d[o + DW + 1] * a) * b;
   }
 
   // ---- texture painting ----
@@ -79,10 +104,15 @@ export class HullDamageView {
       case 'reset':
         this.data.fill(0);
         this.texDirty = true;
+        this.inward.fill(0);
+        this.holed.from = this.dented.from = Infinity;
+        this.holed.to = this.dented.to = -Infinity;
+        this.dentVersion++;
         if (this.dents) { this.dents.fill(0); this.geoDirty = true; }
         break;
       case 'hole': {
         const r = v.radius;
+        this.holed.from = Math.min(this.holed.from, v.x - r * 1.2); this.holed.to = Math.max(this.holed.to, v.x + r * 1.2);
         const seed = v.x * 13.1 + v.y * 7.7;
         this.paint(v.x, v.y, v.side, r * 1.6, r * 1.6, (dx, dy, idx) => {
           const a = Math.atan2(dy, dx), d = Math.hypot(dx, dy);
@@ -99,7 +129,10 @@ export class HullDamageView {
       case 'slit': {
         const hw = v.width / 2;
         this.line(v.ax, v.ay, v.bx, v.by, v.side, Math.max(hw, 0.04), 3, 255, false);
-        if (v.width >= 0.08) this.line(v.ax, v.ay, v.bx, v.by, v.side, hw, 0, 255, false);
+        if (v.width >= 0.08) {
+          this.line(v.ax, v.ay, v.bx, v.by, v.side, hw, 0, 255, false);
+          this.holed.from = Math.min(this.holed.from, v.ax - hw, v.bx - hw); this.holed.to = Math.max(this.holed.to, v.ax + hw, v.bx + hw);
+        }
         this.line(v.ax, v.ay, v.bx, v.by, v.side, hw + 0.15, 2, 200); // cut edges: bare steel
         break;
       }
@@ -124,7 +157,9 @@ export class HullDamageView {
   }
 
   private dent(x: number, y: number, side: number, radius: number, depth: number) {
-    if (!this.mesh || depth < 0.01) return;
+    if (depth < 0.01) return;
+    this.dentInward(x, y, side, radius, depth * ACROSS);
+    if (!this.mesh) return;
     const start = side > 0 ? 0 : this.half, end = start + this.half;
     const o = this.orig, reach = radius * 2.5;
     for (let i = start; i < end; i++) {
@@ -136,6 +171,20 @@ export class HullDamageView {
       const d = depth * w;
       if (d > this.dents[i]) { this.dents[i] = d; this.geoDirty = true; }
     }
+  }
+
+  private dentInward(x: number, y: number, side: number, radius: number, depth: number) {
+    const sx = DW / (this.xMax - this.xMin), sy = DH / this.yMax, reach = radius * 2.5, base = side > 0 ? 0 : DW * DH;
+    const i0 = Math.max(0, Math.floor((x - reach - this.xMin) * sx)), i1 = Math.min(DW - 1, Math.ceil((x + reach - this.xMin) * sx));
+    const j0 = Math.max(0, Math.floor((y - reach) * sy)), j1 = Math.min(DH - 1, Math.ceil((y + reach) * sy));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const dx = this.xMin + (i + 0.5) / sx - x, dy = (j + 0.5) / sy - y, o = base + j * DW + i;
+        this.inward[o] = Math.max(this.inward[o], depth * Math.exp(-(dx * dx + dy * dy) / (radius * radius)));
+      }
+    }
+    this.dented.from = Math.min(this.dented.from, x - reach); this.dented.to = Math.max(this.dented.to, x + reach);
+    this.dentVersion++;
   }
 
   /** Upload changes (at most ~12 times a second). */

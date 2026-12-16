@@ -1,4 +1,4 @@
-import { AudioEngine, Emitter, type P3 } from './AudioEngine';
+import { AudioEngine, Emitter, SPEED_OF_SOUND, type P3 } from './AudioEngine';
 import { Whistle } from './ShipSounds';
 import type { EnvSettings } from '../world/Environment';
 import { clamp } from '../core/math';
@@ -19,27 +19,38 @@ export const SOUND_SIGNALS = {
 } as const;
 export type SoundSignal = keyof typeof SOUND_SIGNALS;
 
+/** A recording of waves (how it was cut: see PLAN.md), looping without a seam. */
+const WAVES = `${import.meta.env.BASE_URL}audio/ocean-waves.mp3`;
+
+/** A sound that happens once: the most of each sounding at a time, and the least time between two starting (s). */
+const ONCE = {
+  explosion: { most: 5, gap: 0.06 }, impact: { most: 5, gap: 0.06 }, cutting: { most: 2, gap: 0.22 },
+  crunch: { most: 4, gap: 0.12 }, breakup: { most: 2, gap: 0.2 },
+};
+type Once = keyof typeof ONCE;
+/** The most of all of them together. */
+const MOST_AT_ONCE = 12;
+
 export class WorldSounds {
+  private shots: { kind: Once; em: Emitter; from: number; until: number }[] = [];
+  private readonly lastShot = new Map<Once, number>();
   private sea: { gain: GainNode; lp: BiquadFilterNode };
   private wind: { gain: GainNode; bp: BiquadFilterNode };
   private rain: GainNode;
+  /** The recording of waves, once it has loaded (null: it could not be). */
+  readonly waves: Promise<AudioBuffer | null>;
   private gustPhase = Math.random() * 100;
   private scrapes = new Map<string, { em: Emitter; grind: GainNode; screech: GainNode; squeal: BiquadFilterNode; crackle: GainNode; pops: GainNode; wob: OscillatorNode }>();
 
   constructor(readonly audio: AudioEngine) {
     const ctx = audio.ctx;
-    // Open sea: low surf rumble + wash, swelling with the waves (non-positional bed).
+    // Open sea: recorded waves, opening out and swelling with the sea (non-positional bed).
     {
-      const src = audio.noiseSource(true, 0.8);
-      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 750; lp.Q.value = 0.4;
       const gain = ctx.createGain(); gain.gain.value = 0;
-      const synth = ctx.createGain(); synth.connect(gain);
-      src.connect(lp).connect(synth);
-      const hiss = audio.noiseSource(false, 1);
-      const hp = ctx.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 1200; hp.Q.value = 0.4;
-      const hg = ctx.createGain(); hg.gain.value = 0.04;
-      hiss.connect(hp).connect(hg).connect(synth);
+      lp.connect(gain).connect(audio.groups.ambience);
       this.sea = { gain, lp };
+      this.waves = this.loadWaves(lp);
     }
     // Wind: band-passed noise whose centre and level gust.
     {
@@ -58,21 +69,95 @@ export class WorldSounds {
     }
   }
 
-  update(dt: number, env: EnvSettings, hs: number, cameraHeight: number, paused: boolean) {
+  /** The recording twice over, half a loop apart and a little out of step, so that it is never heard to repeat. */
+  private async loadWaves(into: AudioNode): Promise<AudioBuffer | null> {
+    try {
+      const r = await fetch(WAVES);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      // (Decoded at 32 kHz: there is nothing above its 6 kHz, and at a 96 kHz device rate it held 55 MB.)
+      const ctx = this.audio.ctx, buf = await new OfflineAudioContext(2, 1, 32000).decodeAudioData(await r.arrayBuffer());
+      for (const [rate, at, every] of [[1, 0, 9], [0.94, buf.duration / 2, 13.7]]) {
+        const s = ctx.createBufferSource(), g = ctx.createGain();
+        s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
+        // Each swells and draws back every several seconds: held steady it was a roar, like wind.
+        g.gain.value = 0.65;
+        const swell = ctx.createOscillator(), depth = ctx.createGain();
+        swell.frequency.value = 1 / every; depth.gain.value = 0.35;
+        swell.connect(depth).connect(g.gain); swell.start();
+        s.connect(g).connect(into);
+        s.start(0, at);
+      }
+      return buf;
+    } catch (e) { console.error('waves not loaded', e); return null; }
+  }
+
+  /** @param onMenu a menu is up, whose music has waves of its own */
+  update(dt: number, env: EnvSettings, hs: number, cameraHeight: number, onMenu: boolean) {
     if (!this.audio.running) return;
     const t = this.audio.ctx.currentTime;
     // Louder close to the water; calm water still laps (the 1912 night was famously silent and flat).
-    const near = clamp(1 - Math.log10(Math.max(1, cameraHeight)) / 3.2, 0.12, 1);
-    const sea = (0.04 + Math.min(1, hs / 4) * 0.5) * near;
-    this.sea.gain.gain.setTargetAtTime(sea, t, 0.5);
-    this.sea.lp.frequency.setTargetAtTime(300 + Math.min(hs, 8) * 120, t, 0.5);
+    const near = clamp(1 - Math.log10(Math.max(1, cameraHeight)) / 4.5, 0.3, 1);
+    // (Surf is a sound of the surface. The open sea is never silent, however flat: the calm's share is what is heard
+    // on entering.)
+    // Just under, it is still heard softly overhead, muffled (AudioEngine.setUnderwater).
+    const down = Math.min(0, cameraHeight), above = Math.max(Math.exp(down / 5), 0.4 * Math.exp(down / 70));
+    const sea = (0.38 + 0.34 * Math.pow(Math.min(1, hs / 5), 0.7)) * near * above;
+    this.sea.gain.gain.setTargetAtTime(onMenu ? 0 : sea, t, onMenu ? 0.15 : 0.8);
+    // A calm sea only laps, dull and soft; a rough one breaks white and bright.
+    this.sea.lp.frequency.setTargetAtTime(1000 + Math.min(hs, 7) * 580, t, 0.5);
     this.gustPhase += dt;
     const gust = 0.75 + 0.25 * Math.sin(this.gustPhase * 0.7) * Math.sin(this.gustPhase * 0.23 + 1);
     const w = clamp(env.windSpeed / 25, 0, 1.3) * gust;
     this.wind.gain.gain.setTargetAtTime(w * w * 0.9, t, 0.3);
     this.wind.bp.frequency.setTargetAtTime(250 + env.windSpeed * 30 * gust, t, 0.3);
     this.rain.gain.setTargetAtTime(env.rain * 0.35, t, 0.5);
-    void paused;
+  }
+
+  /**
+   * A place in the mixer for a sound that happens once, and when it is heard: the sound is started late by its way over
+   * the water, which costs nothing. (Each used to keep an HRTF panner and a 30 s delay line for half a minute, and a
+   * few seconds of any tool held down put the audio thread so far behind that the whole game went silent.) When too
+   * many sound together the oldest already heard gives way; stacked, each is quieter.
+   */
+  private once(kind: Once, pos: P3, listener: P3 | undefined, refDistance: number, maxDistance: number, secs: number) {
+    if (!this.audio.running || !Number.isFinite(pos.x + pos.y + pos.z)) return null;
+    const ctx = this.audio.ctx, now = ctx.currentTime, rule = ONCE[kind];
+    if (now - (this.lastShot.get(kind) ?? -1e9) < rule.gap) return null;
+    this.shots = this.shots.filter((s) => {
+      if (s.until > now) return true;
+      s.em.dispose();
+      return false;
+    });
+    const same = this.shots.filter((s) => s.kind === kind);
+    const crowd = same.length >= rule.most ? same : this.shots.length >= MOST_AT_ONCE ? this.shots : null;
+    if (crowd) {
+      const old = crowd.find((s) => s.from <= now);
+      if (!old) return null;        // all still on their way: let those be heard
+      this.shots.splice(this.shots.indexOf(old), 1);
+      old.em.setLevel(0, 0.025);
+      setTimeout(() => old.em.dispose(), 200);
+    }
+    const d = listener ? Math.hypot(pos.x - listener.x, pos.y - listener.y, pos.z - listener.z) : 0;
+    const t = now + Math.min(29, (Number.isFinite(d) ? d : 0) / SPEED_OF_SOUND);
+    const em = new Emitter(this.audio, 'collisions', { refDistance, rolloff: 1, maxDistance, panning: 'equalpower' });
+    em.setPosition(pos);
+    em.input.gain.setValueAtTime(1 / Math.sqrt(1 + 0.5 * this.shots.length), now);
+    const shot = { kind, em, from: t, until: t + secs };
+    this.shots.push(shot);
+    this.lastShot.set(kind, now);
+    setTimeout(() => {
+      em.dispose();
+      const i = this.shots.indexOf(shot);
+      if (i >= 0) this.shots.splice(i, 1);
+    }, (t - now + secs + 0.3) * 1000);
+    return { em, t };
+  }
+
+  /** An envelope's gain: shut until its time (a new GainNode stands at 1 until the first time set). */
+  private shut(): GainNode {
+    const g = this.audio.ctx.createGain();
+    g.gain.value = 0;
+    return g;
   }
 
   /**
@@ -80,31 +165,28 @@ export class WorldSounds {
    * the ring: steel plate rings, ice crunches.
    */
   impact(pos: P3, energyJ: number, material: 'steel' | 'ice' | 'wood' = 'steel', listener?: P3) {
-    if (!this.audio.running) return;
-    const ctx = this.audio.ctx, t = ctx.currentTime;
-    const em = new Emitter(this.audio, 'collisions', { refDistance: 20, rolloff: 1, maxDistance: 15000, propagationDelay: true });
-    em.setPosition(pos, listener);
-    em.setLevel(1, 0.001);
     const loud = clamp(Math.log10(Math.max(energyJ, 10)) / 9, 0.1, 1.2);
     const dur = 0.25 + loud * 1.8;
+    const shot = this.once('impact', pos, listener, 20, 15000, dur * 1.5 + 0.15);
+    if (!shot) return;
+    const ctx = this.audio.ctx, { em, t } = shot;
     const src = this.audio.noiseSource(material !== 'steel');
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = material === 'ice' ? 2500 : 1400;
-    const g = ctx.createGain();
+    const g = this.shut();
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.005); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     src.connect(lp).connect(g).connect(em.input);
     src.stop(t + dur + 0.1);
     const o = ctx.createOscillator(); o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(30, t + dur);
-    const og = ctx.createGain(); og.gain.setValueAtTime(loud * 0.8, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    const og = this.shut(); og.gain.setValueAtTime(loud * 0.8, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(og).connect(em.input); o.start(t); o.stop(t + dur + 0.1);
     if (material === 'steel') {
       for (const f of [212, 347, 589]) {
         const r = ctx.createOscillator(); r.frequency.value = f * (0.95 + Math.random() * 0.1);
-        const rg = ctx.createGain(); rg.gain.setValueAtTime(loud * 0.05, t); rg.gain.exponentialRampToValueAtTime(0.0005, t + dur * 1.5);
+        const rg = this.shut(); rg.gain.setValueAtTime(loud * 0.05, t); rg.gain.exponentialRampToValueAtTime(0.0005, t + dur * 1.5);
         r.connect(rg).connect(em.input); r.start(t); r.stop(t + dur * 1.5 + 0.1);
       }
     }
     this.audio.caption(material === 'ice' ? '[Grinding crash of ice]' : '[Heavy metallic impact]', 2);
-    setTimeout(() => em.input.disconnect(), (dur * 1.5 + 30) * 1000);
   }
 
   /**
@@ -112,53 +194,48 @@ export class WorldSounds {
    * Arrives after distance / 343 m/s.
    */
   explosion(pos: P3, kgTNT: number, underwater: boolean, listener?: P3) {
-    if (!this.audio.running) return;
-    const ctx = this.audio.ctx, t = ctx.currentTime;
-    const em = new Emitter(this.audio, 'collisions', { refDistance: 60, rolloff: 1, maxDistance: 30000, propagationDelay: true });
-    em.setPosition(pos, listener);
-    em.setLevel(1, 0.001);
     const W3 = Math.cbrt(Math.max(kgTNT, 0.1));
     const loud = clamp(0.5 + W3 * 0.12, 0.5, 1.6);
     const dur = 2.5 + W3 * 0.8;
+    const shot = this.once('explosion', pos, listener, 60, 30000, underwater ? Math.max(dur, 5 + W3) : dur + 0.1);
+    if (!shot) return;
+    const ctx = this.audio.ctx, { em, t } = shot;
     // Crack
     const crack = this.audio.noiseSource(false);
     const hp = ctx.createBiquadFilter(); hp.type = 'lowpass'; hp.frequency.value = underwater ? 900 : 5000;
-    const cg = ctx.createGain();
+    const cg = this.shut();
     cg.gain.setValueAtTime(loud * (underwater ? 0.4 : 1), t); cg.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
     crack.connect(hp).connect(cg).connect(em.input); crack.stop(t + 0.5);
     // Rumble
     const rum = this.audio.noiseSource(true, 0.5);
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 160;
-    const rg = ctx.createGain();
+    const rg = this.shut();
     rg.gain.setValueAtTime(0, t); rg.gain.linearRampToValueAtTime(loud * 2.2, t + 0.05); rg.gain.exponentialRampToValueAtTime(0.001, t + dur);
     rum.connect(lp).connect(rg).connect(em.input); rum.stop(t + dur + 0.1);
     const o = ctx.createOscillator(); o.frequency.setValueAtTime(55, t); o.frequency.exponentialRampToValueAtTime(22, t + dur * 0.6);
-    const og = ctx.createGain(); og.gain.setValueAtTime(loud, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.6);
+    const og = this.shut(); og.gain.setValueAtTime(loud, t); og.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.6);
     o.connect(og).connect(em.input); o.start(t); o.stop(t + dur);
     if (underwater) {
       // Water column falling back.
       const fall = this.audio.noiseSource(false, 0.8);
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1200; bp.Q.value = 0.4;
-      const fg = ctx.createGain();
+      const fg = this.shut();
       fg.gain.setValueAtTime(0, t + 1); fg.gain.linearRampToValueAtTime(loud * 0.5, t + 1.6); fg.gain.exponentialRampToValueAtTime(0.001, t + 4 + W3 * 0.5);
       fall.connect(bp).connect(fg).connect(em.input); fall.stop(t + 5 + W3);
     }
     this.audio.caption(underwater ? '[Underwater explosion — deep thud, spray falling]' : '[Explosion]', 3);
-    setTimeout(() => em.input.disconnect(), (dur + 35) * 1000);
   }
 
   /** Short grinding burst (slicer). */
   cutting(pos: P3, listener?: P3) {
-    if (!this.audio.running) return;
-    const ctx = this.audio.ctx, t = ctx.currentTime;
-    const em = new Emitter(this.audio, 'collisions', { refDistance: 10, rolloff: 1.2, maxDistance: 3000, propagationDelay: true });
-    em.setPosition(pos, listener); em.setLevel(1, 0.001);
+    const shot = this.once('cutting', pos, listener, 10, 3000, 1.05);
+    if (!shot) return;
+    const ctx = this.audio.ctx, { em, t } = shot;
     const src = this.audio.noiseSource(false, 1.3);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 2;
-    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.9);
+    const g = this.shut(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.9);
     src.connect(bp).connect(g).connect(em.input); src.stop(t + 1);
     this.audio.caption('[Steel plate shearing]', 1.5);
-    setTimeout(() => em.input.disconnect(), 32000);
   }
 
   /**
@@ -212,13 +289,12 @@ export class WorldSounds {
    * into the sea, or onto her deck (`deck`), with a dull clatter.
    */
   iceCrunch(pos: P3, energyJ: number, deck: boolean, listener?: P3) {
-    if (!this.audio.running) return;
-    const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
-    const em = new Emitter(a, 'collisions', { refDistance: 30, rolloff: 1, maxDistance: 15000, propagationDelay: true });
-    em.setPosition(pos, listener); em.setLevel(1, 0.001);
+    const shot = this.once('crunch', pos, listener, 30, 15000, 4);
+    if (!shot) return;
+    const a = this.audio, ctx = a.ctx, { em, t } = shot;
     const loud = clamp(Math.log10(Math.max(energyJ, 10)) / 9, 0.15, 1.2);
     const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
-      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
+      const g = this.shut(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
       src.connect(g).connect(em.input);
     };
     // Thud.
@@ -233,18 +309,16 @@ export class WorldSounds {
       fb.type = deck ? 'lowpass' : 'bandpass'; fb.frequency.value = deck ? 700 : 1100; fb.Q.value = 0.6;
       env(f.connect(fb), 0.5 + 0.4 * Math.random(), loud * 0.8, 0.1, 1.4); f.stop(t + 4);
     }
-    setTimeout(() => em.input.disconnect(), 35000);
   }
 
   /** A berg (or a big piece of one) breaking apart: a deep crack, the roar of it going, then the pieces into the sea. */
   iceBreakup(pos: P3, size: number, listener?: P3) {
-    if (!this.audio.running) return;
-    const a = this.audio, ctx = a.ctx, t = ctx.currentTime;
-    const em = new Emitter(a, 'collisions', { refDistance: 60, rolloff: 1, maxDistance: 20000, propagationDelay: true });
-    em.setPosition(pos, listener); em.setLevel(1, 0.001);
+    const shot = this.once('breakup', pos, listener, 60, 20000, 6);
+    if (!shot) return;
+    const a = this.audio, ctx = a.ctx, { em, t } = shot;
     const k = clamp(0.5 + size / 30, 0.5, 1.5);
     const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
-      const g = ctx.createGain(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
+      const g = this.shut(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
       src.connect(g).connect(em.input);
     };
     const crack = a.noiseSource(false, 1), cl = ctx.createBiquadFilter(); cl.type = 'lowpass'; cl.frequency.value = 2200;
@@ -256,7 +330,6 @@ export class WorldSounds {
     const sp = a.loop(a.sparse(6, 160)), sb = ctx.createBiquadFilter(); sb.type = 'bandpass'; sb.frequency.value = 900; sb.Q.value = 0.5;
     env(sp.connect(sb), 1.0, k * 1.1, 0.4, 3.5); sp.stop(t + 6);
     this.audio.caption('[Ice cracks and breaks away, crashing into the sea]', 3);
-    setTimeout(() => em.input.disconnect(), 40000);
   }
 
   /** A horn/whistle for another ship. Larger ships → lower pitch (COLREG Annex III: 70–200 Hz for ≥ 200 m). */

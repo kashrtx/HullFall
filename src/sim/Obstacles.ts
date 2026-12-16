@@ -6,7 +6,7 @@ import { IceShape, type IceKind } from './IceShape';
 
 /** Something put in the sea, as placed: where on the map (m), and what. This is what is kept between visits. */
 export interface BergSpec { id: string; kind: 'berg'; x: number; z: number; ice: IceKind; height: number; yaw: number; seed: number; shelf?: number; auto?: boolean;
-  /** The one of 1912: it opens in her what it opened then (see Night1912), whatever the blow. */
+  /** The one of 1912: struck a glancing blow, it opens in her what it opened then (see Night1912); rammed, it is ice like any other. */
   historic?: boolean }
 export interface MineSpec { id: string; kind: 'mine'; x: number; z: number; depth: number; charge: number; trigger: number; auto?: boolean }
 export type ObstacleSpec = BergSpec | MineSpec;
@@ -21,6 +21,8 @@ export interface Berg {
   cuts: number;
   /** Its bulk as it was, 0 until cut. */
   whole: number;
+  /** The berg of 1912, hit in earnest (see RAMMED): from then on it is ice like any other. */
+  rammed?: boolean;
   /** Just broken off, and still among the plating it came from: it is shouldered aside, no more. */
   fresh: boolean;
 }
@@ -43,9 +45,15 @@ const OPENED_1912 = [0, 1, 2.2, 3.8, 5.6, 7.6];
  * arm the contact keeps (its push is the same, applied nearer her centre of mass).
  */
 const GRAZE_1912 = 0.25;
+/**
+ * Closing speed (m/s) at which the berg of 1912 is being rammed rather than grazed: squarely with her stem, and at any
+ * angle. (The night's own glancing blow closes at about 2, and never squarely. Steer her into it, or leave the helm
+ * alone, and it crushes her as any berg would.)
+ */
+const RAMMED = [2.5, 4] as const;
 
 /** One spell of contact between a piece of her and a berg. */
-interface Contact { E: number; into: number; far: number; J: number; t: number; at: Vec3; from: Vec3; d: Vec3; r: number; told: number; seen: number; inAll: number; work: number; calved: number; open: Set<number> }
+interface Contact { E: number; into: number; far: number; J: number; t: number; at: Vec3; from: Vec3; d: Vec3; r: number; told: number; seen: number; harmless: boolean; inAll: number; work: number; calved: number; open: Set<number> }
 
 export interface ObstacleState { ids: string[]; pose: Float64Array; kids: BergSpec[]; mines: string[]; cut: { id: string; n: number; r: Float32Array }[] }
 
@@ -133,7 +141,7 @@ export class Obstacles {
     this.version++;
   }
   /** Her plating is as built again. */
-  mend() { this.ship.folded = [0, 0]; this.struck1912 = null; this.opened1912 = 0; this.given.fill(0); this.contacts.clear(); }
+  mend() { for (const b of this.bergs) b.rammed = false; this.ship.folded = [0, 0]; this.struck1912 = null; this.opened1912 = 0; this.given.fill(0); this.contacts.clear(); }
 
   shiftOrigin(dx: number, dz: number) {
     for (const b of this.bergs) { b.x -= dx; b.z -= dz; }
@@ -235,7 +243,7 @@ export class Obstacles {
    * night's damage stays the night's (ice did come down on her well deck, as the deck burst shows).
    */
   private calve(b: Berg, at: Vec3, n: Vec3) {
-    const l = Math.hypot(n.x, n.z) || 1, nx = n.x / l, nz = n.z / l, R = rng(b.spec.seed * 31 + this.bergs.length), small = !!b.spec.historic;
+    const l = Math.hypot(n.x, n.z) || 1, nx = n.x / l, nz = n.z / l, R = rng(b.spec.seed * 31 + this.bergs.length), small = !!b.spec.historic && !b.rammed;
     for (const f of this.onShatter) f(v3(at.x, 0, at.z), 9);
     if (this.bergs.length + 4 > MAX_BERGS) return;
     for (let i = 0; i < 4; i++) {
@@ -358,7 +366,7 @@ export class Obstacles {
     }
     // Forepeak to boiler room 5 in some eight seconds, as it went down her side.
     if (this.struck1912 !== null) while (this.opened1912 < OPENED_1912.length && simTime - this.struck1912 >= OPENED_1912[this.opened1912]) this.ship.applyIcebergDamage1912(simTime, this.opened1912++);
-    for (const [k, c] of this.contacts) if (simTime - c.seen > 0.6 || simTime < c.seen) { this.settle(c, simTime, c.at, k.endsWith('|b1912')); this.contacts.delete(k); }
+    for (const [k, c] of this.contacts) if (simTime - c.seen > 0.6 || simTime < c.seen) { this.settle(c, simTime, c.at, c.harmless); this.contacts.delete(k); }
   }
 
   private drift(b: Berg, dt: number) {
@@ -451,16 +459,19 @@ export class Obstacles {
     const bx = b.vx + b.w * (mean.z - b.z), bz = b.vz - b.w * (mean.x - b.x);
     const vx = lv.x + av.y * rz - av.z * ry - bx, vy = lv.y + av.z * rx - av.x * rz, vz = lv.z + av.x * ry - av.y * rx - bz;
     const vn = vx * nn.x + vy * nn.y + vz * nn.z;
-    const mass = sg.massProps.mass, I = sg.massProps.inertia, arm = b.spec.historic ? GRAZE_1912 : 1;
+    if (b.spec.historic && !b.rammed && (-vn > RAMMED[1] || (square > 0.5 && -vn > RAMMED[0]))) b.rammed = true;
+    const asItWas = !!b.spec.historic && !b.rammed;
+    const mass = sg.massProps.mass, I = sg.massProps.inertia, arm = asItWas ? GRAZE_1912 : 1;
     const inv = (dx: number, dy: number, dz: number) => {
       const l = rotateInv(rot, v3(arm * (ry * dz - rz * dy), arm * (rz * dx - rx * dz), arm * (rx * dy - ry * dx)), this.n);
       return 1 / mass + (l.x * l.x) / I.x + (l.y * l.y) / I.y + (l.z * l.z) / I.z + (b.aground ? 0 : 1 / (1.4 * b.mass));
     };
     const key = `${sg.body.handle}|${b.spec.id}`, at = rotateInv(rot, v3(mean.x - t.x, mean.y - t.y, mean.z - t.z)), d = rotateInv(rot, nn);
     let k = this.contacts.get(key);
-    if (!k) this.contacts.set(key, (k = { E: 0, into: 0, far: 0, J: 0, t: 0, at, from: at, d, r: 1, told: -1, seen: simTime, inAll: 0, work: 0, calved: 0, open: new Set() }));
+    if (!k) this.contacts.set(key, (k = { E: 0, into: 0, far: 0, J: 0, t: 0, at, from: at, d, r: 1, told: -1, seen: simTime, harmless: asItWas, inAll: 0, work: 0, calved: 0, open: new Set() }));
     k.seen = simTime;
-    if (b.spec.historic && this.struck1912 === null) this.struck1912 = simTime;
+    k.harmless = asItWas;
+    if (asItWas && this.struck1912 === null) this.struck1912 = simTime;
     const tx = vx - vn * nn.x, ty = vy - vn * nn.y, tz = vz - vn * nn.z, vt = Math.hypot(tx, ty, tz);
     if (vn < 0) {
       const F = Math.min(area * ICE_PRESSURE, CRUSH_FORCE * (1 + (x1 - x0) / (square > 0.5 ? 1e9 : 60)));
@@ -472,9 +483,9 @@ export class Obstacles {
       const went = -vn * dt - (0.5 * J * dt) * inv(nn.x, nn.y, nn.z);
       k.E += J * Math.max(0, -vn - 0.5 * J * inv(nn.x, nn.y, nn.z)); k.into += Math.max(0, went); k.J += J;
       k.work -= J * Math.min(0, vn);
-      if (k.work > 2e8 + 6e8 * k.calved && k.calved < (b.spec.historic ? 2 : 4) && b.spec.height > 8) { k.calved++; this.calve(b, mean, nn); }
+      if (k.work > 2e8 + 6e8 * k.calved && k.calved < (asItWas ? 2 : 4) && b.spec.height > 8) { k.calved++; this.calve(b, mean, nn); }
       // She goes clean through a small one. (Some 25 J for each kg of it.)
-      if (k.work > 25 * b.mass && !b.spec.historic) { this.shatter(b, mean); return; }
+      if (k.work > 25 * b.mass && !asItWas) { this.shatter(b, mean); return; }
       k.inAll += Math.max(0, went);
     }
     k.t += dt; k.far += vt * dt;
@@ -482,7 +493,7 @@ export class Obstacles {
     // The plating is told of it every metre or two (each telling is a tear or a dent in its own right).
     if (k.E > 4e7 || k.into > 0.8 || k.far > 1.5) {
       const E = k.E, slide = k.far / Math.max(k.t, 1e-3);
-      this.settle(k, simTime, at, !!b.spec.historic);
+      this.settle(k, simTime, at, asItWas);
       if (simTime - k.told > 0.12 || simTime < k.told) { k.told = simTime; for (const f of this.onIce) f(v3(mean.x, mean.y, mean.z), E, slide, y1 > -2); }
     }
     k.at = at;

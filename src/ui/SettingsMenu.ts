@@ -161,11 +161,12 @@ export class SettingsMenu {
       }
       case 'audio':
         slider('audio', 'master', 'Master volume', 0, 1, 0.01);
-        slider('audio', 'engines', 'Engines & machinery', 0, 1.5, 0.01, 'Reciprocating engines, turbine — audible near the stern and engine casings');
-        slider('audio', 'water', 'Water', 0, 1.5, 0.01, 'Bow wave, wash, screws, flooding');
+        slider('audio', 'music', 'Menu music', 0, 1, 0.01, 'The Titanic Curse, with waves: on the loading screen and main menu');
+        slider('audio', 'engines', 'Engines & machinery', 0, 1.5, 0.01, 'Engines, turbine, and the funnels\' breath close by');
+        slider('audio', 'water', 'Water', 0, 1.5, 0.01, 'Water lapping her side, bow wave, wash, screws, flooding');
         slider('audio', 'collisions', 'Collisions & damage', 0, 1.5, 0.01);
         slider('audio', 'horns', 'Whistles & horns', 0, 1.5, 0.01, 'Your whistle and other ships\' signals');
-        slider('audio', 'ambience', 'Ambience', 0, 1.5, 0.01, 'Sea, wind, rain');
+        slider('audio', 'ambience', 'Ambience', 0, 1.5, 0.01, 'Open sea, wind, rain');
         slider('audio', 'people', 'People', 0, 1.5, 0.01, 'Passengers and crew (from M9)');
         slider('audio', 'ui', 'Interface & telegraph bells', 0, 1.5, 0.01);
         check('audio', 'muteWhenHidden', 'Mute when the tab is hidden');
@@ -179,9 +180,12 @@ export class SettingsMenu {
         check('graphics', 'shadows', 'Shadows');
         select('graphics', 'shadowRes', 'Shadow detail', [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], 'Sun shadow map size (GPU memory and fill rate)');
         select('graphics', 'oceanDetail', 'Ocean detail', [['192', 'Low'], ['256', 'Medium'], ['384', 'High'], ['512', 'Ultra']], 'Wave mesh vertices, computed on the GPU');
+        select('graphics', 'water', 'Water', [['drawn', 'Effects (lighter)'], ['simulated', 'Simulated (strong PCs)']], 'Simulated: the bow pushes real waves, the screws cavitate, water pours and sloshes inside her. High and Ultra; needs WebGPU');
         select('graphics', 'reflections', 'Water reflections', [['0', 'Off (sky only)'], ['0.35', 'Low'], ['0.5', 'Medium'], ['0.75', 'High']], 'Mirror image of the ship, sky and lit portholes on the sea');
         select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
         slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');
+        check('graphics', 'lens', 'Cinematic lens', 'Focus on what you are looking at, film colour and grain, as through a camera (needs post-processing)');
+        select('graphics', 'upscale', 'Upscaling (AMD FSR 1)', [['off', 'Off'], ['auto', 'Auto: full, less when slow'], ['quality', 'Quality (77 %)'], ['balanced', 'Balanced (67 %)'], ['performance', 'Performance (59 %)']], 'Draws at a lower resolution and scales up with sharp edges: higher frame rates for a little fine detail (needs post-processing)');
         check('graphics', 'ao', 'Ambient occlusion', 'Soft shade where surfaces meet: under the boats, in corners, along the waterline (needs post-processing)');
         slider('graphics', 'nightBrightness', 'Night brightness', 0, 1, 0.05, 'Lifts the dark so you can follow a night sinking, even with no moon. 0: as dark as it was');
         check('graphics', 'stars', 'Stars at night');
@@ -207,6 +211,8 @@ export class SettingsMenu {
       case 'interface':
         check('interface', 'showBridge', 'Bridge controls', 'Telegraphs, wheel and instruments (hide to drive from the keyboard)');
         check('interface', 'showMetrics', 'Metrics panel');
+        check('interface', 'underwaterNote', 'Note when underwater is brightened', 'Shown once a visit, the first time the camera dips into dark water');
+        check('interface', 'wreckGuide', 'Wreck outlines and paths', 'Once she breaks or founders: where each half is, where it has been and where it is going');
         check('interface', 'showPanel', 'Sandbox panel');
         check('interface', 'showHints', 'Key guide', 'Bottom-left card; K folds it to a chip');
         select('interface', 'units', 'Units', [['nautical', 'Nautical (kn, m, t)'], ['metric', 'Metric (m/s, m, t)'], ['imperial', 'Imperial (kn, ft, long tons)']]);

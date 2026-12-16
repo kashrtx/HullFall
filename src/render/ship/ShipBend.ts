@@ -33,12 +33,12 @@ const anyCrushed = uniform(0);
  * bend or crumple with a hull it no longer stands on.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const attached: any = uniform(1).onObjectUpdate(({ object }: any) => (object?.userData.loose ? 0 : 1));
+export const attached: any = uniform(1).onObjectUpdate(({ object }: any) => (object?.userData.loose ? 0 : 1));
 const crushed = anyCrushed.mul(attached);
 let crushSeen = 0;
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const crushAt = (q: any = positionGeometry) => (texture3D(crushTexture, q.sub(vec3(C.x0, C.y0, C.z0)).div(vec3(C.dx, C.dy, C.dz)).add(0.5).div(vec3(C.nx, C.ny, C.nz))) as any).level(0);
-/** Where material built at q has been pushed to: the field, and folds a few metres long where it has been squeezed. */
+/** Where material built at q has been pushed to: the field, and folds a few metres long where it has been squeezed (CrumpleField.folded is the same). */
 const pushed = (q: any) => {
   const d = crushAt(q).toVar();
   const fold = vec3(sin(q.y.mul(1.3).add(q.z)), sin(q.x.mul(1.1).add(q.z.mul(0.8))), sin(q.x.mul(1.6).add(q.y.mul(0.7)))).mul(d.a).mul(vec3(0.15, 0.1, 0.5));

@@ -7,6 +7,11 @@ import {
   type Command, type FromWorker, type ShipStateMsg, type ToWorker,
 } from './ShipState';
 
+/**
+ * Sent even from inside another command: the screws are cut and made good by what listens to damage here
+ * (the fittings), which the worker does not have, so repeating the outer command there would not repeat these.
+ */
+const NESTED: ReadonlySet<string> = new Set(['propulsion.wreck']);
 const FIXED_DT = 1 / 60;
 const MAX_DT = 0.25;
 const MAX_STEPS_PER_FRAME = 64;
@@ -114,7 +119,7 @@ export class PhysicsHost {
       obj[name] = (...args: unknown[]) => {
         // Only the outermost call is sent (reset() calls flooding.reset() and so on).
         // Numbered now, not when sent: a state from before it must not be applied in the meantime.
-        if (depth === 0 && !this.suppress) {
+        if ((depth === 0 || NESTED.has(path)) && !this.suppress) {
           this.outbox.push({ path, args: structuredClone(args) });
           this.seq++;
           if (BARRIERS.has(path)) this.barrier = this.seq;

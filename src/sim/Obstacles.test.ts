@@ -79,6 +79,20 @@ describe('icebergs', () => {
     expect(ship.segments.length).toBe(1);
     expect(ship.telemetry(0).speedKn).toBeGreaterThan(5);
   }, 60_000);
+
+  for (const [how, z] of [['left to run on into it', BERG_1912.z], ['driven at the middle of it', 0]] as const) {
+    it(`the berg of 1912 rammed (${how}) crushes her bow like any other`, () => {
+      const { ship, run } = sea(), night = new Night1912(ship);
+      ship.obstacles.add([{ ...BERG_1912, z }]);
+      night.start(0);
+      night.stop();
+      run(85);
+      expect(ship.damage.field.crumpled).toBe(true);
+      expect(ship.folded[1]).toBeGreaterThan(20);
+      expect(ship.damage.totalLeakArea()).toBeGreaterThan(3);
+      expect(ship.obstacles.struck1912).toBeNull();
+    }, 90_000);
+  }
 });
 
 it('a mine goes off against her and opens her; the ones near by follow', () => {

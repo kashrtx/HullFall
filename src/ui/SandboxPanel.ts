@@ -37,6 +37,8 @@ export function createSandboxPanel(opts: {
   onReset: () => void;
   /** Play the collision of 14 April 1912. */
   onNight1912: () => void;
+  /** An order the engines can't carry out, and why. */
+  onEngineFault?: (why: string) => void;
   /** How far you can see into the water (m); the ocean shader's uniform. */
   waterClarity?: { value: number };
   /** The environment as loaded from storage (which preset, whether the sea follows the wind). */
@@ -62,6 +64,8 @@ export function createSandboxPanel(opts: {
   }, false);
   pane.addButton({ title: 'Start again with a new ship' }).on('click', () => { opts.onReset(); tool.flooding = tool.draining = false; pane.refresh(); });
   pane.addButton({ title: 'Full ahead at once: 22 knots' }).on('click', () => {
+    const fault = phys.engineFault();
+    if (fault) { opts.onEngineFault?.(fault); return; }
     phys.propulsion.setImmediate('FULL_AHEAD');
     phys.setForwardSpeed(22);
   });

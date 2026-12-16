@@ -105,7 +105,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
 
   // What the tools can take off that is not part of the merged batches (see cut/Fittings.ts).
   const screw = (g: THREE.Group, label: string, what: Wreckable, d: number) =>
-    ({ mesh: g.children[0] as THREE.Mesh, label, what, anchor: (_x: number, y: number, z: number) => Math.hypot(y, z) < d * 0.1 });
+    ({ mesh: g.children[0] as THREE.Mesh, label, what, radius: d / 2, anchor: (_x: number, y: number, z: number) => Math.hypot(y, z) < d * 0.1 });
   const own: OwnPart[] = [
     screw(props.starboard, 'Starboard screw', 'starboard', P.starboard.diameter), screw(props.port, 'Port screw', 'port', P.port.diameter),
     screw(props.centre, 'Centre screw', 'centre', P.centre.diameter),
@@ -117,7 +117,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
 
 type Wreckable = 'starboard' | 'port' | 'centre' | 'rudder';
 /** A part with a mesh of its own: where it is made fast (in the mesh's frame) and what of the propulsion goes with it. */
-export interface OwnPart { mesh: THREE.Mesh; label: string; what: Wreckable | null; anchor: (x: number, y: number, z: number) => boolean }
+export interface OwnPart { mesh: THREE.Mesh; label: string; radius?: number; what: Wreckable | null; anchor: (x: number, y: number, z: number) => boolean }
 
 /** The screw aperture in the deadwood: centre and half sizes (m), corner radius. The shell shader cuts the same opening. */
 export { APERTURE };

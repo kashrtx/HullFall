@@ -14,7 +14,9 @@ import { AXIS, FunnelShape } from './FunnelShape';
  *    she broke);
  *  - its base goes down fast through the water (drag on the 20 m high, 7.5 m wide stack), or deep
  *    enough that the pressure crushes the casing;
- *  - the hull breaks close to it (the casing is torn open).
+ *  - the hull breaks close to it (the casing is torn open);
+ *  - the hull tears through a little forward of it: as that part folds at the break and drops back into the sea the
+ *    casing is racked and the guys part on one side, and it is whipped over aft and over the side (No. 4, 1912).
  * Each funnel's strength varies a little, so they don't all go at once.
  *
  * Once free it first pivots about its base (a rod about one end: θ'' = (3/2)(g/H) sin θ), then,
@@ -47,6 +49,8 @@ interface Funnel {
   C: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3;   // centre of mass, velocity, spin (world)
   pivot: THREE.Vector3; prevBase: THREE.Vector3 | null;
   cause: string;
+  /** Whipped over by the fold at a break (see WHIP_LEAN). */
+  whipped: boolean;
   /** Half its length fore and aft (its radius is athwart). */
   long: number;
   /** Its shape, once anything has bent it. */
@@ -80,6 +84,13 @@ export interface ShipShape {
 /** Points tested along a part's axis for contacts (its radius is in userData). */
 const SAMPLES = AXIS;
 const UP = new THREE.Vector3(0, 1, 0);
+/** Furthest (m) a part is eased out of what it has sunk into in one 1/120 s step. */
+const PUSH_OUT = 0.07;
+/**
+ * How far (m) abaft a torn-through break the fold still whips a funnel off, the way it goes (ship frame: aft and to
+ * port, where the side is nearest), how fast it starts over (rad/s), and how hard the parting guys throw it outboard (m/s) [E].
+ */
+const WHIP_REACH = 48, WHIP_LEAN = new THREE.Vector3(-0.5, 0, -0.866), WHIP_SPIN = 0.45, WHIP_THROW = 3.5;
 
 export class FunnelFall {
   /** How she has been crushed. */
@@ -123,7 +134,7 @@ export class FunnelFall {
         strength: (u.strength ?? 1) * (1 + 0.12 * Math.sin(i * 12.9898 + 4.1)),   // fixed per part, ±12 %
         phase: 'up' as Phase,
         R: new THREE.Quaternion(), t: new THREE.Vector3(), C: new THREE.Vector3(), v: new THREE.Vector3(), w: new THREE.Vector3(),
-        pivot: new THREE.Vector3(), prevBase: null, cause: '',
+        pivot: new THREE.Vector3(), prevBase: null, cause: '', whipped: false,
         long: u.long ?? u.radius, shape: null, fold: null, folded: false, slam: 0,
       };
     });
@@ -161,6 +172,7 @@ export class FunnelFall {
       k.fallen.visible = false;
       k.prevBase = null;
       k.battered = 0;
+      k.whipped = false;
       k.fold = null;
       k.folded = false;
       k.slam = 0;
@@ -368,15 +380,16 @@ export class FunnelFall {
    * @param dt sim seconds this frame
    * @param pieces the hull pieces (bow first) with their ship-frame ranges
    * @param breaks x of every fracture
+   * @param torn x of those that tore through from the deck down, folding under her own weight (not cut by the tools)
    */
-  update(dt: number, pieces: PieceRef[], breaks: number[], bed: (x: number, z: number) => number) {
+  update(dt: number, pieces: PieceRef[], breaks: number[], bed: (x: number, z: number) => number, torn: number[] = []) {
     if (dt <= 0) return;
     this.frameDt = dt;
     const n = pieces.length;
     this.pieces = pieces.map((pc, i) => [pc.g, i === n - 1 ? -1e9 : pc.xa, i === 0 ? 1e9 : pc.xb]);
     for (const k of this.f) {
       if (k.phase === 'gone') continue;
-      if (k.phase === 'up') this.check(k, dt, pieceAt(pieces, k.x), breaks);
+      if (k.phase === 'up') this.check(k, dt, pieceAt(pieces, k.x), breaks, torn);
       this.folding(k, dt);
       if (k.phase === 'hinge' || k.phase === 'free') {
         const piece = pieceAt(pieces, k.x);
@@ -391,7 +404,7 @@ export class FunnelFall {
   private frameDt = 1 / 60;
   private pieces: [THREE.Object3D, number, number][] = [];
 
-  private check(k: Funnel, dt: number, piece: THREE.Object3D, breaks: number[]) {
+  private check(k: Funnel, dt: number, piece: THREE.Object3D, breaks: number[], torn: number[]) {
     const up = this.tmp.copy(UP).transformDirection(piece.matrixWorld);
     const tilt = (Math.acos(THREE.MathUtils.clamp(up.y, -1, 1)) * 180) / Math.PI;
     const base = this.tmp2.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
@@ -402,6 +415,10 @@ export class FunnelFall {
     const s = k.strength;
     let cause = '';
     if (breaks.some((bx) => Math.abs(k.x - bx) < 9)) cause = 'torn off as the hull broke beneath it';
+    else if (k.kind === 'funnel' && torn.some((bx) => bx > k.x && bx - k.x < WHIP_REACH)) {
+      cause = 'shaken loose as her back broke and the stern fell back';
+      k.whipped = true;
+    }
     else if (tilt > 32 * s) cause = `toppled at ${tilt.toFixed(0)}°`;
     else if (depth > 0.5 && tilt > 7 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
     else if (depth > 0 && sink > 3.5 * s) cause = `dragged off going down at ${sink.toFixed(1)} m/s`;
@@ -422,7 +439,8 @@ export class FunnelFall {
     const axis = this.tmp.copy(k.C).sub(k.pivot);
     const lean = this.tmp2.set(axis.x, 0, axis.z);
     if (lean.lengthSq() < 1e-4) lean.set(0, 0, k.index % 2 ? 1 : -1).applyQuaternion(k.R).setY(0);
-    k.w.crossVectors(UP, lean.normalize()).multiplyScalar(0.15);
+    if (k.whipped) lean.copy(WHIP_LEAN).applyQuaternion(k.R).setY(0);
+    k.w.crossVectors(UP, lean.normalize()).multiplyScalar(k.whipped ? WHIP_SPIN : 0.15);
     k.orig.visible = false;
     for (const c of k.copies) c.visible = false;
     k.fallen.visible = true;
@@ -458,6 +476,7 @@ export class FunnelFall {
       if (axis.dot(shipUp) < Math.cos((35 * Math.PI) / 180)) {
         k.phase = 'free';
         k.v.crossVectors(k.w, new THREE.Vector3().copy(k.C).sub(k.pivot)).add(pv);
+        if (k.whipped) k.v.addScaledVector(this.tmp.copy(WHIP_LEAN).setX(0).normalize().transformDirection(piece.matrixWorld), WHIP_THROW);
       }
       return;
     }
@@ -491,6 +510,7 @@ export class FunnelFall {
     const axisW = new THREE.Vector3(0, 1, 0).applyQuaternion(k.R);   // its axis (ship-frame y at release)
     const pw = new THREE.Vector3(), pl = new THREE.Vector3(), n = new THREE.Vector3(), r = new THREE.Vector3();
     const vp = new THREE.Vector3(), vs = new THREE.Vector3(), rn = new THREE.Vector3(), vt = new THREE.Vector3();
+    const push = new THREE.Vector3();
     const base = new THREE.Vector3(k.x, k.baseY, 0).applyQuaternion(k.R).add(k.t);
     for (const [g, x0, x1] of this.pieces) {
       this.inv.copy(g.matrixWorld).invert();
@@ -498,6 +518,11 @@ export class FunnelFall {
       const axisL = axisW.clone().transformDirection(this.inv);
       const ey = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.y * axisL.y));   // capsule's reach down
       const ez = RADIUS * Math.sqrt(Math.max(0, 1 - axisL.z * axisL.z));   // and sideways
+      // The whole of it goes out on the side its middle is, and by its deepest point once: not each point out by its own
+      // nearest side (added up, those held a funnel lying across the rail bouncing there instead of letting it go over).
+      const out = Math.sign(pl.copy(k.C).applyMatrix4(this.inv).z) || (k.index % 2 ? -1 : 1);
+      push.set(0, 0, 0);
+      let deepest = 0;
       for (const s of SAMPLES) {
         if (k.shape) pw.copy(k.shape.axis[SAMPLES.indexOf(s)]).applyQuaternion(k.R).add(k.t);
         else pw.copy(base).addScaledVector(axisW, H * s);
@@ -507,10 +532,10 @@ export class FunnelFall {
         const yLow = pl.y - ey;
         if (yLow >= top || pl.y < -2) continue;
         const hb = sh.halfBreadth(pl.x, Math.min(pl.y, top));
-        const side = Math.abs(pl.z) - ez;
+        const side = pl.z * out - ez;
         if (side >= hb) continue;
         const penUp = top - yLow, penSide = hb - side;
-        if (penUp <= penSide) n.set(0, 1, 0); else n.set(0, 0, Math.sign(pl.z) || 1);
+        if (penUp <= penSide) n.set(0, 1, 0); else n.set(0, 0, out);
         const pen = Math.min(penUp, penSide);
         n.transformDirection(g.matrixWorld);
         // The ship's own velocity there.
@@ -518,8 +543,7 @@ export class FunnelFall {
         r.copy(pw).sub(k.C);
         vp.crossVectors(k.w, r).add(k.v).sub(vs);
         const vn = vp.dot(n);
-        // Push out (most of the way), then stop it going in.
-        k.C.addScaledVector(n, pen * 0.6); k.t.addScaledVector(n, pen * 0.6);
+        if (pen > deepest) { deepest = pen; push.copy(n); }
         if (vn >= 0) continue;
         this.land(k, pw, n, -vn, s);
         rn.crossVectors(r, n);
@@ -537,6 +561,9 @@ export class FunnelFall {
           k.w.addScaledVector(rn, -jt * invI);
         }
       }
+      // Eased out of her, no faster than it could be shoved.
+      const by = Math.min(deepest * 0.6, PUSH_OUT);
+      k.C.addScaledVector(push, by); k.t.addScaledVector(push, by);
     }
   }
 

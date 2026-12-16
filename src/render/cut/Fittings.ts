@@ -5,6 +5,7 @@ import { area, carve, rayHit, shells, type CutPlane } from './Carve';
 import { Debris, type Body } from './Debris';
 import { pieceAt, type FunnelFall, type PieceRef } from '../FunnelFall';
 import { PART_SPANS, type PartKind } from '../ship/GeoBuilder';
+import { BOSS, measure, reach, ROOT, ScrewState, type ScrewSpec } from './Screw';
 
 /**
  * Everything on the ship that is not her shell plating, as things that can be cut: deckhouses, decks,
@@ -38,6 +39,7 @@ interface Part {
   anchor: (x: number, y: number, z: number) => boolean;
   funnel: number;
   onShare?: (share: number) => void;
+  screw?: ScrewState;
 }
 interface Layout { names: string[]; sizes: number[]; stride: number }
 interface Wire { pos: THREE.BufferAttribute; i: number; a: THREE.Vector3; b: THREE.Vector3; funnel: number; aerial: boolean; alive: boolean; mat: THREE.Material }
@@ -52,8 +54,10 @@ export interface FittingHit {
   funnel: number; size: number;
 }
 /** What one sweep of the blade did: places it cut, pieces that came away. */
-export interface SweepResult { cuts: THREE.Vector3[]; parted: number }
+export interface SweepResult { cuts: THREE.Vector3[]; parted: number; screw: boolean }
 
+/** The blade of the slicer on a blade (or the boss) of a screw: how far in it has come. */
+interface ScrewCut { part: Part; piece: PieceRef; entry: THREE.Vector3; last: THREE.Vector3; travel: number; at: THREE.Vector3; world: THREE.Vector3; seen: number }
 interface Stroke { entry: THREE.Vector3; done: THREE.Vector3; seen: number; full: THREE.Vector3 | null; at: number }
 
 const GAP = 0.08;              // narrowest slit drawn (m)
@@ -76,6 +80,10 @@ export class Fittings {
   velocityAt: (p: THREE.Vector3, x: number) => THREE.Vector3 = () => new THREE.Vector3();
   /** Something came off (its name, its size in metres). */
   onPart: ((label: string, size: number) => void) | null = null;
+  /** A screw out of balance has begun to shake, or has thrown a blade. */
+  onScrew: ((label: string, what: 'shakes' | 'throws') => void) | null = null;
+  private readonly screws: Part[] = [];
+  private readonly screwCuts = new Map<Group, ScrewCut>();
   /** How she has been crushed (what comes off keeps that shape). */
   crumple: CrumpleField | null = null;
   private readonly layouts = new Map<string, Layout>();
@@ -173,7 +181,7 @@ export class Fittings {
   }
 
   /** A mesh of its own (not part of a merged batch), in its own frame. Call before the ship is copied. */
-  addOwn(mesh: THREE.Mesh, label: string, anchor: (x: number, y: number, z: number) => boolean, onShare?: (share: number) => void) {
+  addOwn(mesh: THREE.Mesh, label: string, anchor: (x: number, y: number, z: number) => boolean, onShare?: (share: number) => void, spec?: ScrewSpec) {
     const key = `own:${this.parts.length}`;
     const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
     const n = src.attributes.position.count, room = n * 3 + 1500;
@@ -189,7 +197,13 @@ export class Fittings {
     mesh.geometry = g;
     this.layoutOf(key, g);
     this.mats.set(key, mesh.material as THREE.Material);
-    this.parts.push({ id: -1, label, kind: 'fitting', spans: [{ key, geo: g, start: 0, count: n }], own: mesh, box: src.boundingBox!.clone(), soups: null, whole: null, groups: null, anchor, funnel: -1, onShare });
+    const p: Part = { id: -1, label, kind: 'fitting', spans: [{ key, geo: g, start: 0, count: n }], own: mesh, box: src.boundingBox!.clone(), soups: null, whole: null, groups: null, anchor, funnel: -1, onShare };
+    this.parts.push(p);
+    if (spec) {
+      const st = this.stride(key);
+      p.screw = new ScrewState(spec, measure(shells(this.soupsOf(p).get(key)!, st), st, spec.radius, spec.blades));
+      this.screws.push(p);
+    }
   }
 
   /** Another copy of the ship (one a hull piece): its cut meshes are shown and hidden with the rest. */
@@ -297,7 +311,8 @@ export class Fittings {
     if (!p.whole) {
       const comps: Comp[] = [];
       for (const [key, s] of this.soupsOf(p)) for (const sh of shells(s, this.stride(key))) comps.push(this.comp(key, ++this.shellNo, sh, p.anchor));
-      p.whole = [this.groupOf(comps)];
+      // A screw is its boss and each blade on it: they come off one by one.
+      p.whole = p.screw ? comps.map((c) => this.groupOf([c])) : [this.groupOf(comps)];
     }
     return p.whole;
   }
@@ -354,8 +369,12 @@ export class Fittings {
     if (p.own) {
       const key = p.spans[0].key, data = p.groups ? p.groups.flatMap((g) => g.comps.map((c) => c.data)) : [was.get(key)!];
       this.write(key, p.own.geometry, data);
-      if (p.onShare) {
-        const st = this.stride(key);
+      const st = this.stride(key);
+      if (p.screw) {
+        const { radius, blades } = p.screw.spec;
+        p.screw.set(measure(p.groups ? data : shells(data[0], st), st, radius, blades));
+        p.onShare?.(p.screw.share);
+      } else if (p.onShare) {
         p.onShare(Math.min(1, data.reduce((a, d) => a + area(d, st), 0) / area(was.get(key)!, st)));
       }
       return;
@@ -498,8 +517,9 @@ export class Fittings {
 
   /** All that is left of a part comes off. */
   private dropPart(p: Part, piece: PieceRef, v: THREE.Vector3 | null) {
-    const gs = this.groupsOf(p);
+    let gs = this.groupsOf(p);
     if (!gs.length) return;
+    if (p.screw) gs = [this.groupOf(gs.flatMap((g) => g.comps))];   // off the shaft in one
     p.groups = [];
     this.takeFunnel(p);
     this.commit(p);
@@ -508,10 +528,18 @@ export class Fittings {
 
   /** One group of a part comes off. */
   private dropGroup(p: Part, g: Group, piece: PieceRef, v: THREE.Vector3 | null) {
+    if (p.screw && this.isBoss(p, g)) { this.dropPart(p, piece, v); return; }
     p.groups = this.groupsOf(p).filter((o) => o !== g);
     this.takeFunnel(p);
     this.commit(p);
     this.release(p, g, piece, v);
+  }
+
+  /** A screw's state as it has been cut. */
+  screwState(mesh: THREE.Object3D) { return this.screws.find((p) => p.own === mesh)?.screw; }
+
+  private isBoss(p: Part, g: Group) {
+    return g.comps.some((c) => reach(c.data, this.stride(c.key)).min < BOSS * p.screw!.spec.radius);
   }
 
   /** A funnel or mast that has been cut is no longer the falling-funnel code's. */
@@ -589,7 +617,7 @@ export class Fittings {
           const h = rayHit(s, this.stride(k), 0, s.length, O, D, t);
           if (h) { t = h.t; tri = h.tri; key = k; data = s; group = g; }
         };
-        if (p.groups) { for (const g of p.groups) if (boxEntry(g.box, po, pd) <= t) for (const c of g.comps) test(c.key, c.data, g); }
+        if (p.groups || p.screw) { for (const g of this.groupsOf(p)) if (boxEntry(g.box, po, pd) <= t) for (const c of g.comps) test(c.key, c.data, g); }
         else for (const [k, s] of this.soupsOf(p)) test(k, s, null);
         if (!data) continue;
         const local = o.clone().addScaledVector(d, t);
@@ -651,7 +679,84 @@ export class Fittings {
 
   // ---------- The blade ----------
 
-  beginStroke() { this.strokes.clear(); }
+  beginStroke() { this.strokes.clear(); this.screwCuts.clear(); }
+
+  /** The blade is lifted: what it was in of a screw is cut. */
+  endStroke(): SweepResult {
+    const res: SweepResult = { cuts: [], parted: 0, screw: false };
+    for (const [g, c] of this.screwCuts) this.cutScrew(g, c, res, true);
+    this.screwCuts.clear();
+    return res;
+  }
+
+  /**
+   * How far along a world ray the space a screw's blades sweep is. Between the blades the line of sight
+   * goes on to the post, the rudder or the plating, but the slicer there is at work on the screw.
+   */
+  screwAlong(ray: THREE.Ray, pieces: PieceRef[], margin = 1.05): number {
+    let best = Infinity;
+    const M = new THREE.Matrix4(), o = new THREE.Vector3(), d = new THREE.Vector3(), box = new THREE.Box3();
+    for (const p of this.screws) {
+      if (!p.screw!.share) continue;
+      const R = p.screw!.spec.radius * margin, m = this.partFrame(p, M), g = pieceAt(pieces, m.elements[12]);
+      if (!g.visible) continue;
+      this.inv.multiplyMatrices(g.matrixWorld, m).invert();
+      o.copy(ray.origin).applyMatrix4(this.inv); d.copy(ray.direction).transformDirection(this.inv);
+      box.min.set(p.box.min.x - 0.3, -R, -R); box.max.set(p.box.max.x + 0.3, R, R);
+      const t = boxEntry(box, o, d);
+      if (t >= best) continue;
+      // Within the circle, somewhere in the box's thickness.
+      let t1 = 1e6;
+      for (const [a, b, lo, hi] of [[o.x, d.x, box.min.x, box.max.x], [o.y, d.y, -R, R], [o.z, d.z, -R, R]]) if (b) t1 = Math.min(t1, Math.max((lo - a) / b, (hi - a) / b));
+      const yz = d.y * d.y + d.z * d.z, s = yz ? THREE.MathUtils.clamp(-(o.y * d.y + o.z * d.z) / yz, t, t1) : t;
+      if (Math.hypot(o.y + d.y * s, o.z + d.z * s) <= R) best = t;
+    }
+    return best;
+  }
+
+  /** The slicer is on a blade or the boss of a screw. */
+  private onScrewMet(h: FittingHit, res: SweepResult) {
+    const p = h.part!, g = h.group!;
+    const at = h.world.clone().applyMatrix4(this.inv.multiplyMatrices(h.piece.g.matrixWorld, this.partFrame(p, this.frame)).invert());
+    let c = this.screwCuts.get(g);
+    // (Its path in the ship's frame: in the screw's own, the turning screw would draw it.)
+    if (!c) { c = { part: p, piece: h.piece, entry: h.local.clone(), last: h.local.clone(), travel: 0, at: at.clone(), world: h.world.clone(), seen: 0 }; this.screwCuts.set(g, c); }
+    c.travel += c.last.distanceTo(h.local); c.last.copy(h.local);
+    if (Math.hypot(at.y, at.z) < Math.hypot(c.at.y, c.at.z)) c.at.copy(at);
+    c.world.copy(h.world);
+    c.seen = this.sweepNo;
+    // Right across without leaving it: no waiting.
+    if (c.entry.distanceTo(h.local) > (this.isBoss(p, g) ? 0.35 : 0.9)) { this.screwCuts.delete(g); this.cutScrew(g, c, res, true); }
+  }
+
+  /**
+   * A screw is cut blade by blade: across the blade as far in as the slicer came, so all outboard of that falls
+   * whole; near the root, the blade; across the boss, the screw comes off its shaft. (A free cut in the frame
+   * of a turning screw left a dozen scraps, each still holding to the root.)
+   */
+  private cutScrew(g: Group, c: ScrewCut, res: SweepResult, left: boolean) {
+    const p = c.part, R = p.screw!.spec.radius;
+    if (!left || !this.groupsOf(p).includes(g)) return;
+    const out = () => { res.cuts.push(c.world.clone()); res.screw = true; res.parted++; };
+    if (this.isBoss(p, g)) {
+      if (c.travel < 0.15) return;        // only grazed
+      this.dropPart(p, c.piece, null);
+      out();
+      return;
+    }
+    let y = 0, z = 0, far = 0;
+    for (const o of g.comps) { y += o.sum.y; z += o.sum.z; }
+    const l = Math.hypot(y, z) || 1;
+    y /= l; z /= l;
+    for (const o of g.comps) { const st = this.stride(o.key); for (let i = 0; i < o.data.length; i += st) far = Math.max(far, o.data[i + 1] * y + o.data[i + 2] * z); }
+    const r = Math.min(c.at.y * y + c.at.z * z, far - 0.15);
+    if (r < ROOT * R) { this.dropGroup(p, g, c.piece, null); out(); return; }
+    const n = new THREE.Vector3(0, y, z), w = GAP / 2;
+    const cut = this.cutGroup(g, [plane(n, r + w), plane(n.clone().negate(), -r + w)], plane(n, r), p.anchor);
+    if (!cut) return;
+    this.settle(p, g, cut.groups, c.piece, null);
+    out();
+  }
 
   /**
    * The blade moves from looking along r0 to looking along r1 (from the same eye). It cuts what it meets
@@ -661,7 +766,7 @@ export class Fittings {
   sweep(r0: THREE.Ray, r1: THREE.Ray, pieces: PieceRef[], far0: number, far1: number, width: number): SweepResult {
     this.refs = pieces;
     this.sweepNo++;
-    const res: SweepResult = { cuts: [], parted: 0 };
+    const res: SweepResult = { cuts: [], parted: 0, screw: false };
     const angle = r0.direction.angleTo(r1.direction);
     if (angle < 1e-5) return res;
     const n = Math.max(1, Math.min(20, Math.ceil(angle / 0.006)));
@@ -674,6 +779,7 @@ export class Fittings {
       ray.direction.copy(dirAt(k));
       const far = Math.min(Math.max(far0, far1), 3000) + 0.4;
       const note = (h: FittingHit) => {
+        if (!h.body && h.part?.screw) { res.screw = true; this.onScrewMet(h, res); return; }
         const key = h.body ?? h.part!, was = met.get(key);
         if (was) was.h = h;
         // From just before the blade met it.
@@ -683,8 +789,10 @@ export class Fittings {
       const h = this.pick(ray, pieces, far, false, (t) => rails.push(t));
       depth.push(h ? h.t : far);
       for (const t of rails) if (!h || t.t < h.t) note(t);
-      if (h) note(h);
+      // (What shows between a screw's blades is behind it, not under the slicer.)
+      if (h && (h.part?.screw || h.body || this.screwAlong(ray, pieces) > h.t)) note(h);
     }
+    for (const [g, c] of this.screwCuts) if (c.seen < this.sweepNo) { this.screwCuts.delete(g); this.cutScrew(g, c, res, true); }
     for (const { h, prev } of met.values()) this.advance(h, prev, r1, width, res);
     this.cutWires(r0, r1, depth, pieces, res);
     for (const [key, s] of this.strokes) if (s.seen < this.sweepNo - 1) this.strokes.delete(key);
@@ -900,9 +1008,33 @@ export class Fittings {
       const g = pieceAt(pieces, (p.box.min.x + p.box.max.x) / 2), r = pieces.find((q) => q.g === g);
       if (r && g.matrixWorld.elements[5] < 0.8 && p.groups.some((o) => o.box.max.y - p.box.min.y > 4)) this.dropPart(p, r, null);
     }
-    if (dt > 0) this.floatOff(pieces);
+    if (dt > 0) { this.floatOff(pieces); this.runScrews(dt, pieces); }
     this.debris.update(dt, pieces, bed);
     if (this.dirty.size) this.flush();
+  }
+
+  /** A screw cut about and still driven shakes itself to pieces (Screw.ts). */
+  private runScrews(dt: number, pieces: PieceRef[]) {
+    for (const p of this.screws) {
+      const s = p.screw!, was = s.shaking;
+      if (!p.groups || !s.share) { s.shaking = false; continue; }
+      const i = s.run(dt);
+      if (s.shaking && !was) this.onScrew?.(p.label, 'shakes');
+      if (i < 0) continue;
+      const M = this.partFrame(p, new THREE.Matrix4()), g = pieceAt(pieces, M.elements[12]), piece = pieces.find((q) => q.g === g);
+      if (!piece) continue;
+      const n = s.left.length, a = (i / n) * 2 * Math.PI;
+      for (const o of [...p.groups]) {
+        if (this.isBoss(p, o)) continue;
+        let y = 0, z = 0;
+        for (const c of o.comps) { y += c.sum.y; z += c.sum.z; }
+        if (Math.cos(Math.atan2(z, y) - a) < Math.cos(Math.PI / n)) continue;
+        // Off along the way it was going (the sea soon takes that out of it).
+        const l = Math.hypot(y, z) || 1, v = 0.35 * s.spec.omega() * 0.55 * s.spec.radius;
+        this.dropGroup(p, o, piece, new THREE.Vector3(0, (-z / l) * v, (y / l) * v).transformDirection(this.frame.multiplyMatrices(piece.g.matrixWorld, M)).multiplyScalar(Math.abs(v)));
+      }
+      this.onScrew?.(p.label, 'throws');
+    }
   }
 
   /** Deck stations (one bit a side of her length) the sea has reached, and how much loose gear it has carried off. */

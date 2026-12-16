@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { pieceAt, type PieceRef, type ShipShape } from '../FunnelFall';
+import { DebrisBatches } from './DebrisBatches';
 
 /**
  * Pieces cut, blown or knocked off the ship: rigid boxes with the cut-off part's own meshes. They fall,
@@ -27,6 +28,8 @@ export interface Body {
 }
 
 const G = 9.81, MAX_BODIES = 180, H_MAX = 1 / 60, MAX_SUB = 24;
+/** Wider than half her beam anywhere, flare and all (m). */
+const WIDEST = 17;
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class Debris {
@@ -41,6 +44,7 @@ export class Debris {
   solids: (x0: number, x1: number) => THREE.Box3[] = () => [];
   /** Everything heavier than this many at once is dropped, oldest first. */
   max = MAX_BODIES;
+  private readonly batches = new DebrisBatches();
   private readonly prev = new Map<THREE.Object3D, THREE.Matrix4>();
   private readonly m = new THREE.Matrix4();
   private readonly inv = new THREE.Matrix4();
@@ -48,7 +52,10 @@ export class Debris {
   private readonly dq = new THREE.Quaternion();
   private readonly t = Array.from({ length: 8 }, () => new THREE.Vector3());
 
-  constructor(readonly shape: ShipShape) { this.group.name = 'cut-debris'; }
+  constructor(readonly shape: ShipShape) {
+    this.group.name = 'cut-debris';
+    this.group.add(this.batches.group);
+  }
 
   /** Let an object (meshes in a frame whose place in the world is `world`) go. */
   add(obj: THREE.Object3D, box: THREE.Box3, world: THREE.Matrix4, v: THREE.Vector3, w: THREE.Vector3, density: number, o: { wire?: boolean; payload?: unknown } = {}): Body {
@@ -60,6 +67,7 @@ export class Debris {
     obj.matrixAutoUpdate = false;
     this.group.add(obj);
     this.bodies.push(b);
+    if (!b.wire) this.batches.add(b);
     this.place(b);
     if (this.bodies.length > this.max) this.remove(this.bodies.reduce((a, x) => (x.age > a.age ? x : a)));
     return b;
@@ -69,6 +77,7 @@ export class Debris {
     const i = this.bodies.indexOf(b);
     if (i < 0) return;
     this.bodies.splice(i, 1);
+    this.batches.remove(b);
     b.obj.removeFromParent();
     b.obj.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
   }
@@ -87,14 +96,19 @@ export class Debris {
   }
 
   update(dt: number, pieces: PieceRef[], bed: (x: number, z: number) => number) {
-    if (dt > 0) {
+    if (dt > 0 && this.bodies.length) {
+      // Each piece's frame once, not once a corner a substep: at sixty times speed that was 9 ms a frame.
+      pieces.forEach((pc, i) => (this.toPiece[i] ??= new THREE.Matrix4()).copy(pc.g.matrixWorld).invert());
       for (let i = this.bodies.length - 1; i >= 0; i--) {
         const b = this.bodies[i];
         b.age += dt;
         if (b.rest && this.carry(b, pieces)) continue;
         if (!b.wire && !b.inside) this.surroundings(b, dt, pieces);
         const n = Math.max(1, Math.min(MAX_SUB, Math.ceil(dt / H_MAX))), h = Math.min(dt / n, 1 / 20);
-        for (let s = 0; s < n && !b.rest; s++) this.step(b, h, dt, pieces, bed(b.C.x, b.C.z));
+        if (!b.rest) {
+          const ground = bed(b.C.x, b.C.z), sea = this.waterY(b.C.x, b.C.z);
+          for (let s = 0; s < n && !b.rest; s++) this.step(b, h, dt, pieces, ground, sea);
+        }
         this.place(b);
         // Wires are gone in the water; what fell inside her is out of sight; nobody follows wreckage down.
         if ((b.wire && (b.wet || b.age > 20)) || (b.inside && b.age > 2) || b.C.y < -450) this.remove(b);
@@ -113,10 +127,10 @@ export class Debris {
       const size = b.h.length(), far = b.C.distanceTo(eye), seen = size / Math.max(far, 1);
       b.obj.visible = (b.wire || seen > 0.0015) && (clear || b.C.y + size > -25);
       const shadow = !b.wire && size > 0.6 && seen > 0.006 && b.C.y + size > -2;
-      if (shadow === b.shadow) continue;
+      // (It moves to the batch that casts, or the one that doesn't: no mesh's castShadow is ever switched.)
       b.shadow = shadow;
-      for (const m of b.obj.children) m.castShadow = shadow;
     }
+    this.batches.sync();
   }
 
   /** What it may run into this frame, piece by piece. */
@@ -162,12 +176,33 @@ export class Debris {
     return out.sub(p).multiplyScalar(-1 / Math.max(dt, 1e-4)).clampLength(0, 40);
   }
 
-  private step(b: Body, h: number, frame: number, pieces: PieceRef[], seabedY: number) {
+  private readonly toPiece: THREE.Matrix4[] = [];
+  private highest: number | null = null;
+
+  /** Whether any of its corners can reach the sea floor, her, or what stands on her this substep. */
+  private canTouch(b: Body, R: number, pieces: PieceRef[], seabedY: number): boolean {
+    if (b.C.y - R < seabedY + 0.2) return true;
+    const sh = this.shape, p = this.t[0];
+    if (this.highest === null) {
+      let top = -Infinity;
+      for (let x = sh.xMin; x <= sh.xMax; x += 0.5) top = Math.max(top, sh.deckTop(x));
+      this.highest = top + 1;
+    }
+    for (let i = 0; i < pieces.length; i++) {
+      if (this.around[i]?.length) return true;
+      p.copy(b.C).applyMatrix4(this.toPiece[i]);
+      if (p.y - R > this.highest || p.y + R < -1 || Math.abs(p.z) - R > WIDEST) continue;
+      if (p.x + R < Math.max(pieces[i].xa, sh.xMin) || p.x - R > Math.min(pieces[i].xb, sh.xMax)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  private step(b: Body, h: number, frame: number, pieces: PieceRef[], seabedY: number, sea: number) {
     const [, , , r, pw, pl, n, vs] = this.t;
-    const sea = this.waterY(b.C.x, b.C.z);
     // How tall it stands just now, and how much of that is under water.
-    const e = new THREE.Matrix3().setFromMatrix4(this.m.makeRotationFromQuaternion(b.q)).elements;
-    const tall = Math.abs(e[1]) * b.h.x + Math.abs(e[4]) * b.h.y + Math.abs(e[7]) * b.h.z;
+    const e = this.m.makeRotationFromQuaternion(b.q).elements;
+    const tall = Math.abs(e[1]) * b.h.x + Math.abs(e[5]) * b.h.y + Math.abs(e[9]) * b.h.z;
     const sub = THREE.MathUtils.clamp((sea - (b.C.y - tall)) / (2 * tall), 0, 1);
     const size = b.h.length();
     if (sub > 0.02 && !b.wet) {
@@ -190,6 +225,7 @@ export class Debris {
     const ang = b.w.length() * h;
     if (ang > 1e-7) b.q.premultiply(this.dq.setFromAxisAngle(r.copy(b.w).normalize(), Math.min(ang, 0.6))).normalize();
     if (b.wire || b.inside) return;
+    if (!this.canTouch(b, size + 1e-3, pieces, seabedY)) { b.still = 0; return; }
 
     // Contacts of the eight corners and six faces with her decks and sides, what stands on them, and the sea floor.
     let touching: PieceRef | null = null, rel = 0;
@@ -203,7 +239,7 @@ export class Debris {
       if (pw.y < seabedY + 0.2) { this.push(b, r, n.copy(UP), vs.set(0, 0, 0), seabedY + 0.2 - pw.y, I); continue; }
       for (let i = 0; i < pieces.length; i++) {
         const pc = pieces[i];
-        pl.copy(pw).applyMatrix4(this.inv.copy(pc.g.matrixWorld).invert());
+        pl.copy(pw).applyMatrix4(this.toPiece[i]);
         const sh = this.shape;
         let met = false;
         for (const s of this.around[i] ?? []) {

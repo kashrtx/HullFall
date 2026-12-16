@@ -10,15 +10,19 @@ const STEP = 6;
  * metre in (N/m), and for the speed she is driven into it at (N per (m/s)²). Shores and hills of sand and rock bear much
  * however slowly she comes; the soft clay of the deep-sea plain bears a wreck laid on it gently only a little (it settles in
  * a metre or two, and tips down flat), but a hull driven into it at speed has to push it aside, and buries itself metres
- * deep (the bow of 1912 went in some 18 m at the forefoot).
+ * deep (the bow of 1912 went in some 18 m at the forefoot). Her own weight beds her some 2 m into it over her whole
+ * bottom, and deeper where a crest has all of it to bear.
  */
-const ROCK = [6e7, 5e7, 0], MUD = [3e6, 3e6, 3.5e5];
+const ROCK = [6e7, 5e7, 0], MUD = [3e5, 8e5, 3.5e5];
+/** Under this much water (m) the bottom is sediment, whatever its shape; rock and packed sand are for shores and shoals. */
+const SEDIMENT_DEPTH = 120;
 /**
  * What her structure bears at one point before it is crushed (N): the floors and frames of her bottom and sides, which get
  * stiffer as they fold up solid (per metre already crushed); her deckhouses, far less.
  */
 const STEEL = 8e7, STEEL_FOLDED = 0.5, HOUSE = 6e6;
-const MU = 0.7, SLOP = 0.15, OUT = 0.25;
+/** Friction on rock and packed sand, and on clay, which shears before it grips (a hull sliding down a slope of it isn't tripped onto her back). */
+const MU = 0.7, MU_CLAY = 0.35, SLOP = 0.15, OUT = 0.25;
 /** Slowest she can be driven into clay (m/s) and have it crush her rather than give way. */
 const CLAY_CRUSH_SPEED = 1;
 /** Structure crushed by less than this (m) in one go waits for more before it is drawn. */
@@ -104,8 +108,8 @@ export class GroundContact {
     // Far from any ground: not looked at again before she can have come near it.
     if (left > 0) { this.rest.set(sg, left - dt * (Math.hypot(lv.x, lv.y, lv.z) + 150 * Math.hypot(av.x, av.y, av.z) + 0.5)); this.flush(sg); return null; }
     const t = b.translation(), r = b.rotation() as Quat, p = this.p, P = v3(), q = v3(), g = this.ground, cl = rotate(r, sg.massProps.com), c = v3(cl.x + t.x, cl.y + t.y, cl.z + t.z);
-    const [B0, B1, BV] = g.flat ? MUD : ROCK;
-    interface C { i: number; w: Vec3; l: Vec3; rx: number; ry: number; rz: number; n: Vec3; d: number; k: number; most: number; ground: number; steel: number; Jn: number; tx: number; ty: number; tz: number; kt: number; out: number; un0: number; mud: boolean; crushed: number }
+    const bed = (y: number) => (g.flat || y < -SEDIMENT_DEPTH ? MUD : ROCK);
+    interface C { i: number; w: Vec3; l: Vec3; rx: number; ry: number; rz: number; n: Vec3; d: number; k: number; most: number; ground: number; steel: number; Jn: number; tx: number; ty: number; tz: number; kt: number; out: number; un0: number; bv: number; mud: boolean; crushed: number }
     const cs: C[] = [];
     let gap = 1e9;
     for (let i = 0; i < p.length; i += 3) {
@@ -119,7 +123,8 @@ export class GroundContact {
       if (over > Math.max(0, -vy * dt) + 0.05) { if (over > 0.5) this.dug[i / 3] = 0; continue; }
       const n = g.normal(x, z, v3()), d = Math.max(0, -over * n.y);
       const crushed = this.field?.crumpled ? Math.hypot(l.x - p[i], l.y - p[i + 1], l.z - p[i + 2]) : 0;
-      cs.push({ i: i / 3, w: v3(x, y, z), l, rx, ry, rz, n, d, k: 0, most: 0, ground: B0 + B1 * d, steel: this.bears(i, crushed), Jn: 0, tx: 0, ty: 0, tz: 0, kt: 0, out: 0, un0: 0, mud: true, crushed });
+      const [B0, B1, BV] = bed(y);
+      cs.push({ i: i / 3, w: v3(x, y, z), l, rx, ry, rz, n, d, k: 0, most: 0, ground: B0 + B1 * d, steel: this.bears(i, crushed), Jn: 0, tx: 0, ty: 0, tz: 0, kt: 0, out: 0, un0: 0, bv: BV, mud: true, crushed });
       if (over > 0) cs[cs.length - 1].out = -over / dt;
     }
     // (Ground is seldom steeper than 2 in 1.)
@@ -136,9 +141,9 @@ export class GroundContact {
       o.kt = (inv(o, 1, 0, 0) + inv(o, 0, 0, 1)) / 2;
       if (o.d > 0) o.out = Math.min(OUT, (0.1 * Math.max(0, o.d - this.dug[o.i] - SLOP)) / dt);
       o.un0 = normalVel(o);
-      const ground = o.ground + BV * Math.min(o.un0, 0) ** 2;
+      const ground = o.ground + o.bv * Math.min(o.un0, 0) ** 2;
       // (Clay crushes her only as she is driven into it: a wreck settling slowly in it sinks in instead, however deep.)
-      o.mud = ground <= o.steel || (BV > 0 && o.un0 > -CLAY_CRUSH_SPEED);
+      o.mud = ground <= o.steel || (o.bv > 0 && o.un0 > -CLAY_CRUSH_SPEED);
       o.most = Math.min(ground, o.steel) * dt;
     }
     const give = (o: C, x: number, y: number, z: number) => {
@@ -155,7 +160,7 @@ export class GroundContact {
       ux = vx + wy * o.rz - wz * o.ry; uy = vy + wz * o.rx - wx * o.rz; uz = vz + wx * o.ry - wy * o.rx;
       const s = ux * n.x + uy * n.y + uz * n.z, ox = o.tx, oy = o.ty, oz = o.tz;
       let x = ox - (ux - s * n.x) / o.kt, y = oy - (uy - s * n.y) / o.kt, z = oz - (uz - s * n.z) / o.kt;
-      const l = Math.hypot(x, y, z), lim = MU * o.Jn;
+      const l = Math.hypot(x, y, z), lim = (o.bv > 0 ? MU_CLAY : MU) * o.Jn;
       if (l > lim) { x *= lim / l; y *= lim / l; z *= lim / l; }
       o.tx = x; o.ty = y; o.tz = z;
       give(o, x - ox, y - oy, z - oz);

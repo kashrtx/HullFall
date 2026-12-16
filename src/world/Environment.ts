@@ -112,7 +112,9 @@ export class Environment {
     this.sun.shadow.mapSize.set(2048, 2048);
     const cam = this.sun.shadow.camera as THREE.OrthographicCamera;
     cam.left = -180; cam.right = 180; cam.top = 180; cam.bottom = -180; cam.near = 1; cam.far = 1200;
-    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.bias = -0.0002;
+    this.sun.shadow.normalBias = 0.07;
+    this.sun.shadow.radius = 2.2;
     scene.add(this.sun, this.sun.target, this.hemi);
     scene.fog = new THREE.Fog(0xa9c2d6, 500, 20000);
   }
@@ -197,9 +199,9 @@ export class Environment {
     const isSun = elevDeg > -3;
     this.keyDir.copy(isSun ? this.sunDir : this.moonDir);
     const warm = isSun ? smoothstep(25, 0, elevDeg) : 0.8 * smoothstep(16, 0, moonDeg);
-    if (isSun) this.sun.color.setRGB(1, 1 - 0.35 * warm, 1 - 0.6 * warm);
+    if (isSun) this.sun.color.setRGB(1, 0.96 - 0.4 * warm, 0.89 - 0.64 * warm);
     else this.sun.color.setRGB(0.66 + 0.3 * warm, 0.79 - 0.05 * warm, 1 - 0.45 * warm);
-    this.sunLight = isSun ? 3.2 * smoothstep(-2, 8, elevDeg) * (1 - 0.75 * overcast * overcast) : 0.6 * this.moonlight;
+    this.sunLight = isSun ? 4.1 * smoothstep(-2, 8, elevDeg) * (1 - 0.75 * overcast * overcast) : 0.6 * this.moonlight;
     // No shadows under heavy overcast or while neither sun nor moon gives light (the map would render for nothing).
     // The light keeps its shadow in the shaders: taking it out rebuilds every lit material (a freeze of
     // up to a second at each dusk).
@@ -210,8 +212,8 @@ export class Environment {
     // Night: starlight, and what comes of the moon by way of the sky. The brightness setting lifts this soft light, which
     // shows shapes everywhere, rather than only the exposure, which would burn out every lamp first.
     const lift = this.nightLift * night;
-    this.skyLight = 0.04 + (0.6 + 0.5 * overcast) * day + 0.17 * this.moonlight + 0.34 * lift;
-    this.hemi.color.setRGB(0.55 + 0.2 * day, 0.65 + 0.2 * day, 0.85 + 0.15 * day);
+    this.skyLight = 0.04 + (0.56 + 0.5 * overcast) * day + 0.17 * this.moonlight + 0.34 * lift;
+    this.hemi.color.setRGB(0.55 + 0.33 * day, 0.65 + 0.25 * day, 0.85 + 0.11 * day);
     // (A view that takes the fog away, e.g. the dev inspect view, must not stop the frame loop.)
     const fog = (this.scene.fog as THREE.Fog | null) ?? this.spareFog;
     // (Moonlit and brightened haze: the sky's own colour down at the horizon.)
@@ -223,7 +225,7 @@ export class Environment {
     // Haze from the eye outward (no clear band): her stern is a little paler than her bow, the
     // aerial perspective that tells the eye how long she is.
     fog.near = 0;
-    this.exposure = 0.45 + (0.35 + 0.75 * this.nightLift) * night;
+    this.exposure = 0.48 + (0.32 + 0.75 * this.nightLift) * night;
     this.renderer.toneMappingExposure = this.exposure;
 
     // Re-render into the same target: a new texture each time would make every material in the scene
@@ -232,6 +234,6 @@ export class Environment {
     this.envTarget = target;
     if (this.scene.environment !== target.texture) this.scene.environment = target.texture;
     // Sky reflections balanced against the sun (the sky map's radiance runs high next to the direct light).
-    this.mirrorLight = 0.1 + 0.35 * day + 0.25 * Math.max(this.moonlight, this.nightLift) * night;
+    this.mirrorLight = 0.1 + 0.42 * day + 0.25 * Math.max(this.moonlight, this.nightLift) * night;
   }
 }

@@ -4,6 +4,8 @@ import type { PieceRef } from './FunnelFall';
 import { rotateInv, v3, type Vec3 } from '../core/math';
 import type { ShipPhysics } from '../ship/ShipPhysics';
 import type { CompartmentGeom } from '../sim/Compartments';
+import { APERTURE, STERN_POST_X } from '../ship/HullForm';
+import type { FloodWater } from './water/FloodWater';
 
 /**
  * X-ray / cutaway view: fades the ship, outlines the watertight bulkheads (red when water is
@@ -23,7 +25,7 @@ export class CutawayView {
   private roots: THREE.Object3D[] = [];
   private root = new THREE.Group();
   private bulkheadLines: THREE.Line[] = [];
-  private water: { mesh: THREE.Mesh; prism: Float32Array; geo: THREE.BufferGeometry; root: THREE.Object3D | null; vol: number; up: Vec3; d: number; full: boolean }[] = [];
+  private water: { mesh: THREE.Mesh; prism: Float32Array[]; geo: THREE.BufferGeometry; root: THREE.Object3D | null; vol: number; up: Vec3; d: number; full: boolean; moving: boolean }[] = [];
   /** Floodwater is always drawn (seen through holes, open decks and the break); one root per hull piece. */
   private waterRoots = new Map<THREE.Object3D, THREE.Group>();
   private waterMat = new THREE.MeshStandardNodeMaterial({ color: 0x0b2c3a, transparent: true, opacity: 0.93, roughness: 0.15, side: THREE.DoubleSide });
@@ -74,17 +76,26 @@ export class CutawayView {
     for (const c of phys.compartments) {
       const prism = buildPrism(c, phys);
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(prism.length * 3 + 600 * 3), 3));
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(prism.reduce((a, b) => a + b.length * 3 + 600 * 3, 0)), 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.array.length), 3));
       geo.setDrawRange(0, 0);
-      geo.boundingBox = new THREE.Box3().setFromArray(prism);
+      geo.boundingBox = new THREE.Box3();
+      for (const b of prism) geo.boundingBox.union(new THREE.Box3().setFromArray(b));
       geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(geo, waterMat);
       mesh.renderOrder = 2;
-      this.water.push({ mesh, prism, geo, root: null, vol: -1, up: v3(), d: 0, full: false });
+      this.water.push({ mesh, prism, geo, root: null, vol: -1, up: v3(), d: 0, full: false, moving: false });
       this.waterRootOf(group).add(mesh);
     }
     this.root.visible = false;
+  }
+
+  private surface: FloodWater | null = null;
+  private frame = 0;
+  /** Draw the floodwater's moving surface (simulated water), or its level one (null). */
+  setSurface(s: FloodWater | null) {
+    this.surface = s;
+    for (const w of this.water) { w.vol = -1; w.full = false; w.moving = false; }
   }
 
   private waterRootOf(g: THREE.Object3D) {
@@ -162,7 +173,7 @@ export class CutawayView {
     // on (the water is then the whole picture) a few are brought up to date each frame, in turn.
     let budget = this.enabled ? Infinity : 3;
     const n = fl.state.length;
-    const turn = this.turn;
+    const turn = this.turn, odd = this.frame++ & 1;
     for (let j = 0; j < n; j++) {
       const i = (turn + j) % n, s = fl.state[i];
       const w = this.water[i];
@@ -179,6 +190,17 @@ export class CutawayView {
       const full = d > top || s.volume > 0.995 * phys.compartments[i].capacity;
       // Full, and under the sea: water within water. Seen from below it was a blue block in her open end.
       if (full && !this.enabled && top + phys.segments[seg].body.translation().y < -3) w.mesh.visible = false;
+      if (!full && this.surface?.draws(i, up)) {
+        // It moves all the time, and costs a fraction of a clip: every other frame, half of them each.
+        if (w.moving && w.vol >= 0 && (i & 1) !== odd) continue;
+        w.moving = true; w.vol = s.volume; w.full = false;
+        const pos = w.geo.attributes.position as THREE.BufferAttribute, nor = w.geo.attributes.normal as THREE.BufferAttribute;
+        const count = this.surface.write(i, up, d, pos.array as Float32Array, nor.array as Float32Array);
+        w.geo.setDrawRange(0, count);
+        for (const a of [pos, nor]) { a.clearUpdateRanges(); a.addUpdateRange(0, count * 3); a.needsUpdate = true; }
+        continue;
+      }
+      if (w.moving) { w.moving = false; w.vol = -1; w.full = false; }
       if (full && w.full && w.vol >= 0) continue;
       // Skip the rebuild while the surface has moved less than a few centimetres anywhere in the compartment.
       const hx = (b.max.x - b.min.x) / 2, hy = (b.max.y - b.min.y) / 2, hz = (b.max.z - b.min.z) / 2;
@@ -190,7 +212,8 @@ export class CutawayView {
       this.turn = (i + 1) % n;
       w.vol = s.volume; w.up = { x: up.x, y: up.y, z: up.z }; w.d = d; w.full = full;
       const pos = w.geo.attributes.position as THREE.BufferAttribute, nor = w.geo.attributes.normal as THREE.BufferAttribute;
-      const count = clipBelow(w.prism, up, d, pos.array as Float32Array);
+      let count = 0;
+      for (const b of w.prism) count += clipBelow(b, up, d, (pos.array as Float32Array).subarray(count * 3));
       faceNormals(pos.array as Float32Array, nor.array as Float32Array, count);
       w.geo.setDrawRange(0, count);
       for (const a of [pos, nor]) { a.clearUpdateRanges(); a.addUpdateRange(0, count * 3); a.needsUpdate = true; }
@@ -219,38 +242,66 @@ export class CutawayView {
   }
 }
 
-/** Closed triangle soup (x,y,z per vertex, 3 verts per tri) approximating a compartment's interior. */
-function buildPrism(c: CompartmentGeom, phys: ShipPhysics): Float32Array {
+/**
+ * A compartment's interior as closed triangle soups (x,y,z per vertex, 3 verts per tri): one, or at the stern one
+ * each side of its two steps, so that the water's surface in each can be capped from its middle.
+ */
+function buildPrism(c: CompartmentGeom, phys: ShipPhysics) {
   // (A hand's breadth inside the frames: level with the plating it showed through in patches from afar.)
-  const hull = phys.hull, hbIn = (x: number, y: number) => { const h = hull.halfBreadth(x, y); return h - Math.min(0.45, 0.3 * h); };
-  const S = 6, R = 10;
+  const hull = phys.hull, aft = c.xAft < STERN_POST_X, hbIn = (x: number, y: number) => {
+    let h = hull.halfBreadth(x, y);
+    // At the stern the least of the form close round, so nothing between two samples stands out through it.
+    if (aft) for (const [u, v] of [[-0.45, 0], [0.45, 0], [0, -0.75], [0, -0.35], [0, 0.35], [-0.45, -0.75]]) h = Math.min(h, hull.halfBreadth(x + u, y + v));
+    return h - Math.min(0.45, 0.3 * h);
+  };
+  const R = aft ? 30 : 10, xs0 = c.xAft + 0.05, xs1 = c.xFwd - 0.05;
+  let stations = Array.from({ length: 7 }, (_, i) => Math.min(Math.max(c.xAft + ((c.xFwd - c.xAft) * i) / 6, xs0), xs1));
+  // Right aft the form turns sharply (the knuckle of the counter, the screw's opening in the deadwood): sections
+  // close together there, and one each side of both steps. Straight between six they were a wedge out in the sea.
+  const A = APERTURE, openFwd = A.x + A.hx + 0.1, openTop = A.y + A.hy + 0.15;
+  if (c.xAft < openFwd) {
+    for (let x = xs0; x < Math.min(xs1, openFwd + 4); x += 0.4) stations.push(x);
+    for (const x of [STERN_POST_X, openFwd]) if (x > xs0 + 0.01 && x < xs1 - 0.01) stations.push(x - 0.005, x + 0.005);
+    stations = stations.sort((a, b) => a - b).filter((x, i, all) => !i || x - all[i - 1] > 0.002);
+  }
+  const S = stations.length - 1;
   const secs: [number, number, number][][] = [];
-  for (let i = 0; i <= S; i++) {
-    const x = c.xAft + ((c.xFwd - c.xAft) * i) / S;
-    const xs = Math.min(Math.max(x, c.xAft + 0.05), c.xFwd - 0.05);
-    const y0 = c.floorY(xs), y1 = Math.max(y0 + 0.01, hull.top(xs));
+  for (const xs of stations) {
+    const y0 = Math.max(c.floorY(xs), hull.bottom(xs) + (xs < STERN_POST_X ? 0.12 : 0), xs >= STERN_POST_X && xs < openFwd ? openTop : -Infinity);
+    const y1 = Math.max(y0 + 0.01, hull.top(xs));
     const ring: [number, number, number][] = [];
     for (let k = 0; k <= R; k++) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, hbIn(xs, y)]); }
     for (let k = R; k >= 0; k--) { const y = y0 + ((y1 - y0) * k) / R; ring.push([xs, y, -hbIn(xs, y)]); }
     secs.push(ring);
   }
-  const tris: number[] = [];
-  const P = (p: [number, number, number]) => tris.push(p[0], p[1], p[2]);
   const M = secs[0].length;
-  for (let i = 0; i < S; i++) {
-    for (let k = 0; k < M; k++) {
-      const a = secs[i][k], b = secs[i][(k + 1) % M], cc = secs[i + 1][k], d = secs[i + 1][(k + 1) % M];
-      P(a); P(cc); P(b); P(b); P(cc); P(d);
+  const soup = (from: number, to: number) => {
+    const tris: number[] = [];
+    const P = (p: [number, number, number]) => tris.push(p[0], p[1], p[2]);
+    for (let i = from; i < to; i++) {
+      for (let k = 0; k < M; k++) {
+        const a = secs[i][k], b = secs[i][(k + 1) % M], cc = secs[i + 1][k], d = secs[i + 1][(k + 1) % M];
+        P(a); P(cc); P(b); P(b); P(cc); P(d);
+      }
     }
+    // End caps: level strips from side to side (a fan from the middle spilt out under the counter's overhang).
+    for (const ring of [secs[from], secs[to]]) {
+      for (let k = 0; k < R; k++) {
+        const a = ring[k], b = ring[k + 1], cc = ring[M - 1 - k], d = ring[M - 2 - k];
+        P(a); P(b); P(cc); P(cc); P(b); P(d);
+      }
+    }
+    return new Float32Array(tris);
+  };
+  const out: Float32Array[] = [];
+  let from = 0;
+  for (let i = 0; i < S; i++) {
+    if (stations[i + 1] - stations[i] > 0.011) continue;
+    if (i > from) out.push(soup(from, i));
+    from = i + 1;
   }
-  // End caps (fan from centre)
-  for (const ring of [secs[0], secs[S]]) {
-    let cx = 0, cy = 0, cz = 0;
-    for (const p of ring) { cx += p[0]; cy += p[1]; cz += p[2]; }
-    const ctr: [number, number, number] = [cx / M, cy / M, cz / M];
-    for (let k = 0; k < M; k++) { P(ctr); P(ring[k]); P(ring[(k + 1) % M]); }
-  }
-  return new Float32Array(tris);
+  out.push(soup(from, S));
+  return out;
 }
 
 /** Flat normals of the first n vertices of a triangle soup. */

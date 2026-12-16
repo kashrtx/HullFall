@@ -116,7 +116,7 @@ export class Tools {
   private sliceLast: Hit | null = null;
   private sliceDeck: Hit | null = null;
   /** The blade: the line of sight it last cut along, how far off the plating is there, how far it has come (px). */
-  private blade: { ray: THREE.Ray; far: number; x: number; y: number; moved: number; cut: boolean } | null = null;
+  private blade: { ray: THREE.Ray; far: number; x: number; y: number; moved: number; cut: boolean; screw: boolean } | null = null;
   /** Distance to the shell plating along the last pick. */
   private hullFar = FAR;
   /** Blows taken by things the hammer has not knocked off yet (J). */
@@ -355,7 +355,7 @@ export class Tools {
   /** The first thing of the ship (or come off her) along a ray. */
   private hitAlong(ray: THREE.Raycaster, thin = false, hull?: (dist: number) => void): Hit | null {
     const ship = this.ship;
-    let best: Hit | null = null;
+    let best: Hit | null = null, gap: { at: number; wall: number } | null = null;
     // Every piece's hull (rays ignore the clip planes: a hit counts only inside that piece's length).
     for (const hp of ship.hullPicks()) {
       if (!hp.g.visible) continue;
@@ -364,7 +364,17 @@ export class Tools {
         if (!h.face) return false;
         if (best && h.distance >= best.dist) return true;
         const local = hp.g.worldToLocal(h.point.clone());
-        if (local.x < hp.xa || local.x >= hp.xb || inAperture(local.x, local.y)) return false;
+        if (local.x < hp.xa || local.x >= hp.xb) return false;
+        if (inAperture(local.x, local.y)) {
+          // Through the screw's opening to the open sea beyond, or to the plating round the opening.
+          if (!gap || h.distance < gap.at) {
+            const d = ray.ray.direction.clone().transformDirection(new THREE.Matrix4().copy(hp.g.matrixWorld).invert());
+            const t = d.z * local.z < 0 ? (-2 * local.z) / d.z : 0;
+            const open = inAperture(local.x + d.x * t, local.y + d.y * t);
+            gap = { at: h.distance, wall: open ? Infinity : h.distance + Math.min(t, 8) };
+          }
+          return false;
+        }
         const normalLocal = h.face.normal.clone();
         // Faces seen from inside (through a hole) — flip to the outward normal.
         if (normalLocal.z * local.z < 0 && Math.abs(local.z) > 1) normalLocal.negate();
@@ -373,7 +383,10 @@ export class Tools {
         return true;
       });
     }
-    const far = best ? (best as Hit).dist : FAR;
+    let far = best ? (best as Hit).dist : FAR;
+    const wall = (gap as { wall: number } | null)?.wall ?? Infinity;
+    // (That plating can't be worked on, and what is inside her behind it is out of sight.)
+    if (wall < far) { far = wall; best = null; }
     hull?.(far);
     const h = ship.fittings.pick(ray.ray, ship.pieceRefs(), far, thin);
     if (h) {
@@ -424,7 +437,7 @@ export class Tools {
     if (this.tool === 'slicer') {
       // The blade can come down on nothing at all: wires are cut against the sky.
       this.ship.fittings.beginStroke();
-      this.blade = { ray: this.ray.ray.clone(), far: this.hullFar, x: e.clientX, y: e.clientY, moved: 0, cut: false };
+      this.blade = { ray: this.ray.ray.clone(), far: this.hullFar, x: e.clientX, y: e.clientY, moved: 0, cut: false, screw: false };
     }
     if (this.tool === 'place') {
       const sea = this.seaPoint();
@@ -579,7 +592,11 @@ export class Tools {
     if (this.blade) {
       const b = this.blade;
       if (b.moved < 5 && !b.cut) this.snip(e);
-      else this.sweep(e, this.pick(e), 0.2, 1e-4);
+      else {
+        this.sweep(e, this.pick(e), 0.2, 1e-4);
+        const res = this.ship.fittings.endStroke();
+        if (res.cuts.length) this.sparks(res.cuts[0], this.ray.ray.direction.clone().negate());
+      }
     }
     this.letGo();
   }
@@ -611,9 +628,13 @@ export class Tools {
     if (b.ray.direction.angleTo(ray.direction) >= minAngle) {
       const res = this.ship.fittings.sweep(b.ray, ray, this.ship.pieceRefs(), b.far, this.hullFar, this.params.slitWidth);
       b.ray.copy(ray); b.far = this.hullFar;
+      if (res.screw) b.screw = true;
       if (res.cuts.length) { b.cut = true; this.sparks(res.cuts[res.cuts.length - 1], ray.direction.clone().negate()); }
     }
-    if (hit) this.sliceTo(hit, minLen);
+    if (!hit) return;
+    // At work on a screw: the plating seen past and between its blades is not slit (that flooded the afterpeak).
+    if (hit.kind !== 'part' && (b.screw || this.ship.fittings.screwAlong(ray, this.ship.pieceRefs(), 1.25) < hit.dist)) { this.sliceLast = this.sliceDeck = null; return; }
+    this.sliceTo(hit, minLen);
   }
 
   /** A click with the slicer: a small fitting (up to a boat or a screw blade to blade) comes right off. */

@@ -25,8 +25,8 @@ it('a sinking hull comes to rest on a shallow seabed and is damaged by the strik
     ship.postStep(dt, t);
   }
   const y = ship.body.translation().y;
-  expect(y).toBeGreaterThan(-41);       // keel on the bottom, not through it
-  expect(y).toBeLessThan(-35);
+  expect(y).toBeGreaterThan(-44.5);     // bedded into the clay by her own weight, not through it
+  expect(y).toBeLessThan(-40.5);        // and not perched on top of it
   expect(impacts).toBeGreaterThan(0);
   expect(ship.damage.totalEnergy).toBeGreaterThan(1e6);
   expect(Math.abs(ship.body.linvel().y)).toBeLessThan(0.5);

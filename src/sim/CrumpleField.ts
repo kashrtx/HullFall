@@ -34,6 +34,8 @@ export interface Crush {
    * nothing is pushed through her.
    */
   flat?: boolean;
+  /** Bent, not crushed: it is moved and keeps its plating smooth, and as strong. */
+  bend?: boolean;
   /**
    * The piece of her it was done to, by the ship-frame x it was built over: the field is the whole ship's, and a blow to one
    * piece of a broken hull must not reach into the next.
@@ -92,10 +94,26 @@ export class CrumpleField {
       const len = Math.hypot(x, y, z);
       if (len > MAX_PUSH) { const f = MAX_PUSH / len; x *= f; y *= f; z *= f; }
       d[i] = x; d[i + 1] = y; d[i + 2] = z;
-      d[i + 3] = Math.min(1, d[i + 3] + Math.min(1, D / 3) * t * side);
+      if (!c.bend) d[i + 3] = Math.min(1, d[i + 3] + Math.min(1, D / 3) * t * side);
     }
     this.any = true;
     this.version++;
+  }
+
+  /** Along which stretch of her (built x) anything has been moved or buckled, and the furthest any of it went fore or aft. */
+  extent(): { from: number; to: number; shift: number } {
+    const g = CRUMPLE, d = this.data;
+    let from = Infinity, to = -Infinity, shift = 0;
+    for (let k = 0; k < g.ny * g.nz; k++) {
+      for (let n = 0; n < g.nx; n++) {
+        const o = (k * g.nx + n) * 4;
+        if (Math.abs(d[o]) + Math.abs(d[o + 1]) + Math.abs(d[o + 2]) + d[o + 3] < 0.01) continue;
+        if (n < from) from = n;
+        if (n > to) to = n;
+        shift = Math.max(shift, Math.abs(d[o]) + 0.15);
+      }
+    }
+    return { from: g.x0 + (from - 1) * g.dx, to: g.x0 + (to + 1) * g.dx, shift };
   }
 
   /** How buckled her structure is across the section built at x (0 … 1: the most of any part of it). */
@@ -108,16 +126,28 @@ export class CrumpleField {
     return most;
   }
 
+  /** Displacement of the material built at p with the folds it is drawn with (ShipBend's `pushed`: keep them the same). */
+  folded(p: Vec3, out: Vec3): Vec3 {
+    this.at(p, out);
+    const a = this.buckle;
+    if (a) {
+      out.x += 0.15 * a * Math.sin(p.y * 1.3 + p.z); out.y += 0.1 * a * Math.sin(p.x * 1.1 + p.z * 0.8); out.z += 0.5 * a * Math.sin(p.x * 1.6 + p.y * 0.7);
+    }
+    return out;
+  }
+  /** How buckled it is at the point `at` last looked at. */
+  private buckle = 0;
+
   /** Displacement (m) of the material built at p, with linear interpolation as the shaders do it. */
   at(p: Vec3, out: Vec3): Vec3 {
-    out.x = out.y = out.z = 0;
+    out.x = out.y = out.z = this.buckle = 0;
     if (!this.any) return out;
     const g = CRUMPLE, c = (v: number, n: number) => Math.min(Math.max(v, 0), n - 1.000001);
     const fx = c((p.x - g.x0) / g.dx, g.nx), fy = c((p.y - g.y0) / g.dy, g.ny), fz = c((p.z - g.z0) / g.dz, g.nz);
     const ix = Math.floor(fx), iy = Math.floor(fy), iz = Math.floor(fz), tx = fx - ix, ty = fy - iy, tz = fz - iz;
     for (let k = 0; k < 2; k++) for (let j = 0; j < 2; j++) for (let n = 0; n < 2; n++) {
       const w = (n ? tx : 1 - tx) * (j ? ty : 1 - ty) * (k ? tz : 1 - tz), o = (((iz + k) * g.ny + iy + j) * g.nx + ix + n) * 4;
-      out.x += this.data[o] * w; out.y += this.data[o + 1] * w; out.z += this.data[o + 2] * w;
+      out.x += this.data[o] * w; out.y += this.data[o + 1] * w; out.z += this.data[o + 2] * w; this.buckle += this.data[o + 3] * w;
     }
     return out;
   }

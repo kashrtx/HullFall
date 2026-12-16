@@ -127,7 +127,9 @@ export function makeSky(s: SkyState, scale: number, discs: boolean): THREE.Mesh 
   const open = mix(sky, vec3(dot(day, vec3(0.33))).mul(vec3(0.5, 0.52, 0.54)).add(glow.add(moonlit).mul(s.night)), grey).toVar();
   const cloud = dayAmbient.add(sunPart).add(moonPart).add(glow.mul(s.night).mul(0.75));
   const behind = open.add(bright.mul(float(1).sub(alpha)));
-  mat.colorNode = vec4(mix(behind, mix(open, cloud, Fex.mul(0.5).add(0.5).add(s.night).add(grey).min(1)), alpha), 1);
+  const seen = mix(behind, mix(open, cloud, Fex.mul(0.5).add(0.5).add(s.night).add(grey).min(1)), alpha);
+  // What she mirrors from below the horizon is sea, not more sky: the dark under every curve that makes paint and steel read as solid.
+  mat.colorNode = vec4(discs ? seen : mix(seen.mul(vec3(0.075, 0.115, 0.14)), seen, smoothstep(-0.14, 0.012, dir.y)), 1);
 
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
   mesh.scale.setScalar(scale);
