@@ -77,7 +77,7 @@ const CARDS: [GraphicsPreset, string, string][] = [
 /** The three sisters: the year she is shown as, and what sets her apart. */
 const SHIPS: Record<Liner, { year: number; line: string }> = {
   'RMS Titanic': { year: 1912, line: 'Maiden voyage. Enclosed forward promenade.' },
-  'RMS Olympic': { year: 1911, line: 'As built. Open promenade and lower gallery.' },
+  'RMS Olympic': { year: 1911, line: 'As built. Open A Deck and glazed B Deck.' },
   'HMHS Britannic': { year: 1915, line: 'Hospital ship. Double skin, raised bulkheads.' },
 };
 export const WATERS = [

@@ -93,17 +93,21 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const isWhite = smoothstep(blackTop.sub(aaY), blackTop.add(aaY), y);
   c = mix(c, white, isWhite);
   const gw = float(ex.livery.giltWidth * 0.5);
-  const gy = blackTop.sub(gw);                    // the gilt band runs right under the white
+  const gy = blackTop.sub(gw).sub(name === 'RMS Olympic' ? 0.95 : 0);                    // the gilt band runs right under the white
   const gilt = smoothstep(gw.add(aaY), gw.sub(aaY).max(0), abs(y.sub(gy)));
+  let hospitalLight: any = color(0x000000);
   if (name === 'HMHS Britannic') {
     // Hospital service paint follows the sheer. Feather each edge by its pixel footprint.
     const h = abs(y.sub(sheer).sub(15.4));
     const band = smoothstep(float(1.12).add(aaY), float(1.12).sub(aaY), h);
     let paint = mix(white, color(0x156442), band);
-    for (const station of [34, 128, 222]) {
+    hospitalLight = color(0x16ff72).mul(band).mul(0.22);
+    for (const station of [31, 128, 222]) {
       const dx = abs(x.sub(station));
       const rect = (w: number, r: number) => smoothstep(float(w).add(aaX), float(w).sub(aaX), dx)
         .mul(smoothstep(float(r).add(aaY), float(r).sub(aaY), h));
+      const cross = max(rect(3.3, 1.1), rect(1.1, 3.3));
+      hospitalLight = mix(hospitalLight, mix(color(0xfff5db), color(0xff1210).mul(3), cross), rect(4, 4));
       paint = mix(paint, white, rect(4, 4));
       paint = mix(paint, color(0xb41c22), max(rect(3.3, 1.1), rect(1.1, 3.3)));
     }
@@ -233,7 +237,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const pu = z.add(3.9).div(7.8), pv = y.sub(sTop.sub(1.25)).div(0.55).add(0.5);
   const inPort = step(0, pu).mul(step(pu, 1)).mul(step(0, pv)).mul(step(pv, 1)).mul(select(aft, float(1), float(0)));
   letters = max(letters, texture(portTex, vec2(pu, pv)).r.mul(inPort));
-  c = mix(c, gold, letters);
+  c = mix(c, name === 'HMHS Britannic' ? black : gold, letters);
 
   // --- Portholes and windows ---
   // Every opening at its measured place (ship/titanic/openings.ts): one texture row per row of
@@ -246,14 +250,26 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     rows.slice(0, NS).forEach((row, sIdx) => {
       const heightOf = openingHeights(prof, row);
       let j = 0;
-      const at = row.at.filter(([x]) => row.name !== 'B' || x < ex.bridgeDeck.xFwd - ex.bridgeDeck.bPromOpen).sort((a, b) => a[0] - b[0]);
+      // Register each sister's B-deck bays to the elevation, leaving the door reveals clear.
+      let stations = row.at;
+      if (row.name === 'B' && rows === hullOpenings && name !== 'RMS Titanic') {
+        const bays = name === 'RMS Olympic'
+          ? [[62.6,17],[88.3,12],[105.6,11],[122.1,15],[144.9,12],[163.2,10]]
+          : [[62.6,12],[81.4,9],[96.5,14],[118.4,12],[137.2,16],[162,12],[180.4,10]];
+        stations = bays.flatMap(([start,count]) => Array.from({length: count}, (_,i) => [start + i * 1.355, 3.55] as const));
+      }
+      if (name === 'RMS Olympic' && row.name === 'B' && rows === hullOpenings) {
+        stations = [...stations, ...[177.9,179,181.6,182.7,185.3,186.4,189,190.1,192.7,193.8].map(x => [x,3.55] as const)];
+      }
+      const at = stations.filter(([x]) => row.name !== 'B' || x < ex.bridgeDeck.xFwd - ex.bridgeDeck.bPromOpen).sort((a, b) => a[0] - b[0]);
       for (let i = 0; i < NB; i++) {
         const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
         while (j + 1 < at.length && Math.abs(at[j + 1][0] - xb) <= Math.abs(at[j][0] - xb)) j++;
         const o = at[j];
         if (!o || Math.abs(o[0] - xb) > 1.5) continue;
         const k = (sIdx * NB + i) * 4;
-        od[k] = o[0]; od[k + 1] = heightOf(o); od[k + 2] = row.hw; od[k + 3] = row.hh;
+        od[k] = o[0]; od[k + 1] = heightOf(o); const round = name === 'RMS Olympic' && row.name === 'B' && o[0] > 177;
+        od[k + 2] = round ? 0.21 : row.hw; od[k + 3] = round ? 0 : row.hh;
       }
     });
   };
@@ -386,7 +402,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // No two cabins are lit alike, and here and there someone has turned in.
   const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
-  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced);
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced).add(hospitalLight.mul(darkness).mul(shader.shipLights).mul(float(1).sub(glass)).mul(float(1).sub(worn)));
   // Enamel reflects the sky, but a black hull should still read black, not grey.
   hullMat.envMapIntensity = 0.6;
   hullMat.side = THREE.DoubleSide;

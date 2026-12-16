@@ -59,8 +59,8 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   // plate blade with a straight leading edge hung on six pintles, narrow at the counter, swelling aft
   // to its widest (≈15 ft) in the lower third and rounding into the sole (flush plating, as in the drawings).
   const rudderMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0, side: THREE.DoubleSide });
-  // Antifouling red below the boot-top line, black above (rudder origin sits RUDDER_Y above the keel).
-  rudderMat.colorNode = select(positionLocal.y.add(RUDDER_Y).lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
+  // Antifouling red below the boot-top line, topsides paint above (rudder origin sits RUDDER_Y above the keel).
+  rudderMat.colorNode = select(positionLocal.y.add(RUDDER_Y).lessThan(p.exterior.livery.bootTop), color(0x6e2418), color(p.name === 'HMHS Britannic' ? 0xe9e6dc : 0x232529));
   rudderMat.maskNode = reflectionMask();
   rudderMat.positionNode = shader.ownPosition();
   const rudder = new THREE.Mesh(rudderGeometry(), rudderMat);
@@ -130,7 +130,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   }
   // Fixed sternpost and gudgeons remain on the shell as the rudder turns.
   const post = new THREE.MeshStandardNodeMaterial({ roughness: 0.72 });
-  post.colorNode = select(positionLocal.y.lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
+  post.colorNode = select(positionLocal.y.lessThan(p.exterior.livery.bootTop), color(0x6e2418), color(p.name === 'HMHS Britannic' ? 0xe9e6dc : 0x232529));
   post.maskNode = reflectionMask();
   post.positionNode = shader.bentPosition();
   const fixed: THREE.BufferGeometry[] = [

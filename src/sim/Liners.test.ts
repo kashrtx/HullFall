@@ -11,7 +11,8 @@ it('keeps the sister profiles separate and tests six forward breaches with doors
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   const p = linerSpec('HMHS Britannic');
   expect(p.beam).toBeGreaterThan(titanic.beam);
-  expect(linerSpec('RMS Olympic').exterior.bridgeDeck.bPromOpen).toBeGreaterThan(100);
+  expect(linerSpec('RMS Olympic').exterior.bridgeDeck.bPromOpen).toBe(7);
+  expect(p.lengthOverall).toBeGreaterThan(titanic.lengthOverall);
   expect(titanic.exterior.bridgeDeck.bPromOpen).toBe(7);
   const ship = new ShipPhysics(p, world, { renderMeshes: false });
   const port = ship.flooding.openings.find(o => o.label.startsWith('E deck sidelights'))!;

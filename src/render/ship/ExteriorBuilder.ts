@@ -83,7 +83,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   deckStrip(e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.forecastle.xAft, (x) => e.deck.C + s(x), 0.05, 8); // forward well
   deckStrip(e.bridgeDeck.xAft, e.bridgeDeck.aftProm.x1, (x) => e.deck.B + s(x), 0.015, 24);
   deckStrip(e.bridgeDeck.aftProm.x0, e.aDeck.xFwd, (x) => prof.aDeckY(x), 0.012, 100);    // A deck (promenade floor)
-  deckStrip(e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.bridgeDeck.xFwd + e.bridgeDeck.bForward, (x) => e.deck.B + s(x), 0.05, olympic ? 60 : 6); // B promenade and the deck ahead of the face
+  deckStrip(e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.bridgeDeck.xFwd + e.bridgeDeck.bForward, (x) => e.deck.B + s(x), 0.05, 6); // B promenade and the deck ahead of the face
   deckStrip(e.poop.xFwd, e.bridgeDeck.xAft, (x) => e.deck.C + s(x), 0.05, 8);       // after well
   deckStrip(xStern - 0.5, e.poop.xFwd, (x) => e.deck.B + s(x), 0.05, 20);          // poop deck
 
@@ -339,7 +339,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     for (const side of [1, -1]) {
       // Storey side wall, inset and in shade behind the opening, so the opening reads as open.
       B.lift = (x) => s(x) - s(xE);
-      const spans = olympic ? 14 : 1;
+      const spans = 1;
       for (let j = 0; j < spans; j++) {
         const a = xO + j * (xE - xO) / spans, b = xO + (j + 1) * (xE - xO) / spans;
         B.panel('whiteShade', a, side * wI, b, side * wI, yB, yA - 0.25, [2.6, 0.82, yB + 0.95, 0.9]);
@@ -358,11 +358,6 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       for (let a = xO + 2.3; a < xC; a += 3.05) {
         const b = Math.min(xC, a + 3.05);
         bar('varnish', [a, yBb(a), zEdge(a)], [b, yBb(b), zEdge(b)], 0.065);
-        if (olympic && a < xE - 6) {
-          const z = zEdge(a) - side * 0.07;
-          B.box('white', a - 0.16, a + 0.16, yBb(a), top(a), z - 0.07, z + 0.07);
-          B.box('white', b - 0.04, b + 0.04, yBb(b), top(b), z - 0.06, z + 0.06);
-        }
       }
       B.begin('Bridge side grille');
       const gx = xE - 2.26, gz = side * (prof.hb(gx, e.deck.A) - 0.21), gy = prof.aDeckY(gx);
@@ -1003,8 +998,24 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // covers on a ridge pole, on chocks just inboard of their davits.
   const boat = lifeboatParts(9.14, 2.77, 1.22);           // 30 ft × 9 ft 1 in × 4 ft [P]
   const cutter = lifeboatParts(7.62, 2.13, 0.91);         // 25 ft cutter [P]
+  // Hospital identification lamps mounted on the outside of the promenade fascia.
+  if (hospital) for (const side of [-1, 1]) {
+    for (let x = 58; x < 202; x += 2.4) {
+      const y = prof.aDeckY(x) + 0.36, z = side * (prof.hb(x, y) + 0.06);
+      B.add('lampGreen', new THREE.SphereGeometry(0.115, 8, 6).translate(x, y, z));
+    }
+    for (const x of [82, 177]) {
+      const y = boatY(x) + 0.45, z = side * (prof.hb(x, e.deck.A) + 0.12);
+      B.begin('Hospital cross');
+      B.box('white', x - 1.6, x + 1.6, y - 1.6, y + 1.6, z - 0.08, z + 0.08);
+      for (const [w,h] of [[1.48,0.49],[0.49,1.48]])
+        B.box('lampRed', x - w, x + w, y - h, y + h, z - 0.11, z + 0.11);
+      B.end();
+    }
+  }
   // Britannic's high gantry davits with boats stowed in tiers.
-  if (hospital) for (const x of [81.7, 169.6]) for (const side of [-1, 1]) {
+  const gantries = [62.1, 81.7, 179.6];
+  if (hospital) for (const x of gantries) for (const side of [-1, 1]) {
     const z = side * (prof.hb(x, e.deck.A) - 1.6);
     B.begin('Gantry davit');
     for (const dx of [-4.8, 4.8]) {
@@ -1015,7 +1026,9 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const drum = new THREE.CylinderGeometry(0.33, 0.33, 0.86, 16).rotateZ(Math.PI / 2);
       B.add('ironwork', drum.translate(a, top + 0.35, foot));
       for (const off of [-0.2, 0.2]) bar('ironwork', [a + off, top + 0.5, foot], [a + off, top + 0.25, z + side * 2.5], 0.04);
-      bar('white', [a, top, foot], [a, top, z + side * 2.5], 0.45);
+      const jib = [new THREE.Vector3(a, top, foot), new THREE.Vector3(a, top + 0.55, z),
+        new THREE.Vector3(a, top + 0.4, z + side * 1.7), new THREE.Vector3(a, top, z + side * 2.5)];
+      B.add('varnish', new THREE.TubeGeometry(new THREE.CatmullRomCurve3(jib), 12, 0.24, 8, false));
       bar('white', [a, top - 2.8, foot], [a, top, z + side * 2.5], 0.22);
       for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, yBoat + 1, z + dz], 0.05);
     }
@@ -1040,6 +1053,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.add('canvas', parts.cover.clone(), undefined, m);
       // Keel chocks on the deck.
       if (!lb.cutter) for (const dx of [-2.6, 2.6]) B.box('ironwork', lb.x + dx - 0.15, lb.x + dx + 0.15, yBoat, y - 1.0, z - 0.5, z + 0.5);
+      if (hospital && gantries.includes(lb.x)) continue;
       // Welin double-acting quadrant davits (boat-deck photographs): at the deck edge a cast frame
       // carrying a toothed quadrant, worked by a crank through a worm; a straight tapering arm stands on
       // the quadrant, leaning inboard in the stowed position so its head is over the boat, the falls
