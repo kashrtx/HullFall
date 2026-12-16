@@ -7,7 +7,7 @@ export const SPEED_OF_SOUND = 343;
 export interface P3 { x: number; y: number; z: number }
 
 /**
- * Web Audio graph:  sources → panner → [delay] → group gain → master → underwater low-pass → limiter → out.
+ * Web Audio graph:  sources → [delay] → distance and air → panner → group gain → master → underwater low-pass → limiter → out.
  *                   music → its own volume → limiter (not of the world: never muffled by the sea, nor turned down with it).
  * Recordings layer over live machinery, whistle and pressure envelopes.
  * Audio starts only after a user gesture (browser autoplay rules).
@@ -40,6 +40,8 @@ export class AudioEngine {
   private readonly scoreTrim: GainNode;
   private readonly bedTrim: GainNode;
   private lastMeter = -1;
+  readonly emitters = new Set<Emitter>();
+  readonly ear: P3 = { x: 0, y: 0, z: 0 };
 
   constructor() {
     // (48 kHz whatever the device runs at: nothing here reaches higher, and at 96 kHz every panner and filter costs
@@ -156,6 +158,9 @@ export class AudioEngine {
 
   /** Listener pose (camera). */
   setListener(pos: P3, fwd: P3, up: P3) {
+    if (!Number.isFinite(pos.x + pos.y + pos.z)) return;
+    this.ear.x = pos.x; this.ear.y = pos.y; this.ear.z = pos.z;
+    for (const em of this.emitters) em.updateRange();
     const l = this.ctx.listener;
     const t = this.ctx.currentTime;
     if (l.positionX) {
@@ -170,7 +175,9 @@ export class AudioEngine {
 
   /** Muffle everything when the camera is under water. */
   setUnderwater(depth: number) {
-    const f = depth > 0 ? Math.max(300, 1400 * Math.exp(-depth / 20)) : 20000;
+    // Blend across the surface so a passing ripple cannot switch the filter on and off.
+    const wet = Math.max(0, Math.min(1, (depth + 0.15) / 0.55));
+    const f = 20000 * Math.pow(Math.max(300, 1400 * Math.exp(-Math.max(0, depth) / 20)) / 20000, wet * wet * (3 - 2 * wet));
     this.underwater.frequency.setTargetAtTime(f, this.ctx.currentTime, 0.08);
   }
 
@@ -223,13 +230,17 @@ export class AudioEngine {
 }
 
 /**
- * A positioned emitter: input → gain → panner → delay (speed of sound) → group.
- * `level` is the loudness at refDistance; distance attenuation is done by the panner.
+ * A positioned emitter: input → optional propagation delay → distance and air → panner → group.
+ * `level` is the near-field loudness; distance attenuation is smoothed at arrival.
  */
 export class Emitter {
   readonly input: GainNode;
   readonly panner: PannerNode;
   private delay: DelayNode | null;
+  private readonly range: GainNode;
+  private readonly air: BiquadFilterNode;
+  private readonly falloff: number;
+  private lastRange = -1;
   private pos: P3 = { x: 0, y: 0, z: 0 };
   private placed = false;
   private lastDelay = 0;
@@ -242,7 +253,7 @@ export class Emitter {
   get travel() { return this.lastDelay; }
 
   constructor(readonly audio: AudioEngine, group: AudioGroup, opts: {
-    refDistance?: number; rolloff?: number; maxDistance?: number; model?: DistanceModelType;
+    refDistance?: number; rolloff?: number; maxDistance?: number;
     propagationDelay?: boolean; cone?: boolean; panning?: PanningModelType;
   } = {}) {
     const ctx = audio.ctx;
@@ -250,19 +261,23 @@ export class Emitter {
     this.input.gain.value = 0;
     this.panner = new PannerNode(ctx, {
       panningModel: opts.panning ?? 'HRTF',
-      distanceModel: opts.model ?? 'inverse',
+      distanceModel: 'inverse',
       refDistance: opts.refDistance ?? 10,
-      rolloffFactor: opts.rolloff ?? 1,
+      rolloffFactor: 0, // smoothed explicitly at arrival
       maxDistance: opts.maxDistance ?? 20000,
     });
-    this.input.connect(this.panner);
-    if (opts.propagationDelay) {
-      this.delay = ctx.createDelay(30);
-      this.panner.connect(this.delay).connect(audio.groups[group]);
-    } else {
-      this.delay = null;
-      this.panner.connect(audio.groups[group]);
-    }
+    this.falloff = opts.rolloff ?? 1;
+    this.range = ctx.createGain();
+    this.air = ctx.createBiquadFilter();
+    this.air.type = 'lowpass';
+    this.air.Q.value = -3;
+    this.air.frequency.value = 20000;
+    // Only the whistle carries a delay line. Keep it mono and change the
+    // received level and direction immediately as the camera moves.
+    this.delay = opts.propagationDelay ? ctx.createDelay(30) : null;
+    const source = this.delay ? this.input.connect(this.delay) : this.input;
+    source.connect(this.range).connect(this.air).connect(this.panner).connect(audio.groups[group]);
+    audio.emitters.add(this);
   }
 
   setPosition(p: P3, listener?: P3) {
@@ -273,7 +288,8 @@ export class Emitter {
     // distance delay, and sweep its pitch as the delay caught up.
     const jump = !this.placed || Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z) > 50;
     this.placed = true;
-    this.pos = { x: p.x, y: p.y, z: p.z };
+    this.pos.x = p.x; this.pos.y = p.y; this.pos.z = p.z;
+    this.updateRange();
     const set = (param: AudioParam, v: number, tc: number) => {
       if (jump) { param.cancelScheduledValues(t); param.setValueAtTime(v, t); } else param.setTargetAtTime(v, t, tc);
     };
@@ -289,10 +305,33 @@ export class Emitter {
     }
   }
 
+  /** A finite source radius rounds the near field into inverse-distance
+   * spreading. High frequencies travel less far than the fundamental.
+   * The propagation delay stays independent so zoom cannot bend pitch. */
+  updateRange() {
+    if (!this.placed) return;
+    const p = this.pos, ear = this.audio.ear;
+    const d = Math.hypot(p.x - ear.x, p.y - ear.y, p.z - ear.z);
+    if (Math.abs(d - this.lastRange) < 0.02) return;
+    const r = this.panner.refDistance;
+    const level = 1 / Math.hypot(1, this.falloff * d / r);
+    const cutoff = 20000 / (1 + d / 720);
+    const t = this.audio.ctx.currentTime;
+    if (this.lastRange < 0) {
+      this.range.gain.setValueAtTime(level, t);
+      this.air.frequency.setValueAtTime(cutoff, t);
+    } else {
+      this.range.gain.setTargetAtTime(level, t, 0.055);
+      this.air.frequency.setTargetAtTime(cutoff, t, 0.09);
+    }
+    this.lastRange = d;
+  }
+
   get position() { return this.pos; }
 
   /** Out of the mixer for good. */
   dispose() {
+    this.audio.emitters.delete(this);
     this.input.disconnect();
     this.panner.disconnect();
     this.delay?.disconnect();

@@ -102,13 +102,20 @@ export class ShipAmbience {
     // Where she is at the surface, as near the ear as that gets (a piece gone under has no waterline).
     const v = ph.body.linvel(), making = clamp(Math.hypot(v.x, v.z) / 6, 0, 1);
     for (let i = 0; i < 2; i++) {
-      let best: P3 | null = null, near = Infinity;
+      let best: P3 | null = null, previous: P3 | null = null, near = Infinity;
       for (let k = 0; k <= STATIONS; k++) {
         const x = 4 + ((ph.p.lengthBP - 8) * k) / STATIONS, y = Math.min(WATERLINE, ph.hull.top(x));
         const p = toWorld(x, y, (i ? 1 : -1) * ph.hull.halfBreadth(x, y));
-        if (Math.abs(p.y) > 14) continue;
-        const d = (p.x - ear.x) ** 2 + ear.y ** 2 + (p.z - ear.z) ** 2;
-        if (d < near) { near = d; best = { x: p.x, y: 0, z: p.z }; }
+        if (Math.abs(p.y) > 14) { previous = null; continue; }
+        // Project onto the waterline between stations. Picking the nearest
+        // station alone made the sound jump 21 metres as the ear moved.
+        const a: P3 = previous ?? p;
+        const dx = p.x - a.x, dz = p.z - a.z;
+        const u = clamp(((ear.x - a.x) * dx + (ear.z - a.z) * dz) / Math.max(1e-6, dx * dx + dz * dz), 0, 1);
+        const px = a.x + dx * u, pz = a.z + dz * u;
+        const d = (px - ear.x) ** 2 + (pz - ear.z) ** 2;
+        if (d < near) { near = d; best = { x: px, y: 0, z: pz }; }
+        previous = p;
       }
       if (best) this.laps[i].setPosition(best);
       // (Under way the bow wave and the wash take over.)

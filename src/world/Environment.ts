@@ -112,8 +112,8 @@ export class Environment {
     this.sun.shadow.mapSize.set(2048, 2048);
     const cam = this.sun.shadow.camera as THREE.OrthographicCamera;
     cam.left = -180; cam.right = 180; cam.top = 180; cam.bottom = -180; cam.near = 1; cam.far = 1200;
-    this.sun.shadow.bias = -0.0002;
-    this.sun.shadow.normalBias = 0.07;
+    this.sun.shadow.bias = -0.000065;
+    this.sun.shadow.normalBias = 0.055;
     this.sun.shadow.radius = 2.2;
     scene.add(this.sun, this.sun.target, this.hemi);
     scene.fog = new THREE.Fog(0xa9c2d6, 500, 20000);
@@ -213,7 +213,12 @@ export class Environment {
     // shows shapes everywhere, rather than only the exposure, which would burn out every lamp first.
     const lift = this.nightLift * night;
     this.skyLight = 0.04 + (0.56 + 0.5 * overcast) * day + 0.17 * this.moonlight + 0.34 * lift;
-    this.hemi.color.setRGB(0.55 + 0.33 * day, 0.65 + 0.25 * day, 0.85 + 0.11 * day);
+    // Open sky stays cool in cast shadows. Cloud diffusion neutralises the
+    // blue, while the sea returns a soft turquoise fill under overhangs.
+    const clear = day * (1 - overcast);
+    this.hemi.color.setRGB(0.55 + 0.36 * day - 0.18 * clear, 0.65 + 0.28 * day - 0.08 * clear, 0.85 + 0.15 * day);
+    const bounce = day * (0.6 + 0.4 * Math.max(0, this.sunDir.y));
+    this.hemi.groundColor.setRGB(0.004 + 0.046 * bounce, 0.012 + 0.125 * bounce, 0.02 + 0.168 * bounce);
     // (A view that takes the fog away, e.g. the dev inspect view, must not stop the frame loop.)
     const fog = (this.scene.fog as THREE.Fog | null) ?? this.spareFog;
     // (Moonlit and brightened haze: the sky's own colour down at the horizon.)

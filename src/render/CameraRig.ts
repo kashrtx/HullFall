@@ -134,12 +134,19 @@ export class CameraRig {
     });
     dom.addEventListener('wheel', (e) => {
       if (this.cinema) return;
-      if (this.mode === 'orbit') this.touched = true;
-      if (this.mode !== 'free') return;
+      const orbit = this.mode === 'orbit';
+      if (!orbit && this.mode !== 'free') return;
+      if (orbit && (!controls.enabled || !controls.enableZoom || ('state' in controls && controls.state !== -1))) return;
+      // Intercept only the wheel before OrbitControls applies its instantaneous
+      // zoom. Pinch and middle-button drags keep their native controls.
       e.preventDefault();
-      const notches = THREE.MathUtils.clamp((e.deltaY * (e.deltaMode ? 33 : 1)) / 100, -2, 2);
+      e.stopImmediatePropagation();
+      if (orbit) this.touched = true;
+      const pixels = e.deltaY * (e.deltaMode === 2 ? dom.clientHeight : e.deltaMode === 1 ? 16 : 1);
+      const notches = THREE.MathUtils.clamp(pixels / 100, -2, 2);
+      if (this.dolly * notches > 0) this.dolly = 0;
       this.dolly = THREE.MathUtils.clamp(this.dolly - notches, -8, 8);
-    }, { passive: false });
+    }, { passive: false, capture: true });
     // A button let go where the page could not see it (another window, a dialog) must not leave the view stuck to the
     // mouse: no button down means no drag.
     const loose = () => {
@@ -153,7 +160,7 @@ export class CameraRig {
       dom.ownerDocument.removeEventListener('pointerup', c._onPointerUp);
     };
     window.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && !e.buttons) loose(); }, { capture: true });
-    window.addEventListener('blur', loose);
+    window.addEventListener('blur', () => { this.dolly = 0; loose(); });
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('pointermove', (e) => {
       if (!this.drag) return;
@@ -331,6 +338,15 @@ export class CameraRig {
         const d = this.tmp.subVectors(this.focus, prevFocus);
         rc.position.add(d);
         c.target.add(d);
+        if (this.dolly) {
+          const step = this.dolly * -Math.expm1(-dt / 0.11);
+          this.dolly -= step;
+          const offset = this.tmp.subVectors(rc.position, c.target);
+          const radius = offset.length() * Math.pow(0.95, step * c.zoomSpeed);
+          const bounded = THREE.MathUtils.clamp(radius, c.minDistance, c.maxDistance);
+          if (bounded !== radius || Math.abs(this.dolly) < 0.0001) this.dolly = 0;
+          rc.position.copy(c.target).add(offset.setLength(bounded));
+        }
         // Keys: left/right orbit, up/down zoom, PageUp/PageDown tilt.
         if (inp.x || inp.y || inp.z) {
           const off = this.tmp.subVectors(rc.position, c.target);

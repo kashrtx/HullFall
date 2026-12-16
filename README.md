@@ -8,22 +8,24 @@ A physics-driven sandbox in the browser where you sail, wreck and sink a full-si
 
 You can play out a version of the 1912 night, or take her apart: slice her into pieces, blow the funnels off, lift the bow with a winch and work it up and down until the hull snaps, then follow the pieces down to the seabed.
 
-> **Not a replica, and not a historical record.** Everything in Hullfall (the ship, the textures, the sounds, the water) is generated in code. The ship is an approximation built from published dimensions and general reference drawings; many details are estimated or simplified, and some are missing. The physics uses simplified engineering models with tuned values, not a validated engineering or forensic analysis. How she floods, breaks and sinks here is a plausible outcome of those models, not a reconstruction of what happened in 1912. Treat it as a game.
+> **Not a replica, and not a historical record.** Hullfall combines procedural geometry and water with sampled and synthesized audio. The ship is an approximation built from published dimensions and general reference drawings; many details are estimated or simplified, and some are missing. The physics uses simplified engineering models with tuned values, not a validated engineering or forensic analysis. How she floods, breaks and sinks here is a plausible outcome of those models, not a reconstruction of what happened in 1912. Treat it as a game.
 
 | | |
 |---|---|
 | ![Full ahead, the bow wave breaking white along her plating](docs/images/full-ahead.webp) | ![Low under the counter stern, the ensign flying, her funnels mirrored in the sea](docs/images/stern.webp) |
 | **Full ahead**: 22 knots, pushing up her own bow wave | **Full size**, from the ensign at her stern to the stem |
-| ![Every porthole lit under a moonlit cloud, mirrored in the sea](docs/images/moon.webp) | ![Down by the bow at night, stern lifting, lights still burning](docs/images/sinking.webp) |
+| ![Lights along the promenade reflected in the moonlit Atlantic](docs/images/moon.webp) | ![Down by the bow at night, stern lifting, lights still burning](docs/images/sinking.webp) |
 | **Moonlight**, with the moon's real phases | **She sinks by the physics**, compartment by compartment |
-| ![Seen from under water, the hull torn in two, the bow diving and a funnel falling away](docs/images/breakup.webp) | ![Close along her bow: plates, lap seams and rows of rivets](docs/images/riveted-hull.webp) |
+| ![The broken hull disappearing into the sea](docs/images/breakup.webp) | ![Close along her bow: plates, lap seams and rows of rivets](docs/images/riveted-hull.webp) |
 | **She breaks under her own weight**, and you can follow her down | **Riveted steel**: plates, laps and rivet rows |
-| ![The ship and an iceberg on a calm morning sea](docs/images/iceberg.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
+| ![Titanic passing a pinnacle iceberg](docs/images/iceberg.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
 | **Icebergs**, solid above the water and below it | **A simulated sea** that carries her wake |
+| ![View forward of the bridge and its recessed promenade](docs/images/bridge.webp) | ![Three bronze propellers under the counter stern](docs/images/propellers.webp) |
+| **A Deck** beneath the bridge wings | **Below the waterline** with the triple screws and rudder |
 
 ![Her silhouette against the setting sun, mirrored in a calm sea](docs/images/sunset.webp)
 
-*Every picture here is straight from the game on Ultra, with no retouching.*
+*Captured in Hullfall at 1600 × 900 with High graphics, native resolution and drawn water. The sinking sequence uses enlarged breaches.*
 
 The full design, progress log and roadmap are in [PLAN.md](PLAN.md).
 
