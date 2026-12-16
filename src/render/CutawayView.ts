@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { bentPosition } from './ship/ShipBend';
+import { playerShader } from './ship/ShipBend';
 import type { PieceRef } from './FunnelFall';
 import { rotateInv, v3, type Vec3 } from '../core/math';
 import type { ShipPhysics } from '../ship/ShipPhysics';
@@ -44,10 +44,10 @@ export class CutawayView {
    * @param pieces the hull pieces now (bow first), to hang each compartment's water on
    * @param allGroups every piece group there is (shown or not), for the material swap
    */
-  constructor(private phys: ShipPhysics, group: THREE.Group, private pieces: () => PieceRef[], private allGroups: () => THREE.Object3D[]) {
+  constructor(private phys: ShipPhysics, group: THREE.Group, private pieces: () => PieceRef[], private allGroups: () => THREE.Object3D[], shader = playerShader) {
     // The water and the bulkheads bend and crumple with the hull round them.
-    for (const m of [this.waterMat, this.waterMatCut]) m.positionNode = bentPosition(true);
-    for (const m of [this.lineMatOk, this.lineMatSpill]) m.positionNode = bentPosition();
+    for (const m of [this.waterMat, this.waterMatCut]) m.positionNode = shader.bentPosition(true);
+    for (const m of [this.lineMatOk, this.lineMatSpill]) m.positionNode = shader.bentPosition();
     group.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
       if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && !(m as THREE.MeshBasicMaterial).wireframe) this.makeTwin(m, 0.14);

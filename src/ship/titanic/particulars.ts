@@ -52,4 +52,6 @@ export const titanic = {
   funnelTopHeight: exterior.funnel.top,
 } as const;
 
-export type ShipParticulars = typeof titanic;
+export type ShipParticulars = Omit<typeof titanic, 'name'> & {
+  name: 'RMS Titanic' | 'RMS Olympic' | 'HMHS Britannic';
+};

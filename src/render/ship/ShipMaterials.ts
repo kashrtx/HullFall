@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attached, bentNormal, bentPosition } from './ShipBend';
+import { attached, playerShader } from './ShipBend';
 import { exterior } from '../../ship/titanic/exterior';
 import * as TSL from 'three/tsl';
 import { noiseMap } from '../Textures';
@@ -35,8 +35,7 @@ export function reflectionMask(): any {
 
 /** 1 when the ship's lights are on (the electric plant is running), 0 when they fail. */
 // Ship-space apparent wind, speed and simulation clock.
-export const flagWind = uniform(new THREE.Vector4(-1, 0, 6, 0));
-export const shipLights = uniform(1);
+export const { flagWind, shipLights } = playerShader;
 /** 0 by day … 1 at night: lit windows only show up once it is dark enough. */
 export const darkness = uniform(0);
 
@@ -101,7 +100,7 @@ function windowLook(): { glass: any; around: any; room: any } {
   return { glass, around, room };
 }
 
-function glassMix(base: any, mask: any, lit: any = float(0.9)): { colorNode: any; emissiveNode: any } {
+function glassMix(shipLights: typeof playerShader.shipLights, base: any, mask: any, lit: any = float(0.9)): { colorNode: any; emissiveNode: any } {
   const W = windowLook();
   return {
     colorNode: mix(base.mul(W.around), W.glass, mask),
@@ -180,7 +179,7 @@ function grime(): { patch: any; fine: any; run: any } {
 }
 
 /** Material of the merged plain-painted parts (attributes written by GeoBuilder from PAINTS). */
-function paintMaterial(side: THREE.Side) {
+function paintMaterial(shipLights: typeof playerShader.shipLights, side: THREE.Side) {
   const m = new THREE.MeshStandardNodeMaterial({ side });
   const tint = attribute('tint', 'vec4') as any, finish = attribute('finish', 'vec4') as any, glow = attribute('glow', 'vec3') as any;
   const g = grime();
@@ -195,7 +194,7 @@ function paintMaterial(side: THREE.Side) {
   return m;
 }
 
-export function makeShipMaterials() {
+export function makeShipMaterials(shader = playerShader) {
   // White paint with drawn windows (superstructure, deckhouses).
   const white = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
   {
@@ -204,7 +203,7 @@ export function makeShipMaterials() {
     const w = grime(), p = positionGeometry, along = select(abs(normalLocal.x).greaterThan(0.5), p.z, p.x), aa = fwidth(along).add(1e-4);
     const seam = smoothstep(float(0.018).add(aa), 0, abs(fract(along.div(5.5)).sub(0.5)).mul(5.5)).mul(clamp(float(1).sub(aa.mul(14)), 0, 1));
     const paint = color(0xeeebe2).mul(w.patch.mul(0.05).add(0.95)).mul(mix(vec3(1), vec3(0.74, 0.67, 0.57), w.run.mul(0.42))).mul(seam.mul(-0.22).add(1));
-    const g = glassMix(paint, m);
+    const g = glassMix(shader.shipLights, paint, m);
     white.colorNode = g.colorNode;
     white.emissiveNode = g.emissiveNode;
     white.roughnessNode = mix(w.patch.mul(0.22).add(0.42), float(0.04), m);
@@ -218,7 +217,7 @@ export function makeShipMaterials() {
   {
     const m = windowMask();
     const screen = (attribute('win', 'vec4') as any).x.greaterThan(exterior.aDeck.windowPitch - 0.1);
-    const g = glassMix(color(0xeeebe2), m, select(screen, float(0.82), float(0.05)));
+    const g = glassMix(shader.shipLights, color(0xeeebe2), m, select(screen, float(0.82), float(0.05)));
     whiteScreen.colorNode = g.colorNode;
     whiteScreen.emissiveNode = g.emissiveNode;
     whiteScreen.roughnessNode = mix(float(0.5), float(0.04), m);
@@ -230,7 +229,7 @@ export function makeShipMaterials() {
   const whiteShade = new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
   {
     const m = windowMask();
-    const g = glassMix(color(0xeeebe2).mul(0.42), m);
+    const g = glassMix(shader.shipLights, color(0xeeebe2).mul(0.42), m);
     whiteShade.colorNode = g.colorNode;
     whiteShade.emissiveNode = g.emissiveNode;
     whiteShade.roughnessNode = mix(float(0.6), float(0.04), m);
@@ -276,15 +275,15 @@ export function makeShipMaterials() {
     rail.alphaTest = 0.3;
   }
 
-  const all = { white, whiteShade, whiteScreen, deck, rail, paint: paintMaterial(THREE.FrontSide), paintBoth: paintMaterial(THREE.DoubleSide) };
+  const all = { white, whiteShade, whiteScreen, deck, rail, paint: paintMaterial(shader.shipLights, THREE.FrontSide), paintBoth: paintMaterial(shader.shipLights, THREE.DoubleSide) };
   // Everything built in the ship frame follows the hull girder's bending.
   for (const m of Object.values(all)) {
-    m.positionNode = bentPosition();
-    m.normalNode = bentNormal(normalLocal.mul(faceDirection));
+    m.positionNode = shader.bentPosition();
+    m.normalNode = shader.bentNormal(normalLocal.mul(faceDirection));
     m.maskNode = reflectionMask();
   }
   const cloth = attribute('win', 'vec4');
-  const d = cloth.y, v = cloth.z, wind = flagWind;
+  const d = cloth.y, v = cloth.z, wind = shader.flagWind;
   const taut = smoothstep(0, 8, wind.z);
   const phase = wind.w.mul(wind.z.min(22).mul(0.35).add(3)).sub(d.mul(3.5)).add(v.mul(1.8));
   const wave = phase.sin().mul(0.115).add(phase.mul(1.91).add(v).sin().mul(0.038)).mul(d).mul(taut);
@@ -293,7 +292,7 @@ export function makeShipMaterials() {
   const delta = vec3(d.add(run.mul(wind.x)).sub(wave.mul(wind.y)),
     d.div(max(cloth.w, 0.1)).mul(0.18).sub(drop).add(wave.mul(0.29)),
     run.mul(wind.y).add(wave.mul(wind.x)).sub(positionGeometry.z));
-  all.paintBoth.positionNode = (bentPosition() as any).add(select(cloth.x.lessThan(0), delta.mul(attached), vec3(0)));
+  all.paintBoth.positionNode = (shader.bentPosition() as any).add(select(cloth.x.lessThan(0), delta.mul(attached), vec3(0)));
   return all;
 }
 export type ShipMaterials = ReturnType<typeof makeShipMaterials>;

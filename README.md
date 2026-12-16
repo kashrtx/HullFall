@@ -59,6 +59,14 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 - **Interior:** 16 watertight compartments laid out after the 1912 British inquiry figures, with decks, bulkheads and floodwater you can see in the cutaway (X-ray) view.
 - **Machinery** arranged like Titanic's: two reciprocating engines driving the wing screws (ahead and astern), and a low-pressure turbine driving the centre screw (ahead only). They are tuned to roughly match the published trial figures: 22 kn at 75 rpm. Boilers lose steam as they flood, and the lights dim and fail.
 
+### Ship traffic
+
+Open **World → Ship traffic** and choose **RMS Olympic** or **HMHS Britannic**. Set the approach, gap and engine order, then select **Spawn / reposition ship**. Try Head-on with Full engines for a collision, or Port with Stopped engines for a stationary target. Aim the same destruction tools at either liner. The tool readout names the selected hull.
+
+Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share Titanic’s underlying dimensions, compartments and machinery. Contacts between ships use a sampled hull envelope. The fleet runs up to one of each sister, with extra CPU and GPU cost per ship. The 1912 voyage keeps traffic out.
+
+**Keep on reload** remembers the lineup and spawn orders on this device. Resetting the sandbox or reloading restores fresh ships in formation. Damage and the progress of a voyage are temporary.
+
 ### Physics
 - **Buoyancy** comes from pressure integrated over the hull against the actual wave surface, so she heaves, rolls and pitches in any sea.
 - **Flooding:** water pours in through holes, flows through open doors and torn bulkheads, spills over bulkhead tops, and runs to the low end as she trims and lists.

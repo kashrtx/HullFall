@@ -1,3 +1,4 @@
+import { Fleet } from './world/Fleet';
 import { loadEnv } from './world/EnvPresets';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
@@ -133,6 +134,9 @@ async function main() {
   const ship = new ShipEntity(titanic, world);
   scene.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group);
   const phys = ship.phys;
+  const fleet = new Fleet(ship, waves);
+  scene.add(fleet.group);
+  fleet.note = text => hud.toast(text);
   // The sea surface is not drawn inside the hull (enclosed compartments, not an open box of ocean).
   ocean.setHullMask((x, y) => (y > phys.profile.topY(x) ? 0 : phys.hull.halfBreadth(x, y)), -phys.hull.counterLength - 1, titanic.lengthBP + 1, 26);
 
@@ -202,11 +206,12 @@ async function main() {
   const dynWater = new DynamicWater(renderer, ship, ocean, waves, effects, strip);
   scene.add(dynWater.group);
   /** She goes back to where she started, on the map too: the ground there is clear. */
-  const resetShip = () => {
+  const resetShip = (historic = false) => {
     const o = waves.origin;
     if (o.x || o.z) shiftOrigin(-o.x, -o.z);
     ship.reset();
     objects.again();
+    fleet.reset(historic);
   };
   const menu = new SettingsMenu();
   const night = new Night1912(phys);
@@ -240,7 +245,7 @@ async function main() {
     struck1912 = null;
     world1912();
     sim.follow = 'auto';
-    resetShip();
+    resetShip(true);
     panel.usePreset('night1912');
     sim.paused = false;
     sim.timeScale = 1;
@@ -266,7 +271,7 @@ async function main() {
     else hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ objects, onEngineFault: noAnswer, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys);
@@ -488,6 +493,7 @@ async function main() {
     : stage === 'separate' ? 'Hull torn through — the double bottom still holds the halves'
     : 'The double bottom has parted: bow and stern are free'));
   const shipSounds = new ShipSounds(audio, phys);
+  const trafficSounds = new Map<ShipEntity, ShipSounds>();
   const worldSounds = new WorldSounds(audio);
   const shipAmbience = new ShipAmbience(audio, phys, worldSounds.waves, ship.funnels.down);
   shipSounds.whistle.onChange = (on) => { effects.whistleOn = on; };
@@ -547,7 +553,16 @@ async function main() {
   });
 
   // ---------- Damage tools ----------
-  const toolsUi = (tools = new Tools(ship, camera, controls, renderer.domElement, scene, waves, effects, worldSounds, () => sim.simTime, objects, obstacles));
+  const toolsUi = (tools = new Tools(ship, camera, controls, renderer.domElement, scene, waves, effects, worldSounds, () => sim.simTime, objects, obstacles, fleet.ships));
+  fleet.onRemove = s => {
+    toolsUi.forget(s);
+    trafficSounds.get(s)?.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, true);
+  };
+  fleet.impact = (at, energy) => {
+    worldSounds.impact(at, energy, 'steel', camera.position);
+    if (Math.abs(at.y) < 4) effects.splash(at, Math.min(12, Math.sqrt(energy / 1e7)));
+  };
+  fleet.splash = (at, k) => worldSounds.splash(at, k, camera.position);
   // Layout: the tool bar docks under the metrics panel, the key hint wraps to stay left of the helm.
   const layoutOverlays = () => {
     const m = document.getElementById('metrics'), tl = document.getElementById('tools'), br = document.getElementById('bridge');
@@ -650,7 +665,7 @@ async function main() {
   // ---------- Ship designer: flat views of her against the reference drawings ----------
   // Nothing but the ship is drawn (no sea, sky, fog, smoke, rain or post-processing), so no edge is washed out.
   let designing = false;
-  const designOff: THREE.Object3D[] = [ocean.mesh, env.sky, backdrop, deep, effects.group, terrain.group, obstacles.group, weather.stars, weather.rain];
+  const designOff: THREE.Object3D[] = [ocean.mesh, env.sky, backdrop, deep, effects.group, fleet.group, terrain.group, obstacles.group, weather.stars, weather.rain];
   let designEdges: THREE.Object3D[] = [];
   const designMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
   let paper: THREE.MeshBasicMaterial | null = null;
@@ -731,7 +746,7 @@ async function main() {
   // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
   // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
 
-  if (import.meta.env.DEV) Object.assign(window, { __sim: { designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
+  if (import.meta.env.DEV) Object.assign(window, { __sim: { fleet, designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
 
   // ---------- Input ----------
   const held = new Set<Action>();
@@ -754,6 +769,7 @@ async function main() {
       rig.cinema = (dt, cam, piece, at, world) => { filmed.update(dt, cam, piece, at, world); title.setVeil(filmed.veil); };
     } else {
       if (afloat) sim.paused = pausedBeforeTitle;
+      if (!afloat && !night.running) fleet.reset();
       afloat = true;
       rig.cinema = null;
       rig.blendFrom(2.4);
@@ -858,10 +874,11 @@ async function main() {
     waves.shiftOrigin(dx, dz);
     phys.shiftOrigin(dx, dz);
     ship.shiftOrigin(dx, dz);
+    fleet.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
     dynWater.shiftOrigin(dx, dz);
     ocean.shiftOrigin(dx, dz);
-    tools?.thrown.shiftOrigin(dx, dz);
+    tools?.shiftOrigin(dx, dz);
     rig.shiftOrigin(dx, dz);
     guide.shiftOrigin(dx, dz);
     terrain.shiftOrigin();
@@ -1012,7 +1029,8 @@ async function main() {
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
     }
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
-    guard('thrown', () => tools?.thrown.update(simAdvance));
+    guard('traffic', () => fleet.update(simAdvance, renderT, camera, env.night, ocean.clarity.value, frameDt));
+    guard('thrown', () => tools?.updateThrown(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
     ocean.followCrush(ship.crumple, ship.damageView);
     ocean.setHullPose(pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
@@ -1227,6 +1245,10 @@ async function main() {
       shipSounds.whistle.setSteam(none ? 0 : THREE.MathUtils.clamp((phys.boilerPressure - 0.08) / 0.25, 0, 1));
     }
     shipSounds.update(toWorld, camera.position, camFwd, sim.paused);
+    for (const s of fleet.ships) {
+      if (!trafficSounds.has(s)) trafficSounds.set(s, new ShipSounds(audio, s.phys));
+      trafficSounds.get(s)!.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, sim.paused);
+    }
     shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
     worldSounds.update(frameDt, env.settings, waves.state.significantHeight, camera.position.y, music.onMenu);
 

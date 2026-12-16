@@ -41,7 +41,7 @@ export const exterior = {
    * front the side plating sweeps down in a quarter round to the well bulwark [D]. bForward lets
    * the B deck run on ahead of the face.
    */
-  bridgeDeck: { xFwd: ft(662.5), xAft: ft(127.5), bPromOpen: 7.0, inset: 4.0, aInset: 3.2, bForward: 3.05, frontSweep: 2.0,
+  bridgeDeck: { xFwd: ft(662.5), xAft: ft(127.5), bPromOpen: 7.0 as number, inset: 4.0, aInset: 3.2, bForward: 3.05, frontSweep: 2.0,
     // Second-class promenade, open, round the after end of B deck: from the house's after end (open aft onto
     // the after well) to 60.6 m, its forward end closed by the plating in a quarter round; stanchions at
     // Brady's places; the house wall 2.6 m in, windows and doors as drawn [D, full elevation].

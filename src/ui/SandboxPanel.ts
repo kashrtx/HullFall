@@ -1,3 +1,4 @@
+import type { Fleet } from '../world/Fleet';
 import { Pane } from 'tweakpane';
 import type { WaveField } from '../world/Waves';
 import type { Environment } from '../world/Environment';
@@ -29,7 +30,7 @@ export interface SimStats { stepMs: number; oceanMs: number; renderMs: number; f
  * H hides every panel, X toggles the cutaway view.
  */
 export function createSandboxPanel(opts: {
-  env: Environment; waves: WaveField; ship: ShipEntity; sim: SimControls; stats: SimStats; strip: CompartmentStrip;
+  fleet: Fleet; env: Environment; waves: WaveField; ship: ShipEntity; sim: SimControls; stats: SimStats; strip: CompartmentStrip;
   /** Open or close the watertight doors (with the bridge's alarm bell and caption). */
   onDoors: (open: boolean) => void;
   objects: WorldObjects;
@@ -209,6 +210,19 @@ export function createSandboxPanel(opts: {
   fse.addBinding(ws, 'directionDeg', { min: 0, max: 360, step: 1, label: 'Waves toward °' }).on('change', () => { waves.rebuild(); edited(); });
   fse.addBinding(ws, 'spreadDeg', { min: 0, max: 90, step: 1, label: 'Mixed directions °' }).on('change', () => { waves.rebuild(); edited(); });
   if (opts.waterClarity) fse.addBinding(opts.waterClarity, 'value', { min: 3, max: 45, step: 1, label: 'Water clarity (m)' }).on('change', edited);
+
+  const traffic = pWorld.addFolder({ title: 'Ship traffic' });
+  const fleet = opts.fleet, opt = fleet.options;
+  const choices = (...items: string[]) => Object.fromEntries(items.map(x => [x, x]));
+  traffic.addBinding(opt, 'liner', { label: 'Ship', options: choices('RMS Olympic', 'HMHS Britannic') });
+  traffic.addBinding(opt, 'route', { label: 'Approach', options: choices('Starboard', 'Port', 'Head-on', 'Crossing') });
+  traffic.addBinding(opt, 'distance', { label: 'Gap (m)', min: 80, max: 1500, step: 10 });
+  traffic.addBinding(opt, 'speed', { label: 'Engines', options: choices('Stopped', 'Slow', 'Full') });
+  traffic.addBinding(opt, 'remember', { label: 'Keep on reload' });
+  traffic.on('change', () => fleet.save());
+  traffic.addButton({ title: 'Spawn / reposition ship' }).on('click', () => fleet.spawn());
+  traffic.addButton({ title: 'Remove selected ship' }).on('click', () => fleet.remove());
+  traffic.addButton({ title: 'Clear traffic' }).on('click', () => fleet.remove(true));
 
   // ---- Seabed & land ----
   const fw = pWorld.addFolder({ title: 'Seabed and land' });

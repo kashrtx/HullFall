@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { bentPosition } from './ShipBend';
+import { playerShader } from './ShipBend';
 
 interface HullSection {
   top(x: number): number;
@@ -29,9 +29,9 @@ function rand(seed: number) {
 export class TornEdge {
   readonly material: THREE.MeshStandardNodeMaterial;
 
-  constructor() {
+  constructor(shader = playerShader) {
     const m = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.75, metalness: 0.35, side: THREE.DoubleSide });
-    m.positionNode = bentPosition();
+    m.positionNode = shader.bentPosition();
     this.material = m;
   }
 

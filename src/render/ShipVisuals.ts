@@ -1,4 +1,4 @@
-import { bentPosition } from './ship/ShipBend';
+import { playerShader } from './ship/ShipBend';
 import { machinery } from '../ship/titanic/machinery';
 import * as THREE from 'three/webgpu';
 import { color, positionLocal, select } from 'three/tsl';
@@ -32,19 +32,19 @@ export const screwMounts = {
  *  - rudder and screws (animated).
  */
 export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profile: HullProfile, shell: TriMesh, dmg?: DamageMap,
-  inside?: { comps: CompartmentGeom[]; bulkheads: BulkheadGeom[] }) {
+  inside?: { comps: CompartmentGeom[]; bulkheads: BulkheadGeom[] }, shader = playerShader) {
   const group = new THREE.Group();
   group.name = 'ship';
 
   const shellGeo = toGeometry(shell);
   shellGeo.computeVertexNormals();
-  const hullMat = makeHullMaterial(profile, p.exterior, -hull.counterLength - 1, hull.LBP + 3, dmg);
+  const hullMat = makeHullMaterial(profile, p.exterior, -hull.counterLength - 1, hull.LBP + 3, dmg, p.name, shader);
   const hullMesh = new THREE.Mesh(shellGeo, hullMat);
   hullMesh.castShadow = hullMesh.receiveShadow = true;
   group.add(hullMesh);
 
-  const mats = makeShipMaterials();
-  const ext = buildExterior(hull, p.exterior, mats);
+  const mats = makeShipMaterials(shader);
+  const ext = buildExterior(hull, p.exterior, mats, p.name, shader);
   group.add(ext.group);
   if (inside) group.add(buildInterior(hull, inside.comps, inside.bulkheads, mats));
 
@@ -66,7 +66,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   // Shaft bossings: the shell plating swept out round the wing shafts to carry the screws.
   const bossMat = new THREE.MeshStandardNodeMaterial({ color: 0x6e2418, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
   bossMat.maskNode = reflectionMask();
-  bossMat.positionNode = bentPosition();
+  bossMat.positionNode = shader.bentPosition();
   const bossings = [1, -1].map((side) => {
     const s = screwMounts.starboard;
     const m = new THREE.Mesh(bossingGeometry(hull, s.x, s.y, side * Math.abs(s.z)), bossMat);
@@ -114,7 +114,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   {
     const c = P.centre, shaftMat = new THREE.MeshStandardNodeMaterial({ color: 0x2a2826, roughness: 0.5, metalness: 0.8 });
     shaftMat.maskNode = reflectionMask();
-    shaftMat.positionNode = bentPosition();
+    shaftMat.positionNode = shader.bentPosition();
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 3.0, 16).rotateZ(Math.PI / 2), shaftMat);
     shaft.geometry.translate(c.x + 1.9, c.y, 0);
     group.add(shaft);
@@ -128,7 +128,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   const post = new THREE.MeshStandardNodeMaterial({ roughness: 0.72 });
   post.colorNode = select(positionLocal.y.lessThan(p.exterior.livery.bootTop), color(0x5e1a14), color(0x070708));
   post.maskNode = reflectionMask();
-  post.positionNode = bentPosition();
+  post.positionNode = shader.bentPosition();
   const fixed: THREE.BufferGeometry[] = [
     new THREE.CylinderGeometry(0.24, 0.24, 17.5, 20).translate(-0.91, RUDDER_Y, 0),
   ];

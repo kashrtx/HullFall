@@ -1,9 +1,9 @@
 import * as THREE from 'three/webgpu';
-import { bentNormal, bentPosition } from './ShipBend';
+import { playerShader } from './ShipBend';
 import * as TSL from 'three/tsl';
 import type { HullProfile } from '../../ship/HullProfile';
 import type { Exterior } from '../../ship/titanic/exterior';
-import { darkness, reflectionMask, shipLights } from './ShipMaterials';
+import { darkness, reflectionMask } from './ShipMaterials';
 import { hullOpenings, sternSidelights, type OpeningRow } from '../../ship/titanic/openings';
 import { noiseMap, rippleNormalMap } from '../Textures';
 import { waterLight } from '../../world/WaterLight';
@@ -58,7 +58,7 @@ const RIVET_R = 0.02, RIVET_PITCH = 0.1, FRAME = 0.914;
  *    registry, LIVERPOOL;
  *  - damage (holes cut out, scorch, scrapes, open seams) from the damage texture.
  */
-export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, xMax: number, dmg?: DamageMap) {
+export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, xMax: number, dmg?: DamageMap, name = 'RMS Titanic', shader = playerShader) {
   const N = 2048;
   const data = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) {
@@ -95,7 +95,20 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const gw = float(ex.livery.giltWidth * 0.5);
   const gy = blackTop.sub(gw);                    // the gilt band runs right under the white
   const gilt = smoothstep(gw.add(aaY), gw.sub(aaY).max(0), abs(y.sub(gy)));
-  c = mix(c, gold, gilt.mul(0.9));
+  if (name === 'HMHS Britannic') {
+    // Hospital service paint follows the sheer. Feather each edge by its pixel footprint.
+    const h = abs(y.sub(sheer).sub(15.4));
+    const band = smoothstep(float(1.12).add(aaY), float(1.12).sub(aaY), h);
+    let paint = mix(white, color(0x156442), band);
+    for (const station of [34, 128, 222]) {
+      const dx = abs(x.sub(station));
+      const rect = (w: number, r: number) => smoothstep(float(w).add(aaX), float(w).sub(aaX), dx)
+        .mul(smoothstep(float(r).add(aaY), float(r).sub(aaY), h));
+      paint = mix(paint, white, rect(4, 4));
+      paint = mix(paint, color(0xb41c22), max(rect(3.3, 1.1), rect(1.1, 3.3)));
+    }
+    c = mix(paint, red, isRed);
+  } else c = mix(c, gold, gilt.mul(0.9));
 
   // --- Plating ---
   // Strakes follow the sheer toward the deck edge and run level near the keel.
@@ -203,7 +216,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
 
   // --- Name: TITANIC on both bows; TITANIC / LIVERPOOL across the counter ---
   const L = prof.hull.LBP, xS = -prof.hull.counterLength;
-  const nameTex = letteringTexture('TITANIC'), portTex = letteringTexture('LIVERPOOL');
+  const nameTex = letteringTexture(name.split(' ')[1].toUpperCase()), portTex = letteringTexture('LIVERPOOL');
   const bowX = L - 14, bowW = 6.4, bowH = 0.5;
   const bowY = blackTop.sub(0.78);
   // Read left to right from outside: bow to the right on the starboard side, to the left on port.
@@ -233,7 +246,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     rows.slice(0, NS).forEach((row, sIdx) => {
       const heightOf = openingHeights(prof, row);
       let j = 0;
-      const at = [...row.at].sort((a, b) => a[0] - b[0]);
+      const at = row.at.filter(([x]) => row.name !== 'B' || x < ex.bridgeDeck.xFwd - ex.bridgeDeck.bPromOpen).sort((a, b) => a[0] - b[0]);
       for (let i = 0; i < NB; i++) {
         const xb = xMin + ((i + 0.5) / NB) * (xMax - xMin);
         while (j + 1 < at.length && Math.abs(at[j + 1][0] - xb) <= Math.abs(at[j][0] - xb)) j++;
@@ -329,7 +342,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   }
 
   const hullMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.5, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.3 });
-  hullMat.positionNode = bentPosition();
+  hullMat.positionNode = shader.bentPosition();
   let livery: any = c;
   let worn: any = float(0);
   if (dmg) {
@@ -359,7 +372,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const tx = normalize(vec3(1, 0, 0).sub(n0.mul(n0.x)).add(vec3(0, 1e-4, 0)));
   const ty = normalize(vec3(0, 1, 0).sub(n0.mul(n0.y)).add(vec3(1e-4, 0, 0)));
   const nP = normalize(n0.sub(tx.mul(dhdx)).sub(ty.mul(dhdy)));
-  hullMat.normalNode = bentNormal(nP.mul(faceDirection));
+  hullMat.normalNode = shader.bentNormal(nP.mul(faceDirection));
 
   // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
   // Wet as far up as the sea has just washed (above the water; under it all is wet, and nothing glistens).
@@ -373,7 +386,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // No two cabins are lit alike, and here and there someone has turned in.
   const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
-  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced);
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced);
   // Enamel reflects the sky, but a black hull should still read black, not grey.
   hullMat.envMapIntensity = 0.6;
   hullMat.side = THREE.DoubleSide;

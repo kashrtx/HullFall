@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { bentPosition } from './ShipBend';
+import { playerShader } from './ShipBend';
 import type { ParametricHull } from '../../ship/HullForm';
 import type { Exterior, House } from '../../ship/titanic/exterior';
 import { HullProfile } from '../../ship/HullProfile';
@@ -18,7 +18,8 @@ const { cameraProjectionMatrix, clamp, float, materialOpacity, positionView, scr
 
 const D2R = Math.PI / 180;
 
-export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMaterials) {
+export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMaterials, name = 'RMS Titanic', shader = playerShader) {
+  const olympic = name === 'RMS Olympic', hospital = name === 'HMHS Britannic';
   const prof = new HullProfile(hull, ex);
   const B = new GeoBuilder();
   const L = hull.LBP, xStern = -hull.counterLength;
@@ -82,7 +83,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   deckStrip(e.bridgeDeck.xFwd + e.bridgeDeck.bForward, e.forecastle.xAft, (x) => e.deck.C + s(x), 0.05, 8); // forward well
   deckStrip(e.bridgeDeck.xAft, e.bridgeDeck.aftProm.x1, (x) => e.deck.B + s(x), 0.015, 24);
   deckStrip(e.bridgeDeck.aftProm.x0, e.aDeck.xFwd, (x) => prof.aDeckY(x), 0.012, 100);    // A deck (promenade floor)
-  deckStrip(e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.bridgeDeck.xFwd + e.bridgeDeck.bForward, (x) => e.deck.B + s(x), 0.05, 6); // B promenade and the deck ahead of the face
+  deckStrip(e.bridgeDeck.xFwd - e.bridgeDeck.bPromOpen, e.bridgeDeck.xFwd + e.bridgeDeck.bForward, (x) => e.deck.B + s(x), 0.05, olympic ? 60 : 6); // B promenade and the deck ahead of the face
   deckStrip(e.poop.xFwd, e.bridgeDeck.xAft, (x) => e.deck.C + s(x), 0.05, 8);       // after well
   deckStrip(xStern - 0.5, e.poop.xFwd, (x) => e.deck.B + s(x), 0.05, 20);          // poop deck
 
@@ -258,6 +259,13 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
           const g = new THREE.BoxGeometry(w, hi - lo, d).rotateY(yaw);
           B.add(key, g.translate(mid, (hi + lo) / 2, edge(mid) + side * offset));
         };
+        if (olympic) {
+          // Olympic as built had a continuous open promenade forward.
+          frame('whitePlain', pitch + 0.01, yA, yA + 0.88, 0.14, 0);
+          frame('varnish', pitch, yA + 0.88, yA + 0.94, 0.16, 0);
+          if (i % 2 === 0) B.box('white', a - 0.09, a + 0.09, yA, yb - 0.3, edge(a) - 0.09, edge(a) + 0.09);
+          continue;
+        }
         B.begin('Promenade screen');
         frame('whitePlain', pitch + 0.01, yA, yA + 0.85, 0.14, 0);
         frame('whitePlain', pitch + 0.01, yA + 2.18, yb - 0.34, 0.14, 0);
@@ -331,7 +339,11 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     for (const side of [1, -1]) {
       // Storey side wall, inset and in shade behind the opening, so the opening reads as open.
       B.lift = (x) => s(x) - s(xE);
-      B.panel('whiteShade', xO, side * wI, xE, side * wI, yB, yA - 0.25, [2.6, 0.82, yB + 0.95, 0.9]);
+      const spans = olympic ? 14 : 1;
+      for (let j = 0; j < spans; j++) {
+        const a = xO + j * (xE - xO) / spans, b = xO + (j + 1) * (xE - xO) / spans;
+        B.panel('whiteShade', a, side * wI, b, side * wI, yB, yA - 0.25, [2.6, 0.82, yB + 0.95, 0.9]);
+      }
       B.panel('whiteShade', xO, side * wI, xO, side * (prof.hb(xO, yB) - 0.05), yB, yA - 0.25);
       B.lift = null;
       // The ship's side plating carried up to A deck round the promenade opening: a long opening
@@ -343,7 +355,15 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.pierced('white', xO, xE, (x) => Math.min(prof.topY(x), yBb(x)), (x) => prof.aDeckY(x), (x, y) => side * (prof.hb(x, y) + 0.004),
         { x0: xO, x1: xE + 1, y0: (x) => Math.min(prof.topY(x), yBb(x)), y1: top, r: [[2.3, top(xO) - yBb(xO)], 0, 0, 0] });
       const zEdge = (x: number) => side * (prof.hb(x, yBb(x)) - 0.035);
-      bar('varnish', [xO + 2.3, yBb(xO + 2.3), zEdge(xO + 2.3)], [xC, yBb(xC), zEdge(xC)], 0.065);
+      for (let a = xO + 2.3; a < xC; a += 3.05) {
+        const b = Math.min(xC, a + 3.05);
+        bar('varnish', [a, yBb(a), zEdge(a)], [b, yBb(b), zEdge(b)], 0.065);
+        if (olympic && a < xE - 6) {
+          const z = zEdge(a) - side * 0.07;
+          B.box('white', a - 0.16, a + 0.16, yBb(a), top(a), z - 0.07, z + 0.07);
+          B.box('white', b - 0.04, b + 0.04, yBb(b), top(b), z - 0.06, z + 0.06);
+        }
+      }
       B.begin('Bridge side grille');
       const gx = xE - 2.26, gz = side * (prof.hb(gx, e.deck.A) - 0.21), gy = prof.aDeckY(gx);
       B.box('varnish', gx - 0.38, gx + 0.38, gy + 0.12, gy + 0.68, gz - 0.12, gz + 0.12);
@@ -624,7 +644,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   {
     const br = e.bridge, xE = e.bridgeDeck.xFwd, y0 = yBoat;
     const xc0 = xE - br.cab.back, xc1 = xE - br.cab.front;
-    const W = prof.hb(xc1, e.deck.A) + br.wingProjection, zIn = W - br.cab.width;
+    const W = prof.hb(xc1, e.deck.A) + (olympic ? 0 : br.wingProjection), zIn = W - br.cab.width;
     const wh = br.wheelhouse, hw = wh.halfWidth, top = y0 + br.bulwark;
     const bx = (z: number) => {
       const t = THREE.MathUtils.clamp((Math.abs(z) - hw) / (zIn - hw), 0, 1);
@@ -848,7 +868,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       .multiply(new THREE.Matrix4().makeShear(Math.tan(rake), 0, 0, 0, 0, 0))
       .multiply(new THREE.Matrix4().makeScale(f.a, 1, f.b));
     B2.add('funnelBuff', funnelGeo(0, H - f.blackTop, false), undefined, m);
-    B2.add('black', funnelGeo(H - f.blackTop, H, true), undefined, m);
+    B2.add(hospital ? 'funnelBuff' : 'black', funnelGeo(H - f.blackTop, H, true), undefined, m);
     // Rolled lip and reinforcing bands belong to the moving funnel.
     for (const y of [H - f.blackTop, H - 0.09]) {
       const ring = new THREE.TorusGeometry(1, 0.017, 6, 48).rotateX(Math.PI / 2);
@@ -983,6 +1003,25 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // covers on a ridge pole, on chocks just inboard of their davits.
   const boat = lifeboatParts(9.14, 2.77, 1.22);           // 30 ft × 9 ft 1 in × 4 ft [P]
   const cutter = lifeboatParts(7.62, 2.13, 0.91);         // 25 ft cutter [P]
+  // Britannic's high gantry davits with boats stowed in tiers.
+  if (hospital) for (const x of [81.7, 169.6]) for (const side of [-1, 1]) {
+    const z = side * (prof.hb(x, e.deck.A) - 1.6);
+    B.begin('Gantry davit');
+    for (const dx of [-4.8, 4.8]) {
+      const a = x + dx, foot = z - 1.75 * side, top = yBoat + 7.6;
+      B.box('white', a - 0.32, a + 0.32, yBoat, top, foot - 0.4, foot + 0.4);
+      bar('white', [a, top, foot], [a, top, z + side * 2.5], 0.45);
+      bar('white', [a, top - 2.8, foot], [a, top, z + side * 2.5], 0.22);
+      for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, yBoat + 1, z + dz], 0.05);
+    }
+    for (const dy of [3.15, 4.75]) {
+      const m = new THREE.Matrix4().makeTranslation(x, yBoat + dy, z);
+      B.add('whitePlain', boat.hull.clone(), undefined, m);
+      B.add('varnish', boat.gunwale.clone(), undefined, m);
+      B.add('canvas', boat.cover.clone(), undefined, m);
+    }
+    B.end();
+  }
   for (const lb of e.lifeboats) {
     const parts = lb.cutter ? cutter : boat;
     for (const side of [1, -1]) {
@@ -1385,7 +1424,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   group.name = 'exterior';
 
   const rigMat = new THREE.LineBasicNodeMaterial({ color: 0x2a2826, transparent: true, depthWrite: false });
-  rigMat.positionNode = bentPosition();
+  rigMat.positionNode = shader.bentPosition();
   // A line is never thinner than a pixel, so wire is faded by the share of one it would cover: no cage round her from afar.
   const metresAPixel = positionView.z.negate().mul(2).div(cameraProjectionMatrix.element(1).y.mul(screenSize.y));
   rigMat.opacityNode = clamp(float(0.08).div(metresAPixel), 0.3, 0.92).mul(materialOpacity);

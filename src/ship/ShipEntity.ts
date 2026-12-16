@@ -5,7 +5,7 @@ import { ShipPhysics } from './ShipPhysics';
 import { buildShipVisuals, screwMounts, toGeometry } from '../render/ShipVisuals';
 import { CutawayView } from '../render/CutawayView';
 import { HullDamageView } from '../render/HullDamageView';
-import { setBend, setCrumple } from '../render/ship/ShipBend';
+import { createShipShader, playerShader } from '../render/ship/ShipBend';
 import { CrumpleField } from '../sim/CrumpleField';
 import { TornEdge } from '../render/ship/TornEdge';
 import { SortedMesh } from '../render/ship/PieceGeometry';
@@ -88,19 +88,22 @@ export class ShipEntity {
    */
   private readonly history: { t: number; poses: Map<number, Pose> }[] = [];
   /** Torn plating round each fracture: one fringe for each side. */
-  private readonly torn = new TornEdge();
+  readonly shader: typeof playerShader;
+  private readonly torn: TornEdge;
   private tornMeshes: { x: number; fore: THREE.Mesh; aft: THREE.Mesh }[] = [];
   private readonly partRoots: THREE.Object3D[];
   private readonly shipX0: number;
   private readonly shipX1: number;
 
   constructor(readonly p: ShipParticulars, world: RAPIER.World) {
+    this.shader = p.name === 'RMS Titanic' ? playerShader : createShipShader();
+    this.torn = new TornEdge(this.shader);
     this.phys = new ShipPhysics(p, world);
     this.damageView = new HullDamageView(this.phys.damage);
     const dv = this.damageView;
     const vis = buildShipVisuals(p, this.phys.hull, this.phys.profile, this.phys.renderMeshes.shell,
       { texture: dv.texture, xMin: dv.xMin, xMax: dv.xMax, yMax: dv.yMax },
-      { comps: this.phys.compartments, bulkheads: this.phys.flooding.bulkheads });
+      { comps: this.phys.compartments, bulkheads: this.phys.flooding.bulkheads }, this.shader);
     this.shipX0 = -this.phys.hull.counterLength;
     this.shipX1 = p.lengthBP;
     this.group = new THREE.Group();
@@ -159,8 +162,8 @@ export class ShipEntity {
     this.sternGroup = this.addView().group;
     // A few more, warmed with it behind the loading screen: the first draw of a fresh copy sets up
     // its GPU state (≈ 0.5–1 s for the whole ship), which would otherwise land on each new break.
-    for (let i = 0; i < WARM_PIECES - 2; i++) this.addView();
-    this.cutaway = new CutawayView(this.phys, this.group, () => this.pieceRefs(), () => this.views.map((v) => v.group));
+    for (let i = 0; i < (p.name === 'RMS Titanic' ? WARM_PIECES - 2 : 0); i++) this.addView();
+    this.cutaway = new CutawayView(this.phys, this.group, () => this.pieceRefs(), () => this.views.map((v) => v.group), this.shader);
     this.snapshot(-1);
     this.syncBreak();
     // Her hull made good again: so is everything on it.
@@ -490,7 +493,7 @@ export class ShipEntity {
     });
     // Bending of the girder: elastic + permanent while whole; once broken, each piece keeps its permanent bend.
     const g = this.phys.girder;
-    setBend(g.deflection, g.p.x0, g.p.x1, this.bendScale);
-    setCrumple(this.crumple);
+    this.shader.setBend(g.deflection, g.p.x0, g.p.x1, this.bendScale);
+    this.shader.setCrumple(this.crumple);
   }
 }

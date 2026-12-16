@@ -99,7 +99,35 @@ export class Tools {
   keepRope = false;
   /** Pliers clamp: the grip never tears out, so the hull bends, yields and snaps instead. */
   clampGrip = true;
-  readonly thrown: Thrown;
+  private readonly player: ShipEntity;
+  private readonly launchers = new Map<ShipEntity, Thrown>();
+  private get thrown() { return this.launcher(this.ship); }
+
+  private launcher(ship: ShipEntity) {
+    let t = this.launchers.get(ship);
+    if (!t) {
+      t = new Thrown(ship, this.waves, this.effects, this.simTime, r => this.hitAlong(r, false, undefined, ship));
+      t.onHit = (at, energy, what) => {
+        this.sounds.impact(at, energy, what ?? 'steel', this.listener());
+        if (energy > 2e7 && !what) this.sounds.audio.caption('[Steel crumples]', 2);
+      };
+      this.launchers.set(ship, t);
+      this.scene.add(t.group);
+    }
+    return t;
+  }
+
+  updateThrown(dt: number) { for (const t of this.launchers.values()) t.update(dt); }
+  shiftOrigin(dx: number, dz: number) { for (const t of this.launchers.values()) t.shiftOrigin(dx, dz); }
+  forget(ship: ShipEntity) {
+    if (ship === this.ship) {
+      this.letGo();
+      this.hover = null;
+      this.cursor.visible = false;
+      this.ship = this.player;
+    }
+    this.launchers.get(ship)?.clear();
+  }
   readonly el: HTMLDivElement;
   private opts: HTMLDivElement;
   private tooltip: HTMLDivElement;
@@ -133,8 +161,8 @@ export class Tools {
 
   constructor(
     private ship: ShipEntity, private camera: THREE.PerspectiveCamera, private controls: OrbitControls,
-    private dom: HTMLElement, scene: THREE.Scene, private waves: WaveField, private effects: Effects, private sounds: WorldSounds,
-    private simTime: () => number, private objects: WorldObjects, private obstacles: ObstacleView,
+    private dom: HTMLElement, private scene: THREE.Scene, private waves: WaveField, private effects: Effects, private sounds: WorldSounds,
+    private simTime: () => number, private objects: WorldObjects, private obstacles: ObstacleView, private traffic: ShipEntity[] = [],
   ) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.id = 'tools';
@@ -154,12 +182,9 @@ export class Tools {
     this.slitLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xff5040, depthTest: false }));
     this.slitLine.renderOrder = 10;
     this.slitLine.visible = false;
-    this.thrown = new Thrown(ship, waves, effects, simTime, (r) => this.hitAlong(r));
-    this.thrown.onHit = (at, E, what) => {
-      this.sounds.impact(at, E, what ?? 'steel', this.listener());
-      if (E > 2e7 && !what) this.sounds.audio.caption('[Steel crumples]', 2);
-    };
-    scene.add(this.slitLine, this.ropes, this.thrown.group);
+    this.player = ship;
+    this.launcher(ship);
+    scene.add(this.slitLine, this.ropes);
 
     // (Before the camera's own handler: it is told here whether this press is its.)
     dom.addEventListener('pointerdown', (e) => this.onDown(e), { capture: true });
@@ -228,7 +253,7 @@ export class Tools {
       c.querySelector('input')!.addEventListener('change', (e) => { this.clampGrip = (e.target as HTMLInputElement).checked; });
       this.opts.append(c);
       const b = document.createElement('button'); b.textContent = 'Cast off all ropes';
-      b.addEventListener('click', () => { this.ship.phys.pulls = []; this.thrown.castOffAll(); });
+      b.addEventListener('click', () => { for (const [s, t] of this.launchers) { s.phys.pulls = []; t.castOffAll(); } });
       this.opts.append(l, b);
     }
     this.statLine();
@@ -305,28 +330,28 @@ export class Tools {
     const { origin, direction } = this.ray.ray, t = -origin.y / direction.y;
     if (!(t > 0) || t > 9000) return null;
     const at = new THREE.Vector3(), step = Math.max(8, t / 60);
-    if (origin.y > 0) for (let s = step; s < t; s += step) { this.ray.ray.at(s, at); if (this.ship.phys.groundY(at.x, at.z) > at.y) return at; }
+    if (origin.y > 0) for (let s = step; s < t; s += step) { this.ray.ray.at(s, at); if (this.player.phys.groundY(at.x, at.z) > at.y) return at; }
     return this.ray.ray.at(t, at);
   }
 
   private placeMove(e: PointerEvent) {
     const tell = (t: string) => { this.tooltip.textContent = t; this.tooltip.style.display = 'block'; this.tooltip.style.left = `${e.clientX + 14}px`; this.tooltip.style.top = `${e.clientY + 14}px`; };
     this.aim(e);
-    const o = this.objects, org = this.ship.phys.ground.origin, sea = this.seaPoint(), c = this.carry;
+    const o = this.objects, org = this.player.phys.ground.origin, sea = this.seaPoint(), c = this.carry;
     if (c) {
       if (Math.hypot(e.clientX - c.x, e.clientY - c.y) > 5) c.moved = true;
       this.obstacles.preview(null);
       if (!c.moved || !sea) return;
       const s = o.specs.find((q) => q.id === c.id), x = sea.x + c.dx, z = sea.z + c.dz;
       const no = s ? o.blocked({ ...s, x: x + org.x, z: z + org.z }) : null;
-      if (!no) this.ship.phys.obstacles.move(c.id, x + org.x, z + org.z);
-      tell(no ? `Not there: ${no}` : `${Math.round(Math.hypot(x - this.ship.group.position.x, z - this.ship.group.position.z))} m from her`);
+      if (!no) this.player.phys.obstacles.move(c.id, x + org.x, z + org.z);
+      tell(no ? `Not there: ${no}` : `${Math.round(Math.hypot(x - this.player.group.position.x, z - this.player.group.position.z))} m from her`);
       return;
     }
     if (e.buttons && !this.press) { this.obstacles.preview(null); this.tooltip.style.display = 'none'; return; }
     const hit = this.pick(e), on = this.obstacles.pick(this.ray.ray, hit?.dist ?? 12000);
     if (on) {
-      const b = on.berg, m = this.ship.phys.obstacles.mines.find((q) => q.spec.id === on.id);
+      const b = on.berg, m = this.player.phys.obstacles.mines.find((q) => q.spec.id === on.id);
       this.obstacles.preview(null);
       tell(`${b ? `Iceberg · ${b.spec.height.toFixed(0)} m high, ${Math.round(b.shape.draught * b.size)} m deep, ${fmtMass(b.mass)}${b.aground ? ', aground' : ''}` : m ? `Mine · ${m.spec.charge.toFixed(0)} kg of TNT, ${m.spec.depth.toFixed(1)} m down` : ''} · drag to move, click to take away`);
       return;
@@ -334,7 +359,7 @@ export class Tools {
     if (!sea || (hit && hit.dist < sea.distanceTo(this.ray.ray.origin))) { this.obstacles.preview(null); this.tooltip.style.display = 'none'; return; }
     const s = o.draft(sea.x, sea.z), no = o.blocked(s);
     this.obstacles.preview(s, sea.x, sea.z, !no);
-    tell(no ? `Not here: ${no}` : `${s.kind === 'berg' ? `Iceberg, ${s.height.toFixed(0)} m high` : `Mine, ${s.charge.toFixed(0)} kg`} · water ${Math.round(-this.ship.phys.groundY(sea.x, sea.z))} m deep · click to put it here`);
+    tell(no ? `Not here: ${no}` : `${s.kind === 'berg' ? `Iceberg, ${s.height.toFixed(0)} m high` : `Mine, ${s.charge.toFixed(0)} kg`} · water ${Math.round(-this.player.phys.groundY(sea.x, sea.z))} m deep · click to put it here`);
   }
 
   // ---- picking ----
@@ -346,15 +371,33 @@ export class Tools {
   }
 
   /** What is under the pointer: the shell plating, or whatever stands in front of it. `thin`: railings too. */
+  private strokeTarget = false;
   private pick(e: PointerEvent, thin = false): Hit | null {
     this.aim(e);
     this.hullFar = FAR;
-    return this.hitAlong(this.ray, thin, (d) => { this.hullFar = d; });
+    // Keep drag coordinates in the original ship frame until release.
+    if (this.down || this.partPull || this.dragPull || this.ballPull || (this.blade && this.strokeTarget))
+      return this.hitAlong(this.ray, thin, d => { this.hullFar = d; });
+    let nearest: Hit | null = null;
+    this.ship = this.player;
+    for (const ship of [this.player, ...this.traffic]) {
+      let far = FAR;
+      const h = this.hitAlong(this.ray, thin, d => { far = d; }, ship);
+      if (h && (!nearest || h.dist < nearest.dist)) {
+        nearest = h;
+        this.ship = ship;
+        this.hullFar = far;
+      }
+    }
+    if (this.blade && nearest) {
+      this.strokeTarget = true;
+      this.ship.fittings.beginStroke();
+    }
+    return nearest;
   }
 
   /** The first thing of the ship (or come off her) along a ray. */
-  private hitAlong(ray: THREE.Raycaster, thin = false, hull?: (dist: number) => void): Hit | null {
-    const ship = this.ship;
+  private hitAlong(ray: THREE.Raycaster, thin = false, hull?: (dist: number) => void, ship = this.ship): Hit | null {
     let best: Hit | null = null, gap: { at: number; wall: number } | null = null;
     // Every piece's hull (rays ignore the clip planes: a hit counts only inside that piece's length).
     for (const hp of ship.hullPicks()) {
@@ -403,7 +446,7 @@ export class Tools {
     if (this.tool === 'place') {
       const hit = this.pick(e), on = this.obstacles.pick(this.ray.ray, hit?.dist ?? 12000), sea = this.seaPoint();
       if (on) {
-        const b = on.berg ?? this.ship.phys.obstacles.mines.find((q) => q.spec.id === on.id)!;
+        const b = on.berg ?? this.player.phys.obstacles.mines.find((q) => q.spec.id === on.id)!;
         // Taken hold of where its middle meets the line of sight, so a high peak does not jump to the pointer.
         this.carry = { id: on.id, dx: b.x - (sea?.x ?? b.x), dz: b.z - (sea?.z ?? b.z), moved: false, x: e.clientX, y: e.clientY };
         this.giveLeft(false);
@@ -421,6 +464,7 @@ export class Tools {
     const onIce = !ball && (this.tool === 'hammer' || this.tool === 'slicer' || this.tool === 'pull') ? this.obstacles.pick(this.ray.ray, hit?.dist ?? FAR) : null;
     if (!Tools.CLICK.includes(this.tool)) this.giveLeft(!hit && !ball && !onIce && this.tool !== 'slicer');
     if (onIce?.berg) {
+      this.ship = this.player;
       e.preventDefault();
       this.ice = { id: onIce.id, at: onIce.at.clone(), cut: 0, next: 0, to: null };
       this.pullPlane.set(new THREE.Vector3(0, 1, 0), -onIce.at.y);
@@ -435,6 +479,7 @@ export class Tools {
       return;
     }
     if (this.tool === 'slicer') {
+      this.strokeTarget = !!hit;
       // The blade can come down on nothing at all: wires are cut against the sky.
       this.ship.fittings.beginStroke();
       this.blade = { ray: this.ray.ray.clone(), far: this.hullFar, x: e.clientX, y: e.clientY, moved: 0, cut: false, screw: false };
@@ -445,6 +490,7 @@ export class Tools {
       return;
     }
     const berg = this.tool === 'throw' || this.tool === 'explosion' ? this.obstacles.pick(this.ray.ray, hit?.dist ?? FAR) : null;
+    if (berg) this.ship = this.player;
     if (this.tool === 'throw') {
       const { origin, direction } = this.ray.ray, at = berg?.at ?? hit?.world ?? origin.clone().addScaledVector(direction, 200);
       this.thrown.throwAt(at, direction, origin, this.params.throwMass, this.params.throwSpeed, !berg);
@@ -452,7 +498,7 @@ export class Tools {
     }
     if (berg) {
       // A charge on an iceberg, or on a mine (which goes off with it).
-      const kg = this.params.charge, at = berg.at, under = at.y < -0.5, obs = this.ship.phys.obstacles;
+      const kg = this.params.charge, at = berg.at, under = at.y < -0.5, obs = this.player.phys.obstacles;
       if (!berg.berg) obs.detonate(berg.id, this.simTime());
       obs.blast(this.toV3(at), kg);
       this.ship.fittings.blast(at, kg, this.ship.pieceRefs());
@@ -558,7 +604,7 @@ export class Tools {
 
   /** Hammer and slicer on ice: where the pointer is now. */
   private workIce() {
-    const w = this.ice!, obs = this.ship.phys.obstacles, on = this.obstacles.pick(this.ray.ray, FAR);
+    const w = this.ice!, obs = this.player.phys.obstacles, on = this.obstacles.pick(this.ray.ray, FAR);
     if (!on?.berg || on.id !== w.id) return;
     const R = on.berg.shape.waist * on.berg.size;
     if (this.tool === 'hammer') {
@@ -834,11 +880,11 @@ export class Tools {
     if (this.ice && this.tool === 'hammer' && now > this.ice.next) this.workIce();
     if (this.ice && this.tool === 'pull') {
       // The winch on a berg: it comes slowly, but it comes.
-      const w = this.ice, b = this.ship.phys.obstacles.bergs.find((o) => o.spec.id === w.id), t = this.simTime(), dt = Math.min(0.5, Math.max(0, t - this.hauledAt));
+      const w = this.ice, b = this.player.phys.obstacles.bergs.find((o) => o.spec.id === w.id), t = this.simTime(), dt = Math.min(0.5, Math.max(0, t - this.hauledAt));
       this.hauledAt = t;
       if (!b) { this.letGo(); } else if (w.to) {
         const dx = w.to.x - b.x, dz = w.to.z - b.z, l = Math.hypot(dx, dz) || 1, F = this.params.pullForce * Math.min(1, l / 20);
-        if (dt > 0) this.ship.phys.obstacles.push(w.id, v3(b.x, 0, b.z), ((F * dx) / l) * dt, ((F * dz) / l) * dt);
+        if (dt > 0) this.player.phys.obstacles.push(w.id, v3(b.x, 0, b.z), ((F * dx) / l) * dt, ((F * dz) / l) * dt);
         (this.slitLine.geometry as THREE.BufferGeometry).setFromPoints([new THREE.Vector3(b.x, w.at.y, b.z), w.to]);
         this.slitLine.geometry.computeBoundingSphere();
         this.slitLine.visible = true;
@@ -849,7 +895,7 @@ export class Tools {
       this.nextHammer = now + 330;
     }
     // Ropes
-    const pulls = this.ship.phys.pulls;
+    const pulls = [this.player, ...this.traffic].flatMap(ship => ship.phys.pulls.map(p => ({ ship, p })));
     while (this.ropes.children.length < pulls.length) {
       this.ropes.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xe8d07a })));
     }
@@ -857,11 +903,11 @@ export class Tools {
       const line = l as THREE.Line;
       line.visible = i < pulls.length;
       if (!line.visible) return;
-      const p = pulls[i];
-      const a = this.ship.groupAt(p.local.x).localToWorld(new THREE.Vector3(p.local.x, p.local.y, p.local.z));
+      const { p, ship } = pulls[i];
+      const a = ship.groupAt(p.local.x).localToWorld(new THREE.Vector3(p.local.x, p.local.y, p.local.z));
       (line.geometry as THREE.BufferGeometry).setFromPoints([a, new THREE.Vector3(p.target.x, p.target.y, p.target.z)]);
       line.geometry.computeBoundingSphere();
-      const strain = Math.min(1, p.force / this.ship.phys.damage.pullCapacity(p.local));
+      const strain = Math.min(1, p.force / ship.phys.damage.pullCapacity(p.local));
       (line.material as THREE.LineBasicMaterial).color.setRGB(0.9, 0.82 * (1 - strain) + 0.1, 0.45 * (1 - strain));
     });
     // Ice grinding sound decays when the drag stops.
@@ -872,8 +918,8 @@ export class Tools {
     if (this.statEl) {
       const d = this.ship.phys.damage;
       if (this.tool === 'place') { const b = this.objects.count('berg'), m = this.objects.count('mine'); this.statEl.textContent = `${b} iceberg${b === 1 ? '' : 's'} and ${m} mine${m === 1 ? '' : 's'} in the sea`; return; }
-      let txt = `Hull leaks: ${d.totalLeakArea().toFixed(2)} m² · energy absorbed ${fmtE(d.totalEnergy)}`;
-      if (this.tool === 'pull' && pulls.length) txt += ` · rope load ${(Math.max(...pulls.map((p) => p.force)) / 1e6).toFixed(1)} MN`;
+      let txt = `${this.ship.p.name} · Hull leaks: ${d.totalLeakArea().toFixed(2)} m² · energy absorbed ${fmtE(d.totalEnergy)}`;
+      if (this.tool === 'pull' && pulls.length) txt += ` · rope load ${(Math.max(...pulls.map(({ p }) => p.force)) / 1e6).toFixed(1)} MN`;
       this.statEl.textContent = txt;
     }
   }
