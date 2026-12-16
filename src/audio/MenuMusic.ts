@@ -9,7 +9,24 @@ export class MenuMusic {
   private readonly screens = new Set<Screen>();
   private readonly intro: Cue;
   private readonly title: Cue;
-  private readonly voyage: Cue;
+  private readonly sailing: Cue[];
+  private readonly watch: Cue;
+  private readonly emergency: Cue;
+  private track = 0;
+  private danger = false;
+  private historical = false;
+  private get voyage() {
+    return this.danger ? this.emergency : this.historical ? this.watch : this.sailing[this.track];
+  }
+
+  update(historical: boolean, flooding: number, foundered: boolean, broken: boolean) {
+    // Hysteresis keeps the score steady while pumps and waves change the water level.
+    const danger = foundered || broken || flooding > (this.danger ? 180 : 500);
+    if (danger === this.danger && historical === this.historical) return;
+    this.danger = danger;
+    this.historical = historical;
+    this.sync();
+  }
   private current?: Cue;
   private pending?: Cue;
   private request = 0;
@@ -19,7 +36,7 @@ export class MenuMusic {
     const stream = (name: string, level: number): Cue => {
       const el = new Audio(), gain = audio.ctx.createGain();
       el.loop = true;
-      el.preload = name === 'promenade' ? 'none' : 'auto';
+      el.preload = ['departure', 'grand-staircase'].includes(name) ? 'auto' : 'none';
       el.src = import.meta.env.BASE_URL + 'music/' + name + '.mp3';
       gain.gain.value = 0;
       audio.ctx.createMediaElementSource(el).connect(gain).connect(audio.music);
@@ -27,7 +44,21 @@ export class MenuMusic {
     };
     this.intro = stream('departure', 0.65);
     this.title = stream('grand-staircase', 0.78);
-    this.voyage = stream('promenade', 0.26);
+    this.sailing = [stream('headlands', 0.34), stream('promenade', 0.26), stream('westward', 0.34)];
+    this.watch = stream('night-watch', 0.29);
+    this.emergency = stream('last-light', 0.32);
+    for (const cue of this.sailing) {
+      cue.el.loop = false;
+      const advance = () => {
+        if (this.current !== cue || this.voyage !== cue || this.onMenu) return;
+        this.track = (this.track + 1) % this.sailing.length;
+        this.sync();
+      };
+      cue.el.onended = advance;
+      cue.el.ontimeupdate = () => {
+        if (cue.el.duration - cue.el.currentTime < 5) advance();
+      };
+    }
     const sync = () => this.sync();
     audio.ctx.addEventListener('statechange', sync);
     for (const e of ['pointerup', 'keyup', 'focus', 'blur']) window.addEventListener(e, sync);
@@ -65,6 +96,7 @@ export class MenuMusic {
     const request = ++this.request;
     this.pending = next;
     clearTimeout(next.timer);
+    if (next.el.duration - next.el.currentTime < 6) next.el.currentTime = 0;
     next.el.play().then(() => {
       if (request !== this.request) return;
       this.pending = undefined;
@@ -82,10 +114,10 @@ export class MenuMusic {
     const swell = old === this.intro && next === this.title;
     // A quick Play click can interrupt the title swell. Retire both menu
     // streams then, including the still-fading overture.
-    for (const cue of [this.intro, this.title, this.voyage]) {
+    for (const cue of [this.intro, this.title, ...this.sailing, this.watch, this.emergency]) {
       if (cue === next || cue.el.paused) continue;
       clearTimeout(cue.timer);
-      const long = swell && cue === this.intro;
+      const long = (swell && cue === this.intro) || (!!next && next === this.voyage && cue === old && cue !== this.title && cue !== this.intro);
       cue.gain.gain.setTargetAtTime(0, now, long ? 0.95 : 0.16);
       cue.timer = window.setTimeout(() => cue.el.pause(), long ? 5500 : 1000);
     }

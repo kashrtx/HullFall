@@ -95,19 +95,21 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const gw = float(ex.livery.giltWidth * 0.5);
   const gy = blackTop.sub(gw).sub(name === 'RMS Olympic' ? 0.95 : 0);                    // the gilt band runs right under the white
   const gilt = smoothstep(gw.add(aaY), gw.sub(aaY).max(0), abs(y.sub(gy)));
+  let emblem: any = float(0);
   let hospitalLight: any = color(0x000000);
   if (name === 'HMHS Britannic') {
     // Hospital service paint follows the sheer. Feather each edge by its pixel footprint.
     const h = abs(y.sub(sheer).sub(15.4));
     const band = smoothstep(float(1.12).add(aaY), float(1.12).sub(aaY), h);
     let paint = mix(white, color(0x156442), band);
-    hospitalLight = color(0x16ff72).mul(band).mul(0.22);
+    hospitalLight = color(0x16ff72).mul(band.mul(0.26).add(smoothstep(3, 0, h).mul(0.11)));
     for (const station of [31, 128, 222]) {
       const dx = abs(x.sub(station));
       const rect = (w: number, r: number) => smoothstep(float(w).add(aaX), float(w).sub(aaX), dx)
         .mul(smoothstep(float(r).add(aaY), float(r).sub(aaY), h));
       const cross = max(rect(3.3, 1.1), rect(1.1, 3.3));
-      hospitalLight = mix(hospitalLight, mix(color(0xfff5db), color(0xff1210).mul(3), cross), rect(4, 4));
+      emblem = max(emblem, rect(4, 4));
+      hospitalLight = mix(hospitalLight, mix(color(0xfff5db).mul(smoothstep(4, 1, max(dx, h))).mul(0.38), color(0xff1210).mul(3), cross), rect(4, 4));
       paint = mix(paint, white, rect(4, 4));
       paint = mix(paint, color(0xb41c22), max(rect(3.3, 1.1), rect(1.1, 3.3)));
     }
@@ -334,6 +336,10 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
       glass = max(glass, m);
       rim = max(rim, smoothstep(aaO.add(S.r + 0.05), float(S.r + 0.05).sub(aaO), d).sub(m).mul(rimOn));
     }
+  }
+  if (name === 'HMHS Britannic') {
+    glass = glass.mul(float(1).sub(emblem));
+    rim = rim.mul(float(1).sub(emblem));
   }
   // Gangway doors fall between the two groups of square C-deck windows.
   // Keep them in the shell shader so holes and damage cut through the seams.

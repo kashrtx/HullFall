@@ -1,6 +1,6 @@
 import { AudioEngine, Emitter, type P3 } from './AudioEngine';
 import type { ShipPhysics } from '../ship/ShipPhysics';
-import { machinery } from '../ship/titanic/machinery';
+import { machinery, bladeCount } from '../ship/titanic/machinery';
 import { clamp, smoothstep } from '../core/math';
 
 type ToWorld = (x: number, y: number, z: number) => P3;
@@ -189,7 +189,8 @@ export class ShipSounds {
       // Only blades make the noise: a bare boss turns silently.
       const port = Math.abs(pr.engines.port.rpm) * Math.sqrt(pr.intact.port), stbd = Math.abs(pr.engines.starboard.rpm) * Math.sqrt(pr.intact.starboard);
       const load = (port + stbd) / (2 * machinery.maxRpm) + (pr.turbineRpm * Math.sqrt(pr.intact.centre)) / 400;
-      const bladeRate = (Math.max(port, stbd) / 60) * 3;
+      const centre = Math.abs(pr.turbineRpm) * Math.sqrt(pr.intact.centre);
+      const bladeRate = Math.max(port * 3, stbd * 3, centre * bladeCount(ph.p.name, 'centre')) / 60;
       this.screws.lfo.frequency.setTargetAtTime(bladeRate, ctx.currentTime, 0.2);
       this.screws.filt.frequency.setTargetAtTime(180 + 220 * load, ctx.currentTime, 0.3);
       this.screws.churn.frequency.setTargetAtTime(300 + 250 * load, ctx.currentTime, 0.3);

@@ -1,3 +1,4 @@
+import type { ScrewContact } from '../sim/HullDamage';
 import * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { ShipParticulars } from './titanic/particulars';
@@ -13,7 +14,7 @@ import { FunnelFall, type PieceRef } from '../render/FunnelFall';
 import { Fittings } from '../render/cut/Fittings';
 import { cutMaterials } from '../render/ship/ShipMaterials';
 import type { ScrewNow } from '../render/Effects';
-import { machinery } from './titanic/machinery';
+import { machinery, bladeCount } from './titanic/machinery';
 import { MASK } from '../render/Layers';
 export type { PieceRef };
 
@@ -172,7 +173,7 @@ export class ShipEntity {
       own.add(o.mesh);
       const w = o.what;
       const screw = w && w !== 'rudder' ? {
-        radius: o.radius!, blades: machinery.propellers[w].blades,
+        radius: o.radius!, blades: bladeCount(p.name, w),
         omega: () => HAND[w] * (this.screwRpm(w) / 60) * 2 * Math.PI,
         full: ((w === 'centre' ? machinery.turbineRatio : 1) * FULL_AHEAD * 2 * Math.PI) / 60,
       } : undefined;
@@ -204,12 +205,12 @@ export class ShipEntity {
     this.phys.damage.onVisual.push((v) => {
       if (v.type === 'reset') { this.funnels.reset(); this.fittings.restore(); this.crumple.reset(); }
       else if (v.type === 'crush') this.crumple.crush(v.c);
-      else if (v.type === 'screw' && this.fittings.strikeScrew(this.props[v.key].children[0], v.depth, this.pieceRefs())) this.onScrewStrike?.(v.key);
+      else if (v.type === 'screw' && this.fittings.strikeScrew(this.props[v.key].children[0], v.depth, this.pieceRefs())) this.onScrewStrike?.(v.key, v.material, v.depth);
     });
   }
 
   /** One of her screws has struck something and lost metal (for the sound and a word to the player). */
-  onScrewStrike: ((key: 'port' | 'starboard' | 'centre') => void) | null = null;
+  onScrewStrike: ((key: 'port' | 'starboard' | 'centre', material: ScrewContact, depth: number) => void) | null = null;
 
   /** Each screw as it is now: turning how fast, how much of it left, and where its blades' tips are. */
   screws(): ScrewNow[] {

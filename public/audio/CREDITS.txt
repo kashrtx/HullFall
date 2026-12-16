@@ -16,3 +16,9 @@ Metal by Iwan Gabovitch (qubodup) and Ogrebane
 https://opengameart.org/content/wood-and-metal-sound-effects-volume-2
 https://creativecommons.org/publicdomain/zero/1.0/
 These were re-pitched, filtered, layered and reverberated for this mix.
+
+Original voyage score (tools/score.py)
+Headlands and Westward — sailing
+Night Watch — 1912
+Last Light — flooding and breakup
+Rendered with FluidSynth and the TimGM6mb instrument bank.

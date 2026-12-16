@@ -32,6 +32,24 @@ export class Recordings {
     this.source(key, output, gain, rate * (0.93 + Math.random() * 0.14))?.start(time);
   }
 
+  /** Take a different, smoothly enveloped section for each contact. */
+  burst(key: Clip, output: AudioNode, time: number, gain: number, rate: number, duration: number) {
+    const buffer = this.buffers.get(key);
+    if (!buffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const length = Math.min(duration, buffer.duration / rate);
+    const fade = this.ctx.createGain();
+    src.connect(fade).connect(output);
+    fade.gain.setValueAtTime(0, time);
+    fade.gain.linearRampToValueAtTime(gain, time + length * 0.12);
+    fade.gain.exponentialRampToValueAtTime(0.0001, time + length);
+    src.onended = () => { src.disconnect(); fade.disconnect(); };
+    src.playbackRate.value = rate;
+    src.start(time, Math.random() * Math.max(0, src.buffer.duration - length * rate));
+    src.stop(time + length);
+  }
+
   bed(key: Clip, output: AudioNode, gain: number, rate = 1) {
     void this.ready.get(key)?.then(() => {
       // Decode can finish with the engine already at speed. Fade in from

@@ -68,6 +68,7 @@ export interface DamageCell {
   leakPos: Vec3 | null;
 }
 
+export type ScrewContact = 'ground' | 'ice' | 'steel';
 export type DamageVisual =
   | { type: 'dent'; x: number; y: number; side: number; radius: number; depth: number }
   | { type: 'hole'; x: number; y: number; side: number; radius: number }
@@ -77,7 +78,7 @@ export type DamageVisual =
   | { type: 'scorch'; x: number; y: number; side: number; radius: number }
   | { type: 'crush'; c: Crush }
   /** One of her screws struck something solid while turning: its blades are cut back by `depth` m from the tips. */
-  | { type: 'screw'; key: 'port' | 'starboard' | 'centre'; depth: number }
+  | { type: 'screw'; material: ScrewContact; key: 'port' | 'starboard' | 'centre'; depth: number }
   | { type: 'reset' };
 
 export interface ImpactResult { dent: number; leakAdded: number; tore: boolean; seamOpened: boolean }
@@ -191,7 +192,7 @@ export class HullDamage {
   readonly field = new CrumpleField();
 
   /** A screw of hers has struck something: its blades lose their tips (drawn, and so its thrust, by whoever draws her). */
-  screwStrike(key: 'port' | 'starboard' | 'centre', depth: number) { this.emit({ type: 'screw', key, depth }); }
+  screwStrike(key: 'port' | 'starboard' | 'centre', depth: number, material: ScrewContact = 'steel') { this.emit({ type: 'screw', key, depth, material }); }
 
   private emit(v: DamageVisual) { for (const f of this.onVisual) f(v); }
 

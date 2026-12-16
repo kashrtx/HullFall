@@ -1,5 +1,5 @@
 import { playerShader } from './ship/ShipBend';
-import { machinery } from '../ship/titanic/machinery';
+import { machinery, bladeCount } from '../ship/titanic/machinery';
 import * as THREE from 'three/webgpu';
 import { color, positionLocal, select } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -78,7 +78,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     group.add(m);
     return m;
   });
-  // Screws from the machinery data [SR]: wings 3 blades Ø23.5 ft, pitch 35 ft; centre 3 blades Ø17 ft, pitch 14.5 ft.
+  // Screws from the machinery data [SR]: wings 3 blades Ø23.5 ft, pitch 35 ft; centre 3 or 4 blades Ø17 ft, pitch 14.5 ft.
   const makeProp = (spec: { x: number; y: number; z: number; diameter: number; pitch: number; blades: number }) => {
     const g = new THREE.Group();
     const R = spec.diameter / 2;
@@ -112,7 +112,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     return g;
   };
   const P = screwMounts;
-  const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp(P.centre) };
+  const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp({ ...P.centre, blades: bladeCount(p.name, 'centre') }) };
   // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 2.77 m) into the screw's
   // boss, the post swelling round it, and the opening it turns in plated all round.
   {

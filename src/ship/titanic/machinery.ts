@@ -58,3 +58,8 @@ export const machinery = {
 } as const;
 
 export type OrderKey = (typeof machinery.orders)[number]['key'];
+
+export function bladeCount(name: string, key: keyof typeof machinery.propellers) {
+  if (key === 'centre' && (name === 'RMS Olympic' || name === 'HMHS Britannic')) return 4;
+  return machinery.propellers[key].blades;
+}

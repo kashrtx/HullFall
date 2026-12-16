@@ -7,7 +7,7 @@ import { foamMap } from '../Textures';
 import type { ScrewNow } from '../Effects';
 
 /** Blades in all, points along each rope, points across it. */
-const BLADES = 9, STEPS = 44, ROWS = 3;
+const BLADES = 10, STEPS = 44, ROWS = 3;
 /** How long a tip's vortex holds together (s), and the most turns of the helix drawn. */
 const LASTS = 1.6, TURNS = 1.5;
 
@@ -67,7 +67,7 @@ export class CavitationTrails {
     S.fill(0);
     let blade = 0, any = false;
     for (const s of screws) {
-      const n = machinery.propellers[s.key].blades, first = blade;
+      const n = s.tips.length, first = blade;
       blade += n;
       if (!s.share || Math.abs(s.omega) < 0.5) continue;
       const m = frames(s.at.x).matrixWorld, omega = Math.abs(s.omega);

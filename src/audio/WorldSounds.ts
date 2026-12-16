@@ -1,3 +1,4 @@
+import type { ScrewContact } from '../sim/HullDamage';
 import { AudioEngine, Emitter, SPEED_OF_SOUND, type P3 } from './AudioEngine';
 import { Whistle } from './ShipSounds';
 import type { EnvSettings } from '../world/Environment';
@@ -24,6 +25,7 @@ const WAVES = `${import.meta.env.BASE_URL}audio/ocean-waves.mp3`;
 
 /** A sound that happens once: the most of each sounding at a time, and the least time between two starting (s). */
 const ONCE = {
+  blade: { most: 3, gap: 0.13 },
   explosion: { most: 5, gap: 0.06 }, impact: { most: 5, gap: 0.06 }, cutting: { most: 2, gap: 0.22 },
   crunch: { most: 4, gap: 0.12 }, breakup: { most: 2, gap: 0.2 }, groan: { most: 2, gap: 0.9 }, splash: { most: 4, gap: 0.1 },
 };
@@ -154,6 +156,19 @@ export class WorldSounds {
     return { em, t };
   }
 
+  blade(pos: P3, material: ScrewContact, depth: number, listener: P3) {
+    const shot = this.once('blade', pos, listener, 45, 4500, 3.6);
+    if (!shot) return;
+    const { em, t } = shot;
+    const level = clamp(0.24 + Math.sqrt(depth) * 0.29, 0.24, 0.75);
+    const clips = this.audio.recordings;
+    clips.hit('plate', em.input, t, level * 0.45, 1.4);
+    if (material === 'ice') clips.hit('fracture', em.input, t + 0.03, level, 0.83);
+    else if (material === 'ground') clips.burst('grind', em.input, t, level, 0.58, 1.45);
+    else clips.hit('strain', em.input, t + 0.06, level, 1.27);
+    clips.burst('wake', em.input, t + 0.08, level * 0.58, 0.78, 1.8);
+  }
+
   /** An envelope's gain: shut until its time (a new GainNode stands at 1 until the first time set). */
   private shut(): GainNode {
     const g = this.audio.ctx.createGain();
@@ -172,6 +187,10 @@ export class WorldSounds {
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
     this.audio.recordings.hit(material === 'ice' ? 'fracture' : material === 'wood' ? 'timber' : 'plate', em.input, t, loud * 0.61, material === 'wood' ? 0.97 : 1.16 - 0.34 * loud);
+    if (material === 'steel' && energyJ > 1e6) {
+      const bend = clamp(Math.log10(energyJ / 1e6) / 3, 0, 1);
+      this.audio.recordings.burst('strain', em.input, t + 0.09, 0.48 * bend, 1.05 - 0.35 * bend, dur * 1.2);
+    }
     const src = this.audio.noiseSource(material !== 'steel');
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = material === 'ice' ? 2500 : 1400;
     const g = this.shut();
@@ -201,6 +220,7 @@ export class WorldSounds {
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
     this.audio.recordings.hit('strain', em.input, t, k * 0.82, 1.23 - 0.33 * k);
+    this.audio.recordings.burst('grind', em.input, t + 0.32, k * 0.27, 0.52, dur * 0.72);
     const f0 = 42 + Math.random() * 30, to = f0 * (Math.random() < 0.5 ? 0.72 : 1.3);
     const body = ctx.createBiquadFilter(); body.type = 'bandpass'; body.Q.value = 5;
     body.frequency.setValueAtTime(f0 * 3.1, t); body.frequency.exponentialRampToValueAtTime(to * 2.6, t + dur);

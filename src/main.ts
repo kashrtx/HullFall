@@ -1,3 +1,4 @@
+import { screwMounts } from './render/ShipVisuals';
 import { ShipCard } from './ui/ShipCard';
 import { MudRidges } from './render/MudRidges';
 import { LAYER } from './render/Layers';
@@ -678,10 +679,14 @@ async function main() {
   toolsUi.fleet = fleet;
   // Click any ship (hers too) with no tool in hand: how she is, at a glance.
   const shipCard = new ShipCard(camera, renderer.domElement, () => [ship, ...fleet.ships], () => toolsUi.tool === 'none', () => sim.simTime);
-  ship.onScrewStrike = (key) => {
-    worldSounds.impact(ship.groupAt(9).localToWorld(new THREE.Vector3(9, 4, 0)), 2e6, 'steel', camera.position);
-    audio.caption(`[${key[0].toUpperCase() + key.slice(1)} screw strikes and loses metal]`, 2.5);
-  };
+  function listenForBlades(vessel: ShipEntity) {
+    vessel.onScrewStrike = (key, material, depth) => {
+      const { x, y, z } = screwMounts[key];
+      worldSounds.blade(vessel.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), material, depth, camera.position);
+      if (vessel === ship) audio.caption(`[${key} screw strikes ${material} and loses metal]`, 2.5);
+    };
+  }
+  listenForBlades(ship);
   rig.leftTurns = () => toolsUi.leftTurns;
   toolsUi.onToolChange = (t: ToolId) => { rig.toolActive = t !== 'none'; };
   applyVisibility();
@@ -1434,7 +1439,7 @@ async function main() {
     }
     shipSounds.update(toWorld, camera.position, camFwd, sim.paused);
     for (const s of fleet.ships) {
-      if (!trafficSounds.has(s)) trafficSounds.set(s, new ShipSounds(audio, s.phys));
+      if (!trafficSounds.has(s)) { listenForBlades(s); trafficSounds.set(s, new ShipSounds(audio, s.phys)); }
       trafficSounds.get(s)!.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, sim.paused);
     }
     shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
@@ -1453,6 +1458,7 @@ async function main() {
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
     const tel = phys.telemetry(sim.simTime);
+    music.update(night.running, tel.floodT, tel.foundered, phys.broken);
     bridge.poll();
     if (bridge.visible) bridge.update(tel.speedKn, tel.headingDeg, tel.heelDeg);
     if (uiTimer > 0.2) {

@@ -2038,10 +2038,12 @@ export class ShipPhysics {
       if (Math.abs(rpm) < 5 || pr.intact[key] <= 0 || simTime - this.screwHit[key] < 0.4) continue;
       const s = SCREWS[key], w = rotate(r, v3(s.x, s.y, s.z));
       w.x += t.x; w.y += t.y; w.z += t.z;
-      const depth = Math.max(Math.min(s.r, this.groundY(w.x, w.z) - (w.y - s.r)), this.obstacles.screwIn(w, s.r, simTime));
+      const ground = Math.min(s.r, this.groundY(w.x, w.z) - (w.y - s.r));
+      const ice = this.obstacles.screwIn(w, s.r, simTime);
+      const depth = Math.max(ground, ice);
       if (depth < 0.05) continue;
       this.screwHit[key] = simTime;
-      this.damage.screwStrike(key, depth);
+      this.damage.screwStrike(key, depth, ice > ground ? 'ice' : 'ground');
     }
   }
   private readonly screwHit = { port: -Infinity, starboard: -Infinity, centre: -Infinity };

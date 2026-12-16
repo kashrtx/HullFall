@@ -1001,26 +1001,29 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // Hospital identification lamps mounted on the outside of the promenade fascia.
   if (hospital) for (const side of [-1, 1]) {
     for (let x = 58; x < 202; x += 2.4) {
-      const y = prof.aDeckY(x) + 0.36, z = side * (prof.hb(x, y) + 0.06);
-      B.add('lampGreen', new THREE.SphereGeometry(0.115, 8, 6).translate(x, y, z));
+      const y = e.deck.A + s(xMidBoat) + 0.36, z = side * (prof.hb(x, y) + 0.06);
+      B.add('lampGreen', new THREE.SphereGeometry(0.155, 8, 6).translate(x, y, z));
     }
     for (const x of [82, 177]) {
-      const y = boatY(x) + 0.45, z = side * (prof.hb(x, e.deck.A) + 0.12);
+      const y = yBoat + 0.45, z = side * (prof.hb(x, e.deck.A) + 0.12);
       B.begin('Hospital cross');
       B.box('white', x - 1.6, x + 1.6, y - 1.6, y + 1.6, z - 0.08, z + 0.08);
-      for (const [w,h] of [[1.48,0.49],[0.49,1.48]])
-        B.box('lampRed', x - w, x + w, y - h, y + h, z - 0.11, z + 0.11);
+      B.box('lampRed', x - 0.49, x + 0.49, y - 1.48, y + 1.48, z - 0.11, z + 0.11);
+      for (const dx of [-0.985, 0.985])
+        B.box('lampRed', x + dx - 0.495, x + dx + 0.495, y - 0.49, y + 0.49, z - 0.11, z + 0.11);
       B.end();
     }
   }
   // Britannic's high gantry davits with boats stowed in tiers.
-  const gantries = [62.1, 81.7, 179.6];
+  const gantries = [12, 62.1, 81.7, 179.6];
   if (hospital) for (const x of gantries) for (const side of [-1, 1]) {
-    const z = side * (prof.hb(x, e.deck.A) - 1.6);
+    const aft = x < e.poop.xFwd;
+    const base = aft ? e.deck.B + s(xMidBoat) : yBoat;
+    const z = side * (aft ? prof.hb(x - 4.8, prof.deckY(x - 4.8)) - 1.9 : prof.hb(x, e.deck.A) - 1.6);
     B.begin('Gantry davit');
     for (const dx of [-4.8, 4.8]) {
-      const a = x + dx, foot = z - 1.75 * side, top = yBoat + 7.6;
-      B.box('white', a - 0.32, a + 0.32, yBoat, top, foot - 0.4, foot + 0.4);
+      const a = x + dx, foot = z - 1.75 * side, top = base + 7.6;
+      B.box('white', a - 0.32, a + 0.32, base, top, foot - 0.4, foot + 0.4);
       // Motor housing, winding drum and paired hoist falls.
       B.box('whitePlain', a - 0.53, a + 0.53, top - 1.5, top - 0.55, foot - 0.75, foot + 0.75);
       const drum = new THREE.CylinderGeometry(0.33, 0.33, 0.86, 16).rotateZ(Math.PI / 2);
@@ -1030,10 +1033,10 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         new THREE.Vector3(a, top + 0.4, z + side * 1.7), new THREE.Vector3(a, top, z + side * 2.5)];
       B.add('varnish', new THREE.TubeGeometry(new THREE.CatmullRomCurve3(jib), 12, 0.24, 8, false));
       bar('white', [a, top - 2.8, foot], [a, top, z + side * 2.5], 0.22);
-      for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, yBoat + 1, z + dz], 0.05);
+      for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, base + 1, z + dz], 0.05);
     }
-    for (const dy of [3.15, 4.75]) {
-      const m = new THREE.Matrix4().makeTranslation(x, yBoat + dy, z);
+    for (const dy of (aft ? [1.55, 3.15, 4.75] : [3.15, 4.75])) {
+      const m = new THREE.Matrix4().makeTranslation(x, base + dy, z);
       B.add('whitePlain', boat.hull.clone(), undefined, m);
       B.add('varnish', boat.gunwale.clone(), undefined, m);
       B.add('canvas', boat.cover.clone(), undefined, m);
