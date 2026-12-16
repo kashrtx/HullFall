@@ -314,6 +314,23 @@ export class Obstacles {
     out.x = c * x - s * z; out.y = (p.y - b.y) / b.size; out.z = s * x + c * z;
     return out;
   }
+  /**
+   * A screw of `radius` m turning at world point `p`: how far its blades reach into any ice (m; 0 clear). A mine its
+   * blades touch goes off.
+   */
+  screwIn(p: Vec3, radius: number, simTime: number): number {
+    let most = 0;
+    for (const b of this.bergs) {
+      const reach = b.shape.reach * b.size + radius;
+      if (Math.abs(p.x - b.x) > reach || Math.abs(p.z - b.z) > reach) continue;
+      // (The disc as its middle and the rim on the side nearest the berg's middle.)
+      const dx = b.x - p.x, dy = b.y - p.y, dz = b.z - p.z, l = Math.hypot(dx, dy, dz) || 1;
+      most = Math.max(most, this.depthIn(b, p) + radius, this.depthIn(b, v3(p.x + dx / l * radius, p.y + dy / l * radius, p.z + dz / l * radius)));
+    }
+    for (const m of [...this.mines]) if (Math.hypot(m.x - p.x, m.y - p.y, m.z - p.z) < radius + MINE_R + 0.3) this.blow(m, simTime);
+    return Math.min(radius, Math.max(0, most));
+  }
+
   /** How deep a world point is inside a berg (m; negative outside). */
   depthIn(b: Berg, p: Vec3) { const q = this.local(b, p, this.q); return b.shape.at(q.x, q.y, q.z) * b.size; }
   normalAt(b: Berg, p: Vec3, out: Vec3) {

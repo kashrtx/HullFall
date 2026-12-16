@@ -23,6 +23,14 @@ import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Te
 import { machinery } from './titanic/machinery';
 import { surfaceLoss } from '../sim/Cavitation';
 
+
+/** Her screws where they turn (ship frame, m) and their radius: the wing screws on their bossings, the centre one in the aperture (as drawn). */
+export const SCREW_KEYS = ['port', 'starboard', 'centre'] as const;
+export const SCREWS = {
+  port: { x: 9.1, y: 4.15, z: machinery.propellers.port.z, r: machinery.propellers.port.diameter / 2 },
+  starboard: { x: 9.1, y: 4.15, z: machinery.propellers.starboard.z, r: machinery.propellers.starboard.diameter / 2 },
+  centre: { x: machinery.propellers.centre.x, y: machinery.propellers.centre.y, z: 0, r: machinery.propellers.centre.diameter / 2 },
+};
 /** A rope/crane pull on a hull point (the Pull tool). */
 export interface Pull {
   id: number;
@@ -648,6 +656,12 @@ export class ShipPhysics {
     body.setLinvel({ x: (fx / l) * v, y: 0, z: (fz / l) * v }, true);
   }
 
+  /**
+   * Momentum given her by another ship's hull since last asked (N·s, world x and z; see ShipContact). The main
+   * thread's own reckoning, for what feels the jolt (the funnels' guys): not part of her simulated state.
+   */
+  readonly contactImpulse = { x: 0, z: 0 };
+
   /** Put her, whole and at rest, at a pose (a ship sent out by Fleet: a command, so her physics worker does it too). */
   placeAt(pos: Vec3, rot: Quat) {
     this.body.setTranslation(pos, true);
@@ -1085,6 +1099,7 @@ export class ShipPhysics {
         const P = rotate(sr, v3(L.px, L.py, L.pz));
         b.addForceAtPoint(F, { x: P.x + sp.x, y: P.y + sp.y, z: P.z + sp.z }, true);
       }
+      this.screwStrikes(sr, sp, simTime);
     }
 
     // Foundered: the highest point of every piece has gone under.
@@ -2010,6 +2025,26 @@ export class ShipPhysics {
     this.gmCache = { key, gm: hs.kb + hs.bmt - kg };
     return this.gmCache.gm;
   }
+
+  /**
+   * Her screws, turning, against what they pass through: the seabed under her stern, ice, a mine. A blade that meets
+   * rock or ice is torn back from its tip (bronze bends and breaks; Olympic lost a blade so on a wreck in 1912), and the
+   * screw runs on out of balance. (Against another ship's plating: ShipContact.)
+   */
+  private screwStrikes(r: Quat, t: Vec3, simTime: number) {
+    const pr = this.propulsion;
+    for (const key of SCREW_KEYS) {
+      const rpm = key === 'centre' ? pr.turbineRpm : pr.engines[key].rpm;
+      if (Math.abs(rpm) < 5 || pr.intact[key] <= 0 || simTime - this.screwHit[key] < 0.4) continue;
+      const s = SCREWS[key], w = rotate(r, v3(s.x, s.y, s.z));
+      w.x += t.x; w.y += t.y; w.z += t.z;
+      const depth = Math.max(Math.min(s.r, this.groundY(w.x, w.z) - (w.y - s.r)), this.obstacles.screwIn(w, s.r, simTime));
+      if (depth < 0.05) continue;
+      this.screwHit[key] = simTime;
+      this.damage.screwStrike(key, depth);
+    }
+  }
+  private readonly screwHit = { port: -Infinity, starboard: -Infinity, centre: -Infinity };
 
   telemetry(simTime: number): ShipTelemetry {
     const sg = this.main, rot = sg.body.rotation() as Quat;

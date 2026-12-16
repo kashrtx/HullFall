@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import { G } from '../core/math';
 import { ShipEntity } from '../ship/ShipEntity';
 import { titanic, liners, linerSpec, type Liner } from '../ship/titanic/particulars';
-import { contactShips } from '../sim/ShipContact';
+import { contactShips, interactShips, screwsAgainst } from '../sim/ShipContact';
 import { PhysicsHost } from '../sim/PhysicsHost';
 import { machinery } from '../ship/titanic/machinery';
 import { Effects } from '../render/Effects';
@@ -356,7 +356,12 @@ export class Fleet {
         // (Over the time since the last look, whatever the frame rate: the crushing force acts for all of it.)
         const h = Math.min(e.contactDue, 0.25);
         e.contactDue = 0;
-        for (const other of others) contactShips(other, p, time, this.impact, h);
+        for (const other of others) {
+          contactShips(other, p, time, this.impact, h);
+          // Each one's screws against the other's plating, and the water between them drawing them together.
+          screwsAgainst(other, p, time); screwsAgainst(p, other, time);
+          interactShips(other, p, h); interactShips(p, other, h);
+        }
       }
       // Her physics, on its own core, kept to the player's clock (the waves under her are the ones drawn).
       host.frame(frameDt, clock.timeScale, clock.paused, clock.simTime);

@@ -535,6 +535,35 @@ export class Fittings {
     this.release(p, g, piece, v);
   }
 
+  /**
+   * A screw (its mesh) turning into something solid: one blade, the one reaching furthest, is torn back `depth` m from
+   * its tip; struck deep enough it goes at the root. Returns whether anything came away.
+   */
+  strikeScrew(mesh: THREE.Object3D, depth: number, pieces: PieceRef[]): boolean {
+    const p = this.screws.find((o) => o.own === mesh);
+    if (!p?.screw?.share) return false;
+    this.refs = pieces;
+    const R = p.screw.spec.radius, r = R - depth;
+    let best: { g: Group; far: number; y: number; z: number } | null = null;
+    for (const g of this.groupsOf(p)) {
+      if (this.isBoss(p, g)) continue;
+      let y = 0, z = 0, far = 0;
+      for (const o of g.comps) { y += o.sum.y; z += o.sum.z; }
+      const l = Math.hypot(y, z) || 1;
+      y /= l; z /= l;
+      for (const o of g.comps) { const st = this.stride(o.key); for (let i = 0; i < o.data.length; i += st) far = Math.max(far, o.data[i + 1] * y + o.data[i + 2] * z); }
+      if (far > r + 0.05 && (!best || far > best.far)) best = { g, far, y, z };
+    }
+    if (!best) return false;
+    const m = this.partFrame(p, this.frame), g = pieceAt(pieces, m.elements[12]), piece = pieces.find((q) => q.g === g);
+    if (!piece) return false;
+    const world = new THREE.Vector3(m.elements[12], m.elements[13], m.elements[14]).applyMatrix4(g.matrixWorld);
+    const at = new THREE.Vector3(0, best.y * r, best.z * r);
+    const res: SweepResult = { cuts: [], parted: 0, screw: false };
+    this.cutScrew(best.g, { part: p, piece, entry: at.clone(), last: at.clone(), travel: 1, at, world, seen: this.sweepNo }, res, true);
+    return res.parted > 0;
+  }
+
   /** A screw's state as it has been cut. */
   screwState(mesh: THREE.Object3D) { return this.screws.find((p) => p.own === mesh)?.screw; }
 

@@ -1,3 +1,4 @@
+import { ShipCard } from './ui/ShipCard';
 import { MudRidges } from './render/MudRidges';
 import { LAYER } from './render/Layers';
 import { displayHz, measureDisplay, sawRate } from './render/DisplayRate';
@@ -675,6 +676,12 @@ async function main() {
   }
   toolsUi.listener = () => camera.position;
   toolsUi.fleet = fleet;
+  // Click any ship (hers too) with no tool in hand: how she is, at a glance.
+  const shipCard = new ShipCard(camera, renderer.domElement, () => [ship, ...fleet.ships], () => toolsUi.tool === 'none', () => sim.simTime);
+  ship.onScrewStrike = (key) => {
+    worldSounds.impact(ship.groupAt(9).localToWorld(new THREE.Vector3(9, 4, 0)), 2e6, 'steel', camera.position);
+    audio.caption(`[${key[0].toUpperCase() + key.slice(1)} screw strikes and loses metal]`, 2.5);
+  };
   rig.leftTurns = () => toolsUi.leftTurns;
   toolsUi.onToolChange = (t: ToolId) => { rig.toolActive = t !== 'none'; };
   applyVisibility();
@@ -1197,7 +1204,8 @@ async function main() {
       const q = o.group.quaternion, f = otherFwd.set(1, 0, 0).applyQuaternion(q), up = otherUp.set(0, 1, 0).applyQuaternion(q).y;
       const lv = o.phys.main.body.linvel();
       const even = THREE.MathUtils.smoothstep(up, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(f.y), 0.06, 0.16));
-      ocean.setOther(j, o.group.matrixWorld, lv.x * f.x + lv.z * f.z, even, simAdvance, o.screws());
+      const sv = otherUp.set(0, 0, 1).applyQuaternion(q);
+      ocean.setOther(j, o.group.matrixWorld, lv.x * f.x + lv.z * f.z, even, simAdvance, o.screws(), Math.hypot(lv.x, lv.z), !o.crumple.crumpled, lv.x * sv.x + lv.z * sv.z);
     }
     guard('thrown', () => tools?.updateThrown(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
@@ -1267,7 +1275,8 @@ async function main() {
       flagWind.value.set(apparent > 0.01 ? localX / apparent : -1, apparent > 0.01 ? localZ / apparent : 0, apparent, renderT);
       const upY = camUp.set(0, 1, 0).applyQuaternion(mainQ).y;
       const even = THREE.MathUtils.smoothstep(upY, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(fwdV.y), 0.06, 0.16));
-      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance, ship.screws());
+      const sideV = otherUp.set(0, 0, 1).applyQuaternion(mainQ);
+      ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance, ship.screws(), Math.hypot(lv.x, lv.z), lv.x * sideV.x + lv.z * sideV.z);
       ocean.setWind(env.settings.windSpeed, env.settings.windFromDeg + 180);
       ocean.setLight(env.keyDir, env.sun.color, env.sunLight, env.hemi.color, env.skyLight, env.night * (1 - env.settings.cloudCover));
       setWaterLight(env.keyDir, env.sun.color, env.sunLight, renderT, waves.origin);
@@ -1429,6 +1438,7 @@ async function main() {
       trafficSounds.get(s)!.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, sim.paused);
     }
     shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
+    shipCard.update(frameDt);
     worldSounds.update(frameDt, env.settings, waves.state.significantHeight, camera.position.y, music.onMenu);
 
     fpsAcc += frameDt; fpsFrames++; uiTimer += frameDt;

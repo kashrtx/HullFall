@@ -20,6 +20,18 @@ export class HullDamageView {
   private orig!: Float32Array;
   private normals!: Float32Array;
   private dents!: Float32Array;
+  /**
+   * Dents are local: only the vertices a dent moved are rewritten, and the normals only of the triangles round them.
+   * (Rewriting every vertex of the hull and recomputing all its normals took 15–25 ms a time, a stutter as a bow
+   * crunched in.) `touched` lists the vertices moved since the last upload; `all` asks for everything (a repair).
+   */
+  private touched: number[] = [];
+  private touchMark!: Uint8Array;
+  private all = false;
+  /** Triangles at each vertex (CSR: offsets, then triangle numbers), and the vertices of each triangle. */
+  private vtStart!: Uint32Array;
+  private vtList!: Uint32Array;
+  private triVerts!: Uint32Array;
   private half = 0;
   private texDirty = false;
   private geoDirty = false;
@@ -52,6 +64,19 @@ export class HullDamageView {
     this.normals = new Float32Array((g.attributes.normal as THREE.BufferAttribute).array as Float32Array);
     this.dents = new Float32Array(pos.count);
     this.half = pos.count / 2; // starboard side first, then port (HullMesh.buildHullMeshes)
+    this.touchMark = new Uint8Array(pos.count);
+    // Which triangles each vertex is in, for normals done locally.
+    const index = g.index ? (g.index.array as ArrayLike<number>) : null;
+    const nTri = Math.floor((index ? index.length : pos.count) / 3);
+    this.triVerts = new Uint32Array(nTri * 3);
+    for (let t = 0; t < nTri * 3; t++) this.triVerts[t] = index ? index[t] : t;
+    const count = new Uint32Array(pos.count + 1);
+    for (let t = 0; t < nTri * 3; t++) count[this.triVerts[t] + 1]++;
+    for (let v = 0; v < pos.count; v++) count[v + 1] += count[v];
+    this.vtStart = count;
+    this.vtList = new Uint32Array(nTri * 3);
+    const fill = count.slice(0, pos.count);
+    for (let t = 0; t < nTri * 3; t++) this.vtList[fill[this.triVerts[t]]++] = Math.floor(t / 3);
   }
 
   /** Whether the plating is cut away at (x, y) of a side, as it is drawn. */
@@ -108,7 +133,7 @@ export class HullDamageView {
         this.holed.from = this.dented.from = Infinity;
         this.holed.to = this.dented.to = -Infinity;
         this.dentVersion++;
-        if (this.dents) { this.dents.fill(0); this.geoDirty = true; }
+        if (this.dents) { this.dents.fill(0); this.geoDirty = true; this.all = true; }
         break;
       case 'hole': {
         const r = v.radius;
@@ -156,6 +181,39 @@ export class HullDamageView {
     }
   }
 
+  /** The vertices dented since last time moved, and the normals of every vertex of every triangle they are in. */
+  private local(g: THREE.BufferGeometry, pos: THREE.BufferAttribute, set: (i: number) => void) {
+    const nor = g.attributes.normal as THREE.BufferAttribute, p = pos.array as Float32Array, nn = nor.array as Float32Array;
+    const { vtStart, vtList, triVerts } = this;
+    let lo = Infinity, hi = -1;
+    const ring = new Set<number>();
+    for (const v of this.touched) {
+      set(v);
+      lo = Math.min(lo, v); hi = Math.max(hi, v);
+      for (let k = vtStart[v]; k < vtStart[v + 1]; k++) { const t = vtList[k]; ring.add(triVerts[t * 3]); ring.add(triVerts[t * 3 + 1]); ring.add(triVerts[t * 3 + 2]); }
+    }
+    if (hi < 0) return;
+    pos.clearUpdateRanges();
+    pos.addUpdateRange(lo * 3, (hi - lo + 1) * 3);
+    pos.needsUpdate = true;
+    // Each of those vertices: the sum of its triangles' (area-weighted) normals, as computeVertexNormals does.
+    let nlo = Infinity, nhi = -1;
+    for (const v of ring) {
+      let x = 0, y = 0, z = 0;
+      for (let k = vtStart[v]; k < vtStart[v + 1]; k++) {
+        const t = vtList[k], a = triVerts[t * 3] * 3, b = triVerts[t * 3 + 1] * 3, c = triVerts[t * 3 + 2] * 3;
+        const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2], wx = p[c] - p[a], wy = p[c + 1] - p[a + 1], wz = p[c + 2] - p[a + 2];
+        x += uy * wz - uz * wy; y += uz * wx - ux * wz; z += ux * wy - uy * wx;
+      }
+      const l = Math.hypot(x, y, z) || 1;
+      nn[v * 3] = x / l; nn[v * 3 + 1] = y / l; nn[v * 3 + 2] = z / l;
+      nlo = Math.min(nlo, v); nhi = Math.max(nhi, v);
+    }
+    nor.clearUpdateRanges();
+    nor.addUpdateRange(nlo * 3, (nhi - nlo + 1) * 3);
+    nor.needsUpdate = true;
+  }
+
   private dent(x: number, y: number, side: number, radius: number, depth: number) {
     if (depth < 0.01) return;
     this.dentInward(x, y, side, radius, depth * ACROSS);
@@ -169,7 +227,10 @@ export class HullDamageView {
       if (dy > reach || dy < -reach) continue;
       const w = Math.exp(-((dx * dx + dy * dy) / (radius * radius)));
       const d = depth * w;
-      if (d > this.dents[i]) { this.dents[i] = d; this.geoDirty = true; }
+      if (d > this.dents[i]) {
+        this.dents[i] = d; this.geoDirty = true;
+        if (!this.touchMark[i]) { this.touchMark[i] = 1; this.touched.push(i); }
+      }
     }
   }
 
@@ -198,13 +259,20 @@ export class HullDamageView {
       const g = this.mesh.geometry;
       const pos = g.attributes.position as THREE.BufferAttribute;
       const p = pos.array as Float32Array, o = this.orig, n = this.normals, d = this.dents;
-      for (let i = 0; i < pos.count; i++) {
+      const set = (i: number) => {
         p[i * 3] = o[i * 3] - n[i * 3] * d[i];
         p[i * 3 + 1] = o[i * 3 + 1] - n[i * 3 + 1] * d[i];
         p[i * 3 + 2] = o[i * 3 + 2] - n[i * 3 + 2] * d[i];
-      }
-      pos.needsUpdate = true;
-      g.computeVertexNormals();
+      };
+      if (this.all || !g.attributes.normal) {
+        for (let i = 0; i < pos.count; i++) set(i);
+        pos.clearUpdateRanges();
+        pos.needsUpdate = true;
+        g.computeVertexNormals();
+      } else this.local(g, pos, set);
+      for (const i of this.touched) this.touchMark[i] = 0;
+      this.touched.length = 0;
+      this.all = false;
     }
   }
 }

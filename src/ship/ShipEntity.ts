@@ -156,6 +156,15 @@ export class ShipEntity {
       xMin: this.shipX0, xMax: p.lengthBP,
     });
     { const a = this.content.getObjectByName('aerial'); if (a) this.funnels.betweenMasts.push(a); }
+    // The jolt on the funnels: blows from another ship's hull, as her change of speed (see FunnelFall.shock).
+    this.funnels.shock = () => {
+      const J = this.phys.contactImpulse;
+      let m = 0;
+      for (const s of this.phys.segments) m += s.massProps.mass;
+      const dv = { x: J.x / Math.max(1, m), z: J.z / Math.max(1, m) };
+      J.x = J.z = 0;
+      return dv;
+    };
     this.fittings = new Fittings(this.content, this.funnels, (x, y) => prof.hb(x, y), cutMaterials(vis.mats));
     this.funnels.crumple = this.fittings.crumple = this.crumple;
     const own = new Set<THREE.Object3D>();
@@ -195,8 +204,12 @@ export class ShipEntity {
     this.phys.damage.onVisual.push((v) => {
       if (v.type === 'reset') { this.funnels.reset(); this.fittings.restore(); this.crumple.reset(); }
       else if (v.type === 'crush') this.crumple.crush(v.c);
+      else if (v.type === 'screw' && this.fittings.strikeScrew(this.props[v.key].children[0], v.depth, this.pieceRefs())) this.onScrewStrike?.(v.key);
     });
   }
+
+  /** One of her screws has struck something and lost metal (for the sound and a word to the player). */
+  onScrewStrike: ((key: 'port' | 'starboard' | 'centre') => void) | null = null;
 
   /** Each screw as it is now: turning how fast, how much of it left, and where its blades' tips are. */
   screws(): ScrewNow[] {

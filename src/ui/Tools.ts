@@ -19,7 +19,7 @@ import type { Liner } from '../ship/titanic/particulars';
 export type ToolId = 'none' | 'hammer' | 'slicer' | 'explosion' | 'ice' | 'flood' | 'drain' | 'pull' | 'throw' | 'place';
 export const TOOL_ORDER: ToolId[] = ['none', 'hammer', 'slicer', 'explosion', 'ice', 'flood', 'drain', 'pull', 'throw', 'place'];
 const TOOL_INFO: Record<ToolId, { icon: string; name: string; help: string }> = {
-  none: { icon: '<path d="M4 8h3.5l2-3h5l2 3H20v11H4z"/><circle cx="12" cy="13" r="3.4"/>', name: 'Camera', help: 'No tool — drag to orbit.' },
+  none: { icon: '<path d="M4 8h3.5l2-3h5l2 3H20v11H4z"/><circle cx="12" cy="13" r="3.4"/>', name: 'Camera', help: 'No tool — drag to orbit; click any ship to see her condition.' },
   hammer: { icon: '<path d="M11 5l3-2.500 7.500 7.500L19 13zM14.500 8.500L4 19l1.500 1.500L16 10"/>', name: 'Hammer', help: 'Click the hull to strike; hold to keep hitting. Dents first, then rivet seams spring, then the plate tears. Boats, ventilators, davits and the like are knocked off; batter a funnel or mast and it comes down.' },
   slicer: { icon: '<circle cx="6" cy="6" r="2.700"/><circle cx="6" cy="18" r="2.700"/><path d="M8.300 7.500L21 17M8.300 16.500L21 7"/>', name: 'Slicer', help: 'Cuts everything the blade crosses as you drag: hull plating (across a bulkhead it opens both compartments), decks, deckhouses, boats, cranes, rails, wires, funnels, masts, the screws and the rudder. What is left hanging falls. Cut deck and both sides through and she parts there at once. Click a small fitting to snip it off.' },
   explosion: { icon: '<path d="M12 2l2 5.500L19.500 5l-2 5.500 4.500 2.700-5.200 1.300.7 6-4.700-3.500L8 21.500l-.5-6.200-5.500-.8 4.500-3.500L4 5.500l5.500 2z"/>', name: 'Explosion', help: 'Click to detonate a charge on (or off) the hull, on the deck or on a funnel or mast. Below the waterline it acts like a mine or torpedo. It dents and tears the plating, blows holes in the decks and houses, weakens the hull girder (big enough, and she breaks) and throws off whatever stands nearby.' },
@@ -41,7 +41,13 @@ const CSS = `
 #tools .bar button kbd { position: absolute; right: 4px; top: 3px; font: 10px var(--ui-font); color: var(--ui-dim); }
 #tools .bar button.on { background: rgba(224,184,90,.25); border-color: #e0b85a; color: #ffd98a; }
 #tools .opts { padding: 9px 12px; width: 240px; display: none; max-height: var(--tool-max-h, none); overflow-y: auto; scrollbar-width: thin; }
-#tools .opts.show { display: block; }
+#tools .opts.show { display: block; position: relative; }
+#tools .opts.show.folded { display: none; }
+#tools .opts .hd { position: absolute; top: 6px; display: flex; gap: 2px; right: 6px; }
+#tools .opts .hd button { margin: 0; padding: 0; width: 22px; height: 22px; line-height: 20px; font-size: 15px; background: none; border-color: transparent; color: var(--ui-dim); }
+#tools .opts .hd button:hover { color: #fff; background: var(--ui-btn); border-color: var(--ui-line); }
+#tools .opts h4 { padding-right: 50px; }
+#tools .bar button.on.folded::after { content: ''; position: absolute; left: 5px; top: 5px; width: 5px; height: 5px; border-radius: 50%; background: #e0b85a; }
 #tools .opts h4 { margin: 0 0 4px; font: 17px var(--ui-serif); color: var(--ui-brass); }
 #tools .opts p { margin: 0 0 6px; color: #b4c4cf; line-height: 1.4; }
 #tools .opts label { display: block; margin: 6px 0 2px; color: #cfdbe4; }
@@ -187,7 +193,15 @@ export class Tools {
     this.opts = this.el.querySelector('.opts')!;
     this.el.querySelector('.bar')!.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('button');
-      if (b) this.select(b.dataset.t as ToolId);
+      if (!b) return;
+      // The tool in hand, clicked again: its options folded away, or back (the tool stays in hand).
+      if (b.dataset.t === this.tool && this.tool !== 'none') this.fold(!this.folded);
+      else this.select(b.dataset.t as ToolId);
+    });
+    this.opts.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest('.hd button') as HTMLElement | null;
+      if (!b) return;
+      if (b.dataset.do === 'fold') this.fold(true); else this.select('none');
     });
     this.tooltip = document.createElement('div'); this.tooltip.id = 'tooltip'; document.body.appendChild(this.tooltip);
 
@@ -246,8 +260,17 @@ export class Tools {
 
   set visible(v: boolean) { this.el.style.display = v ? '' : 'none'; }
 
+  /** The options of the tool in hand folded away (the tool still works; click it again, or choose it, to see them). */
+  private folded = false;
+  fold(f: boolean) {
+    this.folded = f && this.tool !== 'none';
+    this.opts.classList.toggle('folded', this.folded);
+    this.el.querySelectorAll('.bar button').forEach((b) => b.classList.toggle('folded', this.folded && (b as HTMLElement).dataset.t === this.tool));
+  }
+
   select(t: ToolId) {
     if (t !== this.tool) { this.letGo(); this.shipDrag = null; this.showGhost(null); }
+    if (t !== this.tool || t === 'none') this.fold(false);
     this.tool = t;
     this.el.querySelectorAll('.bar button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.t === t));
     // With a tool, the left button is the tool (dragged with one that works by a click, or off the ship, it still
@@ -269,7 +292,7 @@ export class Tools {
     if (t === 'none') { this.opts.classList.remove('show'); return; }
     this.opts.classList.add('show');
     const info = TOOL_INFO[t];
-    this.opts.innerHTML = `<h4>${info.icon} ${info.name}</h4><p>${info.help}</p>`;
+    this.opts.innerHTML = `<div class="hd"><button data-do="fold" title="Hide these options (the tool stays in hand; click it again to see them)">–</button><button data-do="close" title="Put the tool away (0)">×</button></div><h4>${info.icon} ${info.name}</h4><p>${info.help}</p>`;
     if (t === 'place') { this.placeOpts(); return; }
     for (const p of PARAMS[t] ?? []) this.range(p, () => this.params[p.key], (v) => { this.params[p.key] = v; });
     if (t === 'pull') {

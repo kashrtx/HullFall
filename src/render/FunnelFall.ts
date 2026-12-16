@@ -16,7 +16,10 @@ import { AXIS, FunnelShape } from './FunnelShape';
  *    enough that the pressure crushes the casing;
  *  - the hull breaks close to it (the casing is torn open);
  *  - the hull tears through a little forward of it: as that part folds at the break and drops back into the sea the
- *    casing is racked and the guys part on one side, and it is whipped over aft and over the side (No. 4, 1912).
+ *    casing is racked and the guys part on one side, and it is whipped over aft and over the side (No. 4, 1912);
+ *  - the ship is jolted (another ship driven into her, or she into it): 60 t standing 20 m high on its guys is thrown
+ *    against them by the jolt at its base, and past what they can take (less the further she already lists: the guys
+ *    on the low side already carry the stack's overhanging weight) they part and it goes over the way it was thrown.
  * Each funnel's strength varies a little, so they don't all go at once.
  *
  * Once free it first pivots about its base (a rod about one end: θ'' = (3/2)(g/H) sin θ), then,
@@ -49,6 +52,8 @@ interface Funnel {
   R: THREE.Quaternion; t: THREE.Vector3;   // fallen pose: world = R·p + t, p in the ship's frame
   C: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3;   // centre of mass, velocity, spin (world)
   pivot: THREE.Vector3; prevBase: THREE.Vector3 | null;
+  /** Its base's sideways velocity last frame, and the jolt there (sideways acceleration, smoothed: m/s² and which way). */
+  prevVel: THREE.Vector3 | null; jolt: THREE.Vector3;
   cause: string;
   /** Whipped over by the fold at a break (see WHIP_LEAN). */
   whipped: boolean;
@@ -102,6 +107,13 @@ export class FunnelFall {
   readonly down: boolean[];
   /** Called where a falling funnel strikes the water. */
   surface = (_x: number, _z: number) => 0;
+  /**
+   * The change of her speed (m/s, world x and z) given by blows from outside since last asked: another ship's hull
+   * driven into her (ShipContact). The jolt on the funnels' guys is that over the frame, straight from the physics:
+   * read off the drawn pose, which is interpolated and comes in steps, it showed spikes of well over a g.
+   */
+  shock: () => { x: number; z: number } = () => ({ x: 0, z: 0 });
+  private readonly frameShock = new THREE.Vector3();
   onDeckHit?: (point: THREE.Vector3, speed: number) => void;
   onSplash: ((p: THREE.Vector3, strength: number) => void) | null = null;
   /** Called when a part is torn off (its name, the reason). */
@@ -137,7 +149,7 @@ export class FunnelFall {
         strength: (u.strength ?? 1) * (1 + 0.12 * Math.sin(i * 12.9898 + 4.1)),   // fixed per part, ±12 %
         phase: 'up' as Phase, immersed: 0,
         R: new THREE.Quaternion(), t: new THREE.Vector3(), C: new THREE.Vector3(), v: new THREE.Vector3(), w: new THREE.Vector3(),
-        pivot: new THREE.Vector3(), prevBase: null, cause: '', whipped: false,
+        pivot: new THREE.Vector3(), prevBase: null, prevVel: null, jolt: new THREE.Vector3(), cause: '', whipped: false,
         long: u.long ?? u.radius, shape: null, fold: null, folded: false, slam: 0,
       };
     });
@@ -148,6 +160,9 @@ export class FunnelFall {
   addCopies(copies: THREE.Object3D[]) {
     this.f.forEach((k, i) => { const c = copies[i]; if (!c) return; k.copies.push(c); c.visible = k.orig.visible; });
   }
+
+  /** Of one kind ('funnel', 'mast'): how many she has, and how many still stand. */
+  standing(kind: string) { let n = 0, up = 0; this.f.forEach((k, i) => { if (k.kind === kind) { n++; if (!this.down[i]) up++; } }); return { n, up }; }
 
   /** Every mast still standing (the aerial between them is up). */
   allMastsUp() { return this.f.every((k) => k.kind !== 'mast' || k.orig.visible); }
@@ -174,6 +189,7 @@ export class FunnelFall {
       for (const c of k.copies) c.visible = true;
       k.fallen.visible = false;
       k.prevBase = null;
+      k.prevVel = null; k.jolt.set(0, 0, 0);
       k.battered = 0;
       k.whipped = false;
       k.fold = null;
@@ -370,6 +386,7 @@ export class FunnelFall {
       if (k.phase === 'gone') continue;
       k.t.x -= dx; k.t.z -= dz; k.C.x -= dx; k.C.z -= dz; k.pivot.x -= dx; k.pivot.z -= dz;
       if (k.prevBase) { k.prevBase.x -= dx; k.prevBase.z -= dz; }
+      k.prevVel = null;   // (the base moved without moving: no jolt in that)
       this.place(k);
     }
   }
@@ -389,6 +406,7 @@ export class FunnelFall {
   update(dt: number, pieces: PieceRef[], breaks: number[], bed: (x: number, z: number) => number, torn: number[] = []) {
     if (dt <= 0) return;
     this.frameDt = dt;
+    { const dv = this.shock(); this.frameShock.set(dv.x / dt, 0, dv.z / dt); }
     const n = pieces.length;
     this.pieces = pieces.map((pc, i) => [pc.g, i === n - 1 ? -1e9 : pc.xa, i === 0 ? 1e9 : pc.xb]);
     for (const k of this.f) {
@@ -440,6 +458,13 @@ export class FunnelFall {
     const depth = -base.y;
     let sink = 0;
     if (k.prevBase) sink = (k.prevBase.y - base.y) / dt;
+    // The jolt at its base: the blows from outside this frame (see shock), averaged over about a third of a second, the
+    // time a 60 t stack on its guys takes to feel a load.
+    {
+      const e = 1 - Math.exp(-dt / 0.35);
+      k.jolt.x += (this.frameShock.x - k.jolt.x) * e;
+      k.jolt.z += (this.frameShock.z - k.jolt.z) * e;
+    }
     k.prevBase = (k.prevBase ?? new THREE.Vector3()).copy(base);
     const s = k.strength;
     let cause = '';
@@ -452,10 +477,18 @@ export class FunnelFall {
     else if (depth > 0.5 && tilt > 7 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
     else if (depth > 0 && sink > 3.5 * s) cause = `dragged off going down at ${sink.toFixed(1)} m/s`;
     else if (depth > 30 * s) cause = `casing crushed ${depth.toFixed(0)} m down`;
-    if (cause) this.tearOff(k, piece, cause, sink);
+    else {
+      // The jolt its guys can take: about 1.1 g for a funnel, more for a mast (heavier shrouds). Upright, a ship rammed at
+      // full speed keeps them (Olympic and HMS Hawke, 1911; Empress of Ireland; Andrea Doria). Listing, the low side's guys
+      // already hold the stack's overhanging weight: past 8° they can take less, down to 30 % of it at about 30°.
+      const jolt = Math.hypot(k.jolt.x, k.jolt.z), take = (k.kind === 'mast' ? 16 : 11) * s * Math.max(0.3, 1 - Math.max(0, tilt - 8) / 32);
+      if (jolt > take) cause = `its guys parted in the shock of the collision (${(jolt / 9.81).toFixed(2)} g${tilt > 8 ? `, listing ${tilt.toFixed(0)}°` : ''})`;
+    }
+    if (cause) this.tearOff(k, piece, cause, sink, cause.startsWith('its guys parted') ? k.jolt : null);
   }
 
-  private tearOff(k: Funnel, piece: THREE.Object3D, cause: string, sink: number) {
+  /** @param thrown the jolt that tore it off (it goes over the opposite way: its inertia carries it on as the hull is stopped). */
+  private tearOff(k: Funnel, piece: THREE.Object3D, cause: string, sink: number, thrown: THREE.Vector3 | null = null) {
     k.phase = 'hinge';
     k.cause = cause;
     this.down[k.index] = true;
@@ -469,7 +502,8 @@ export class FunnelFall {
     const lean = this.tmp2.set(axis.x, 0, axis.z);
     if (lean.lengthSq() < 1e-4) lean.set(0, 0, k.index % 2 ? 1 : -1).applyQuaternion(k.R).setY(0);
     if (k.whipped) lean.copy(WHIP_LEAN).applyQuaternion(k.R).setY(0);
-    k.w.crossVectors(UP, lean.normalize()).multiplyScalar(k.whipped ? WHIP_SPIN : 0.15);
+    if (thrown) lean.copy(thrown).negate().setY(0);
+    k.w.crossVectors(UP, lean.normalize()).multiplyScalar(k.whipped ? WHIP_SPIN : thrown ? Math.min(0.6, 0.15 + 0.03 * thrown.length()) : 0.15);
     k.orig.visible = false;
     for (const c of k.copies) c.visible = false;
     k.fallen.visible = true;

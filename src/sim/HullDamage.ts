@@ -76,6 +76,8 @@ export type DamageVisual =
   | { type: 'scrape'; ax: number; ay: number; bx: number; by: number; side: number; width: number }
   | { type: 'scorch'; x: number; y: number; side: number; radius: number }
   | { type: 'crush'; c: Crush }
+  /** One of her screws struck something solid while turning: its blades are cut back by `depth` m from the tips. */
+  | { type: 'screw'; key: 'port' | 'starboard' | 'centre'; depth: number }
   | { type: 'reset' };
 
 export interface ImpactResult { dent: number; leakAdded: number; tore: boolean; seamOpened: boolean }
@@ -187,6 +189,9 @@ export class HullDamage {
   crush(c: Crush) { this.field.crush(c); this.emit({ type: 'crush', c }); }
   /** How far her structure has been crushed so far (the same field the drawing follows; the sea floor's contact reads it). */
   readonly field = new CrumpleField();
+
+  /** A screw of hers has struck something: its blades lose their tips (drawn, and so its thrust, by whoever draws her). */
+  screwStrike(key: 'port' | 'starboard' | 'centre', depth: number) { this.emit({ type: 'screw', key, depth }); }
 
   private emit(v: DamageVisual) { for (const f of this.onVisual) f(v); }
 
