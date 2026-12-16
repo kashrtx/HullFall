@@ -12,12 +12,16 @@ You can play out a version of the 1912 night, or take her apart: slice her into 
 
 | | |
 |---|---|
-| ![Full ahead, the bow wave breaking along her black hull](docs/images/full-ahead.webp) | ![The ship and an iceberg on a calm morning sea](docs/images/iceberg.webp) |
-| **Full ahead**: 22 knots, pushing up her own bow wave | **Icebergs**, solid above the water and below it |
+| ![Full ahead, the bow wave breaking white along her plating](docs/images/full-ahead.webp) | ![Low under the counter stern, the ensign flying, her funnels mirrored in the sea](docs/images/stern.webp) |
+| **Full ahead**: 22 knots, pushing up her own bow wave | **Full size**, from the ensign at her stern to the stem |
 | ![Every porthole lit under a moonlit cloud, mirrored in the sea](docs/images/moon.webp) | ![Down by the bow at night, stern lifting, lights still burning](docs/images/sinking.webp) |
 | **Moonlight**, with the moon's real phases | **She sinks by the physics**, compartment by compartment |
-| ![Her silhouette against the setting sun, smoke drifting from her funnels](docs/images/sunset.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
-| **Any hour, any weather**, from glassy calm to hurricane | **A simulated sea** that carries her wake |
+| ![Seen from under water, the hull torn in two, the bow diving and a funnel falling away](docs/images/breakup.webp) | ![Close along her bow: plates, lap seams and rows of rivets](docs/images/riveted-hull.webp) |
+| **She breaks under her own weight**, and you can follow her down | **Riveted steel**: plates, laps and rivet rows |
+| ![The ship and an iceberg on a calm morning sea](docs/images/iceberg.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
+| **Icebergs**, solid above the water and below it | **A simulated sea** that carries her wake |
+
+![Her silhouette against the setting sun, mirrored in a calm sea](docs/images/sunset.webp)
 
 *Every picture here is straight from the game on Ultra, with no retouching.*
 
