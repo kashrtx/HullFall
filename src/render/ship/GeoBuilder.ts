@@ -252,7 +252,7 @@ function bakePaint(g: THREE.BufferGeometry, p: Paint) {
     for (let i = 0; i < n; i++) a.set(v, i * v.length);
     return new THREE.BufferAttribute(a, v.length);
   };
-  g.deleteAttribute('win');
+  if (!p.both) g.deleteAttribute('win');
   g.setAttribute('tint', fill([c.r, c.g, c.b, p.soot ?? 0]));
   g.setAttribute('finish', fill([p.rough, p.metal ?? 0, p.spill ? -1 : p.day ?? 0, p.night ?? 0]));
   g.setAttribute('glow', fill([e.r, e.g, e.b]));

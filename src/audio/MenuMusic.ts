@@ -18,6 +18,10 @@ type Screen = 'loading' | 'main';
  * its music was heard in the game being played.
  */
 export class MenuMusic {
+  private readonly score = new Audio();
+  private readonly scoreGain: GainNode;
+  private scoreOn = false;
+  private scoreTimer = 0;
   private readonly el = new Audio();
   private readonly gain: GainNode;
   private readonly screens = new Set<Screen>();
@@ -26,6 +30,12 @@ export class MenuMusic {
 
   constructor(private audio: AudioEngine) {
     const el = this.el, ctx = audio.ctx;
+    this.score.preload = 'none';
+    this.score.loop = true;
+    this.score.src = import.meta.env.BASE_URL + 'music/north-atlantic.mp3';
+    this.scoreGain = ctx.createGain();
+    this.scoreGain.gain.value = 0;
+    ctx.createMediaElementSource(this.score).connect(this.scoreGain).connect(audio.music);
     el.preload = 'none';
     el.loop = true;             // (it fades to nothing at its end and up from nothing at its start)
     el.src = TRACK;
@@ -36,7 +46,7 @@ export class MenuMusic {
     // Browsers start sound only after a click or a key; until then the context stands still.
     ctx.addEventListener('statechange', () => this.sync());
     // (And again at each, should the browser have refused it the last time.)
-    for (const e of ['pointerup', 'keyup']) window.addEventListener(e, () => { if (this.screens.size) this.sync(); });
+    for (const e of ['pointerup', 'keyup']) window.addEventListener(e, () => { this.sync(); });
     settings.onChange(() => this.sync(), false);
     for (const e of ['focus', 'blur']) window.addEventListener(e, () => this.sync());
     document.addEventListener('visibilitychange', () => this.sync());
@@ -55,6 +65,14 @@ export class MenuMusic {
 
   private sync() {
     const d = settings.data.audio;
+    const playScore = !this.onMenu && this.inUse && d.music > 0 && d.master > 0 && this.audio.running;
+    if (playScore !== this.scoreOn) {
+      this.scoreOn = playScore;
+      window.clearTimeout(this.scoreTimer);
+      this.scoreGain.gain.setTargetAtTime(playScore ? 0.24 : 0, this.audio.ctx.currentTime, playScore ? 2 : 0.18);
+      if (playScore) void this.score.play().catch(() => { this.scoreOn = false; });
+      else this.scoreTimer = window.setTimeout(() => this.score.pause(), 1100);
+    }
     if (this.screens.size && this.inUse && d.music > 0 && d.master > 0 && this.audio.running && !this.el.error) this.start();
     else this.stop();
   }

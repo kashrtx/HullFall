@@ -30,6 +30,9 @@ function eventLoop(ctx: BaseAudioContext, src: AudioBuffer, secs: number, gap: r
  * little over the open sea and the smoke is inaudible. Both are put away on the menus, which have their own sound.
  */
 export class ShipAmbience {
+  private readonly surf: Emitter;
+  private nextShore = 0;
+  private nextCreak = 0;
   private readonly laps: Emitter[] = [];
   private readonly funnels: { em: Emitter; index: number; x: number }[] = [];
 
@@ -39,6 +42,8 @@ export class ShipAmbience {
    */
   constructor(private readonly audio: AudioEngine, private readonly phys: ShipPhysics, waves: Promise<AudioBuffer | null>, private readonly funnelDown: readonly boolean[]) {
     const a = audio, ctx = a.ctx;
+    this.surf = new Emitter(a, 'ambience', { refDistance: 85, rolloff: 1, maxDistance: 800 });
+    a.recordings.bed('wake', this.surf.input, 0.32, 0.79);
     const play = (em: Emitter, buf: AudioBuffer, rate: number, low: number, high: number) => {
       const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = low;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = high;
@@ -69,6 +74,30 @@ export class ShipAmbience {
     const ph = this.phys, pr = ph.propulsion;
     // (Both are sounds of the air: left behind within a few metres on the way down.)
     const heard = onMenu ? 0 : Math.exp(Math.min(0, ear.y) / 4);
+
+    // Probe the shoreline twice a second, independent of frame rate.
+    const t = this.audio.ctx.currentTime;
+    if (t >= this.nextShore) {
+      this.nextShore = t + 0.5;
+      let shore: P3 | undefined;
+      for (const r of [30, 95, 210]) {
+        for (let j = 0; j < 12; j++) {
+          const x = ear.x + r * Math.cos(j * Math.PI / 6), z = ear.z + r * Math.sin(j * Math.PI / 6);
+          if (ph.groundY(x, z) > -2) { shore = { x, y: 0, z }; break; }
+        }
+        if (shore) break;
+      }
+      if (shore) this.surf.setPosition(shore);
+      this.surf.setLevel(shore ? heard * 0.65 : 0, 0.65);
+    }
+    if (!paused && !onMenu && t >= this.nextCreak) {
+      this.nextCreak = t + 8 + Math.random() * 17;
+      const em = new Emitter(this.audio, 'ambience', { refDistance: 33, maxDistance: 700, rolloff: 1 });
+      em.setPosition(toWorld(50 + Math.random() * 140, 22, 0));
+      em.setLevel(0.095 * heard);
+      this.audio.recordings.hit('strain', em.input, t, 1, 1.2 + Math.random() * 0.65);
+      setTimeout(() => em.dispose(), 5000);
+    }
 
     // Where she is at the surface, as near the ear as that gets (a piece gone under has no waterline).
     const v = ph.body.linvel(), making = clamp(Math.hypot(v.x, v.z) / 6, 0, 1);

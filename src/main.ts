@@ -7,7 +7,7 @@ import { G } from './core/math';
 import { WaveField, seaStateLabel } from './world/Waves';
 import { Ocean } from './world/Ocean';
 import { SinkingFx } from './render/SinkingFx';
-import { darkness, mainCameraAbove, shipLights } from './render/ship/ShipMaterials';
+import { flagWind, darkness, mainCameraAbove, shipLights } from './render/ship/ShipMaterials';
 import { Environment } from './world/Environment';
 import { loading } from './ui/LoadingScreen';
 import { setWaterLight } from './world/WaterLight';
@@ -457,7 +457,9 @@ async function main() {
   ship.onReset.push(() => { effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
-  ship.funnels.onSplash = (p, k) => { effects.airBurst(p, k); worldSounds.splash(p, k / 3, camera.position); };
+  ship.funnels.surface = (x, z) => waves.height(x, z, host.renderTime());
+  ship.funnels.onDeckHit = (p, speed) => worldSounds.impact(p, 30000 * speed * speed, "steel", camera.position);
+  ship.funnels.onSplash = (p, k) => { effects.splash(p, k * 1.65); worldSounds.splash(p, k / 3, camera.position); };
   ship.fittings.debris.onSplash = (p, k) => { effects.splash(p, k); worldSounds.splash(p, k / 5, camera.position); };
   ship.fittings.debris.waterY = (x, z) => waves.height(x, z, host.renderTime());
   effects.screws = () => ship.screws();
@@ -1068,6 +1070,12 @@ async function main() {
       // The sea's own response to the ship (bow wave, hull wash, wake), the wind sea and the light.
       const mainPiece = phys.main, lv = mainPiece.body.linvel(), mainQ = ship.groupAt((mainPiece.xa + mainPiece.xb) / 2).quaternion;
       const fwdV = shipFwd.set(1, 0, 0).applyQuaternion(mainQ);
+      const windAngle = env.settings.windFromDeg * Math.PI / 180;
+      const wx = -Math.cos(windAngle) * env.settings.windSpeed - lv.x;
+      const wz = -Math.sin(windAngle) * env.settings.windSpeed - lv.z;
+      const localX = wx * fwdV.x + wz * fwdV.z, localZ = wz * fwdV.x - wx * fwdV.z;
+      const apparent = Math.hypot(localX, localZ);
+      flagWind.value.set(apparent > 0.01 ? localX / apparent : -1, apparent > 0.01 ? localZ / apparent : 0, apparent, renderT);
       const upY = camUp.set(0, 1, 0).applyQuaternion(mainQ).y;
       const even = THREE.MathUtils.smoothstep(upY, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(fwdV.y), 0.06, 0.16));
       ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance, ship.screws());

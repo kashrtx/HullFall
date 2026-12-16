@@ -115,7 +115,15 @@ export class ShipEntity {
     const prof = this.phys.profile, ex = prof.ex, bd = ex.boatDeck;
     this.funnels = new FunnelFall(vis.funnels, {
       // Over the superstructure the boat deck is the top (full width); elsewhere the weather deck.
-      deckTop: (x) => (x >= bd.xAft && x <= bd.xFwd ? prof.boatDeckY(x) : Math.max(prof.deckY(x), prof.topY(x) - 1)),
+      deckTop: (x, z) => {
+        if (x < bd.xAft || x > bd.xFwd) return Math.max(prof.deckY(x), prof.topY(x) - 1);
+        let height = 0;
+        for (const house of ex.houses) {
+          if (z !== undefined && x >= house.x0 && x <= house.x1 && Math.abs(z - house.zOff) <= house.halfWidth)
+            height = Math.max(height, house.height);
+        }
+        return prof.boatDeckY(x) + height;
+      },
       halfBreadth: (x, y) => prof.hb(x, y),
       xMin: this.shipX0, xMax: p.lengthBP,
     });

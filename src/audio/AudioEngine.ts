@@ -1,3 +1,4 @@
+import { Recordings } from './Recordings';
 import { settings, type SettingsData } from '../ui/Settings';
 
 export type AudioGroup = 'engines' | 'water' | 'collisions' | 'horns' | 'ambience' | 'people' | 'ui';
@@ -8,8 +9,7 @@ export interface P3 { x: number; y: number; z: number }
 /**
  * Web Audio graph:  sources → panner → [delay] → group gain → master → underwater low-pass → limiter → out.
  *                   music → its own volume → limiter (not of the world: never muffled by the sea, nor turned down with it).
- * Everything is synthesised, from noise buffers shaped by filters and envelopes, but for two recordings: the menus'
- * music (MenuMusic) and the sea's waves (WorldSounds).
+ * Recordings layer over live machinery, whistle and pressure envelopes.
  * Audio starts only after a user gesture (browser autoplay rules).
  */
 /**
@@ -20,6 +20,7 @@ export interface P3 { x: number; y: number; z: number }
 const TRIM: Record<AudioGroup, number> = { engines: 3.4, water: 2.8, ambience: 2.5, collisions: 1.25, horns: 1.15, people: 1, ui: 1 };
 
 export class AudioEngine {
+  readonly recordings: Recordings;
   readonly ctx: AudioContext;
   readonly master: GainNode;
   readonly underwater: BiquadFilterNode;
@@ -39,6 +40,7 @@ export class AudioEngine {
     // (48 kHz whatever the device runs at: nothing here reaches higher, and at 96 kHz every panner and filter costs
     // twice. A little more buffer, so that a busy moment is not a dropout.)
     this.ctx = new AudioContext({ latencyHint: 'balanced', sampleRate: 48000 });
+    this.recordings = new Recordings(this.ctx);
     this.limiter = this.ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -6;
     this.limiter.knee.value = 6;

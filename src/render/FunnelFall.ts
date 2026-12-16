@@ -45,6 +45,7 @@ interface Funnel {
   /** Energy taken from hammer blows so far (J). */
   battered: number;
   phase: Phase;
+  immersed: number;
   R: THREE.Quaternion; t: THREE.Vector3;   // fallen pose: world = R·p + t, p in the ship's frame
   C: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3;   // centre of mass, velocity, spin (world)
   pivot: THREE.Vector3; prevBase: THREE.Vector3 | null;
@@ -76,7 +77,7 @@ export function pieceAt(pieces: PieceRef[], x: number): THREE.Object3D {
 /** The ship's solid shape for collisions, in her own frame. */
 export interface ShipShape {
   /** Height of the top surface (deck, boat deck over the superstructure) at x. */
-  deckTop(x: number): number;
+  deckTop(x: number, z?: number): number;
   /** Half breadth at x, y. */
   halfBreadth(x: number, y: number): number;
   xMin: number; xMax: number;
@@ -100,6 +101,8 @@ export class FunnelFall {
   /** Which funnels are down (smoke stops, etc.). */
   readonly down: boolean[];
   /** Called where a falling funnel strikes the water. */
+  surface = (_x: number, _z: number) => 0;
+  onDeckHit?: (point: THREE.Vector3, speed: number) => void;
   onSplash: ((p: THREE.Vector3, strength: number) => void) | null = null;
   /** Called when a part is torn off (its name, the reason). */
   onFall: ((label: string, cause: string) => void) | null = null;
@@ -132,7 +135,7 @@ export class FunnelFall {
         index: i, orig, copies: [], fallen, x: u.x, baseY: u.baseY, height: u.height,
         radius: u.radius, label: u.label, kind: u.kind, battered: 0,
         strength: (u.strength ?? 1) * (1 + 0.12 * Math.sin(i * 12.9898 + 4.1)),   // fixed per part, ±12 %
-        phase: 'up' as Phase,
+        phase: 'up' as Phase, immersed: 0,
         R: new THREE.Quaternion(), t: new THREE.Vector3(), C: new THREE.Vector3(), v: new THREE.Vector3(), w: new THREE.Vector3(),
         pivot: new THREE.Vector3(), prevBase: null, cause: '', whipped: false,
         long: u.long ?? u.radius, shape: null, fold: null, folded: false, slam: 0,
@@ -166,7 +169,7 @@ export class FunnelFall {
 
   reset() {
     for (const k of this.f) {
-      k.phase = 'up';
+      k.phase = 'up'; k.immersed = 0;
       k.orig.visible = true;
       for (const c of k.copies) c.visible = true;
       k.fallen.visible = false;
@@ -321,6 +324,7 @@ export class FunnelFall {
   private land(k: Funnel, at: THREE.Vector3, n: THREE.Vector3, speed: number, s: number) {
     if (k.kind !== 'funnel' || k.slam > 0 || speed < 4) return;
     k.slam = 0.35;
+    this.onDeckHit?.(at.clone().addScaledVector(n, -k.radius), speed);
     const inv = k.R.clone().invert(), dir = n.clone().applyQuaternion(inv).normalize(), p = at.clone().sub(k.t).applyQuaternion(inv);
     // (F = 2.5 MN over a third of its weight.)
     this.dent(k.index, p.addScaledVector(dir, -k.radius), dir, 0.8 * k.radius, Math.min(1.3 * k.radius, (0.5 * 2e4 * speed * speed) / 2.5e6));
@@ -396,11 +400,36 @@ export class FunnelFall {
         const n = Math.min(240, Math.ceil(dt / (1 / 120)));
         const h = dt / n;
         for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) this.step(k, h, piece, bed(k.C.x, k.C.z));
+        this.waterEntry(k);
         this.place(k);
       }
     }
     for (const [g] of this.pieces) (this.prevM.get(g) ?? this.prevM.set(g, new THREE.Matrix4()).get(g)!).copy(g.matrixWorld);
   }
+  // Test the two rims and waist once per frame, outside the 120 Hz contact solver.
+  // A bit per station suppresses repeated bursts while bobbing in a wave.
+  private waterEntry(k: Funnel) {
+    if (!this.onSplash || k.immersed === 7 || k.C.y > k.height + 12) return;
+    const p = this.tmp, axis = this.tmp2.copy(UP).applyQuaternion(k.R);
+    const reach = k.radius * Math.sqrt(Math.max(0, 1 - axis.y ** 2));
+    for (let j = 0; j < 3; j++) {
+      if (k.immersed & (1 << j)) continue;
+      const h = k.height * j / 2;
+      if (j === 1) p.copy(k.C);
+      else {
+        if (k.shape) p.copy(k.shape.axis[j ? SAMPLES.length - 1 : 0]);
+        else p.set(k.x - Math.tan(k.orig.userData.rake ?? 0) * h, k.baseY + h, 0);
+        p.applyQuaternion(k.R).add(k.t);
+      }
+      const surface = this.surface(p.x, p.z);
+      if (p.y - reach > surface) continue;
+      k.immersed |= 1 << j;
+      const speed = -k.v.y - k.w.z * (p.x - k.C.x) + k.w.x * (p.z - k.C.z);
+      if (p.y + reach >= surface - 3 && speed > 0.15)
+        this.onSplash(p.clone().setY(surface), Math.min(3, (0.48 + speed / 6) * Math.min(1, k.radius / 2)));
+    }
+  }
+
   private frameDt = 1 / 60;
   private pieces: [THREE.Object3D, number, number][] = [];
 
@@ -481,7 +510,7 @@ export class FunnelFall {
       return;
     }
     // Free: gravity, drag in water, splash at the surface, rest on the seabed.
-    const wasDry = !wet;
+
     k.v.y -= g * h;
     if (wet) { k.v.multiplyScalar(Math.exp(-0.8 * h)); k.w.multiplyScalar(Math.exp(-1.0 * h)); }
     else k.w.multiplyScalar(Math.exp(-0.05 * h));
@@ -489,7 +518,6 @@ export class FunnelFall {
     k.C.add(dC); k.t.add(dC);
     this.rotate(k, h, k.C);
     this.collide(k);
-    if (wasDry && k.C.y < 0 && this.onSplash) this.onSplash(k.C.clone().setY(0), Math.min(3, 1 + Math.abs(k.v.y) / 6));
     // On the bottom: settle once its axis is near level or it has stopped.
     if (k.C.y < seabedY + k.radius + 0.9) {
       const lift = seabedY + k.radius + 0.9 - k.C.y;
@@ -507,7 +535,8 @@ export class FunnelFall {
    */
   private collide(k: Funnel) {
     const sh = this.shape, H = k.height, invI = 12 / (H * H), RADIUS = k.radius;
-    const axisW = new THREE.Vector3(0, 1, 0).applyQuaternion(k.R);   // its axis (ship-frame y at release)
+    const rake = Math.tan(k.orig.userData.rake ?? 0);
+    const axisW = new THREE.Vector3(-rake, 1, 0).applyQuaternion(k.R);   // its axis (ship-frame y at release)
     const pw = new THREE.Vector3(), pl = new THREE.Vector3(), n = new THREE.Vector3(), r = new THREE.Vector3();
     const vp = new THREE.Vector3(), vs = new THREE.Vector3(), rn = new THREE.Vector3(), vt = new THREE.Vector3();
     const push = new THREE.Vector3();
@@ -528,7 +557,7 @@ export class FunnelFall {
         else pw.copy(base).addScaledVector(axisW, H * s);
         pl.copy(pw).applyMatrix4(this.inv);
         if (pl.x < Math.max(x0, sh.xMin) || pl.x > Math.min(x1, sh.xMax)) continue;
-        const top = sh.deckTop(pl.x);
+        const top = sh.deckTop(pl.x, pl.z);
         const yLow = pl.y - ey;
         if (yLow >= top || pl.y < -2) continue;
         const hb = sh.halfBreadth(pl.x, Math.min(pl.y, top));

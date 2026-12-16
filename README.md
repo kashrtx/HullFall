@@ -102,7 +102,7 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Screws:** each makes its own wash, wake and tip-vortex bubbles while it turns and has blades to do it with. The slicer takes them off blade by blade (across the boss, the whole screw). One torn and still driven fast shakes out of balance and throws its blades.
 - **Music:** "The Titanic Curse" plays softly, with waves breaking under it, on the loading screen and the main menu (Play or Continue), and nowhere else. Its volume is on the menu and under Settings → Audio.
 - **Ambience:** the open sea swells and draws back even in a flat calm, waves wash along her side as you come near, and right by a funnel you can just hear its smoke breathe. Under water the sea is muffled overhead and fades as you go down.
-- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. Steel groans as the hull nears its limit and crashes as it parts; funnels and wreckage hit the sea with a splash. The whistle needs steam: it weakens as the boilers die and is silent once they are cold or it is under water. All made in code (the menus' music and the sea's waves are the only recordings). The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
+- **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. Steel groans as the hull nears its limit and crashes as it parts; funnels and wreckage hit the sea with a splash. The whistle needs steam: it weakens as the boilers die and is silent once they are cold or it is under water. Recorded layers follow the ship’s motion and damage. The original piano and strings score “North Atlantic” fades in during play. The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
 
 ## Controls
 
@@ -217,5 +217,6 @@ Hullfall is a fan-made game. It is not affiliated with or endorsed by any compan
 Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
 
 The menu music in `public/music/` mixes "The Titanic Curse" (no copyright) with a public-domain (CC0) recording of waves, which is also the sea's ambience (`public/audio/`). Neither needs a credit, and neither is claimed under this project's license.
+The gameplay score uses [sampled instruments and recorded effects](public/audio/CREDITS.txt). The credits list the sources, changes and licenses.
 
 The libraries it uses keep their own licenses: three.js and Tweakpane (MIT), Rapier (Apache 2.0).

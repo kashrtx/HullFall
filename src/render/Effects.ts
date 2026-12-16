@@ -440,9 +440,15 @@ export class Effects {
   }
 
   /** Something falling into the sea: a crown of spray and a patch of foam of its own size, soon gone. */
+  private splashBudget = 280;
   splash(p: THREE.Vector3, strength: number) {
+    strength = Math.min(6, Math.max(0, strength));
+    if (this.splashBudget <= 0 || !strength) return;
+    const cost = Math.ceil((7 + 19 * strength) * this.particleScale);
+    const fraction = Math.min(1, this.splashBudget / Math.max(cost, 1));
+    this.splashBudget -= cost;
     this.onDisturb?.(p.x, p.z, 2 + 1.5 * strength, -Math.min(1.5, 0.35 * strength));
-    const R = () => Math.random() - 0.5, s = strength, n = this.particleScale;
+    const R = () => Math.random() - 0.5, s = strength, n = this.particleScale * fraction;
     for (let i = (5 + 14 * s) * n; i > 0; i--) {
       this.spray.emit(p.x + R() * 2 * s, p.y + 0.2, p.z + R() * 2 * s, R() * 4 * s, (3 + 7 * Math.random()) * Math.sqrt(s), R() * 4 * s,
         0.9 + Math.random() * 1.2, 0.35 + s * 0.5, 0.5 + s * 0.4, 0.7);
@@ -691,6 +697,7 @@ export class Effects {
     this.bowFoam.update(dt, (t) => (t < 0.03 ? t / 0.03 : Math.pow(1 - t, 0.9)), surf, 0.35, { x: 0, z: 0 });
     this.foam.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.6)), surf, 0.25, { x: 0, z: 0 });
 
+    this.splashBudget = 280;
     // ---- Funnel smoke (funnels 1–3) ----
     const wd = (wind.fromDeg * Math.PI) / 180;
     const windV = { x: -Math.cos(wd) * wind.speed, z: -Math.sin(wd) * wind.speed };

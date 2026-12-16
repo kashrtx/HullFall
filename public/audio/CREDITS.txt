@@ -1,0 +1,16 @@
+HullFall — North Atlantic
+Original gameplay composition in D minor for sampled piano, cello and violin.
+Performed with retuned, layered and spatially mixed instrument samples from
+N. Brosowsky's Tone.js instrument collection
+https://github.com/nbrosowsky/tonejs-instruments (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+
+Edited effects include the existing ocean-waves recording and CC0 recordings
+sourced through https://github.com/luanti-org/minetest_game/tree/master/mods
+Water by Yuval https://freesound.org/s/197023/
+Bubbling by Halion https://freesound.org/s/17785/
+Impact by steveygos93 https://freesound.org/s/80401/
+Metal by Iwan Gabovitch (qubodup) and Ogrebane
+https://opengameart.org/content/wood-and-metal-sound-effects-volume-2
+https://creativecommons.org/publicdomain/zero/1.0/
+These were re-pitched, filtered, layered and reverberated for this mix.

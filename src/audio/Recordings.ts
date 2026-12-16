@@ -1,0 +1,43 @@
+const clips = ['plate', 'strain', 'fracture', 'blast', 'stroke', 'grind', 'gust', 'foam', 'inrush', 'wake', 'breaker'] as const;
+type Clip = typeof clips[number];
+
+/** Decode once per mixer. One-shots share the existing propagation, voice budget and spatial bus. */
+export class Recordings {
+  private buffers = new Map<Clip, AudioBuffer>();
+  private ready = new Map<Clip, Promise<void>>();
+
+  constructor(private ctx: AudioContext) {
+    for (const key of clips) {
+      this.ready.set(key, fetch(import.meta.env.BASE_URL + 'audio/' + key + '.mp3')
+        .then(response => response.arrayBuffer())
+        .then(data => ctx.decodeAudioData(data))
+        .then(buffer => { this.buffers.set(key, buffer); })
+        .catch(() => console.warn('Using fallback audio for', key)));
+    }
+  }
+
+  private source(key: Clip, output: AudioNode, gain: number, rate: number) {
+    const buffer = this.buffers.get(key);
+    if (!buffer) return;
+    const src = this.ctx.createBufferSource(), level = this.ctx.createGain();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+    level.gain.value = gain;
+    src.connect(level).connect(output);
+    src.onended = () => { src.disconnect(); level.disconnect(); };
+    return src;
+  }
+
+  hit(key: Clip, output: AudioNode, time: number, gain: number, rate = 1) {
+    this.source(key, output, gain, rate * (0.93 + Math.random() * 0.14))?.start(time);
+  }
+
+  bed(key: Clip, output: AudioNode, gain: number, rate = 1) {
+    void this.ready.get(key)?.then(() => {
+      const src = this.source(key, output, gain, rate);
+      if (!src) return;
+      src.loop = true;
+      src.start(0, Math.random() * src.buffer!.duration);
+    });
+  }
+}

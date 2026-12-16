@@ -23,6 +23,7 @@ export class ShipSounds {
   private turbine: { em: Emitter; osc: OscillatorNode[]; roar: AudioBufferSourceNode; filt: BiquadFilterNode };
   private screws: { em: Emitter; lfo: OscillatorNode; lfoGain: GainNode; filt: BiquadFilterNode; churn: BiquadFilterNode };
   private swell = Math.random() * 10;
+  private lastAudioTime = 0;
   private bow: Emitter[] = [];
   private wash: Emitter;
   private flood: { em: Emitter; filt: BiquadFilterNode; air: GainNode } | null = null;
@@ -77,6 +78,8 @@ export class ShipSounds {
       const bub = ctx.createBiquadFilter(); bub.type = 'lowpass'; bub.frequency.value = 900;
       const bg = ctx.createGain(); bg.gain.value = 0.22;
       audio.loop(audio.sparse(50, 25, 420)).connect(bub).connect(bg).connect(synth);
+      audio.recordings.bed('foam', em.input, 0.25);
+      audio.recordings.bed('wake', em.input, 0.23, 0.64);
       this.screws = { em, lfo, lfoGain, filt, churn };
     }
     // Bow wave (one per side) and hull wash amidships
@@ -93,6 +96,7 @@ export class ShipSounds {
       const rg = ctx.createGain(); rg.gain.value = 0.4;
       audio.noiseSource(true, 0.9).connect(rush).connect(rg).connect(synth);
 
+      audio.recordings.bed('wake', em.input, 0.55, i ? 1.13 : 0.93);
       this.bow.push(em);
     }
     {
@@ -100,6 +104,7 @@ export class ShipSounds {
       const src = audio.noiseSource(true, 1.4);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
       src.connect(lp).connect(this.wash.input);
+      audio.recordings.bed('inrush', this.wash.input, 0.26, 0.78);
     }
     this.whistle = new Whistle(audio);
   }
@@ -190,7 +195,8 @@ export class ShipSounds {
     // Bow wave & wash
     const sp = clamp(speed / 11, 0, 1.4);
     // It swells and falls as she meets the sea, one side then the other.
-    this.swell += 0.016 * (1 + sp);
+    this.swell += Math.min(0.2, ctx.currentTime - this.lastAudioTime) * (1 + sp) * live;
+    this.lastAudioTime = ctx.currentTime;
     const bowLevel = sp * (0.35 + 0.65 * sp) * 0.4 * live * underSea;
     for (let i = 0; i < 2; i++) {
       this.bow[i].setPosition(toWorld(ph.p.lengthBP - 4, 10.5, i ? 9 : -9));
@@ -237,6 +243,8 @@ export class ShipSounds {
   private makeFlood() {
     const a = this.audio, ctx = a.ctx, em = new Emitter(a, 'water', { refDistance: 15, rolloff: 1.4, maxDistance: 1500 });
     const filt = ctx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 600;
+    a.recordings.bed('inrush', em.input, 0.5);
+    a.recordings.bed('foam', em.input, 0.16, 0.85);
     const sgn = ctx.createGain(); sgn.gain.value = 0.35;
     a.noiseSource(false, 1).connect(filt).connect(sgn).connect(em.input);
     const bg = ctx.createGain(); bg.gain.value = 0.6;
@@ -261,6 +269,7 @@ export class ShipSounds {
     const a = this.audio, ctx = a.ctx, em = new Emitter(a, 'water', { refDistance: 12, rolloff: 1.4, maxDistance: 1500 });
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 600; bp.Q.value = 0.4;
     a.noiseSource(false, 0.9).connect(bp).connect(em.input);
+    a.recordings.bed('inrush', em.input, 0.47, 0.73);
     // The fall landing on the water below: heavy splashing.
     const sl = ctx.createBiquadFilter(); sl.type = 'lowpass'; sl.frequency.value = 900;
     const sg = ctx.createGain(); sg.gain.value = 0.4;
@@ -272,6 +281,7 @@ export class ShipSounds {
   private chuff(em: Emitter, t: number, amp: number, rpm: number) {
     const ctx = this.audio.ctx;
     const src = ctx.createBufferSource();
+    this.audio.recordings.hit('stroke', em.input, t, amp * 0.23, 0.78 + rpm * 0.003);
     src.buffer = this.audio.noise;
     const bp = ctx.createBiquadFilter(); bp.type = 'lowpass'; bp.frequency.value = 380 + rpm * 1.5;
     const g = ctx.createGain();
@@ -308,7 +318,9 @@ export class Whistle {
     const n = 8, re = new Float32Array(n), im = new Float32Array(n);
     [0, 1, 0.42, 0.2, 0.11, 0.06, 0.03, 0.015].forEach((v, k) => { im[k] = v; });
     const wave = ctx.createPeriodicWave(re, im, { disableNormalization: false });
-    const mix = ctx.createGain(); mix.gain.value = 1;
+    const mix = ctx.createGain(); mix.gain.value = 0.85;
+    // Air over each whistle bell excites a slightly different resonance.
+    audio.recordings.bed('gust', this.breathGate, 0.35, 1.7);
     // Steam is never quite steady: the pitch wanders a little, slowly, and flutters as the jet churns.
     const wander = audio.noiseSource(true, 0.02);
     freqs.forEach((f, i) => {
@@ -320,6 +332,10 @@ export class Whistle {
       vib.connect(vg).connect(o.frequency); vib.start();
       // The biggest bell speaks loudest.
       const g = ctx.createGain(); g.gain.value = [0.34, 0.27, 0.22][i] ?? 0.2;
+      const pressure = ctx.createBiquadFilter();
+      pressure.type = 'bandpass'; pressure.frequency.value = f * 3; pressure.Q.value = 11;
+      audio.recordings.bed('gust', pressure, 0.9, 1.1 + i * 0.32);
+      pressure.connect(g);
       o.connect(g).connect(mix); o.start();
       this.oscs.push(o);
       // Each bell also rings with the steam rushing over its lip: noise focused on its note.

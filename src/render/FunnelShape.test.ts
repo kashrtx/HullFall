@@ -59,3 +59,15 @@ describe('a funnel is a thin tube', () => {
     expect(s.f.isUp(0) && !s.f.down[0]).toBe(true);
   });
 });
+
+it('places entry splashes on the local surface and bounds repeat bursts', () => {
+  const { f, ship, run } = make();
+  const hits: THREE.Vector3[] = [];
+  f.surface = () => 1.4;
+  f.onSplash = p => hits.push(p);
+  f.knock(0, ship, v(0, 3, -16), 'test');
+  run(8);
+  expect(hits.length).toBeGreaterThan(0);
+  expect(hits.length).toBeLessThanOrEqual(3);
+  for (const p of hits) expect(p.y).toBe(1.4);
+});

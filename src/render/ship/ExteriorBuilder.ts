@@ -359,16 +359,20 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         B.cylinder('white', x, z, yBb(x), top(x), 0.065);
       }
     }
-    // A-deck storey front, inset deep under the boat deck: nine windows (reference render).
+    // A-deck storey front, inset deep under the boat deck: ten divided lights under the bridge.
     {
       const xa = xE - bd.aInset + 0.03, wa = prof.hb(xa, e.deck.A) - promWidth;
       const yBt = boatY(xa), yA = prof.aDeckY(xa);
       B.begin('A deck house front');
       B.panel('whiteShade', xa, -wa, xa, wa, yA, yBt - 0.36);
-      for (let i = 0; i < 9; i++) {
-        const z = -wa + ((i + 0.5) * 2 * wa) / 9;
-        B.box('varnish', xa, xa + 0.05, yA + 0.45, yA + 1.45, z - 0.5, z + 0.5);
-        B.box('glass', xa + 0.05, xa + 0.07, yA + 0.52, yA + 1.38, z - 0.43, z + 0.43);
+      // Paired inner lights, a high transom and a narrow timber sill.
+      for (const side of [-1, 1]) for (const offset of [1.05, 2.72, 3.91, 6.06, 7.84]) {
+        const z = side * offset * wa / 9.6, sill = yA + 1.03, head = yBt - 0.51;
+        B.box('varnish', xa, xa + 0.065, sill, head, z - 0.39, z + 0.39);
+        B.box('glass', xa + 0.065, xa + 0.075, sill + 0.055, head - 0.055, z - 0.335, z + 0.335);
+        B.box('varnish', xa + 0.075, xa + 0.1, sill, head, z - 0.02, z + 0.02);
+        B.box('varnish', xa + 0.075, xa + 0.1, head - 0.37, head - 0.325, z - 0.39, z + 0.39);
+        B.box('varnish', xa, xa + 0.14, sill - 0.045, sill, z - 0.42, z + 0.42);
       }
       B.end();
     }
@@ -1513,5 +1517,12 @@ function ensign(builder: GeoBuilder, x: number, y: number, rake: number, kind: '
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
     builder.add(key, g);
+    // Reuse the unused window channel of plain paint. Negative x marks cloth.
+    const attr = g.getAttribute('win');
+    for (let i = 0; i < vertices.length; i += 3) {
+      const v = (y - vertices[i + 1] - 0.18 * (x - vertices[i]) / length) / (height * (1 + rake * 0.18 / length));
+      const distance = x + rake * height * v - vertices[i];
+      attr.setXYZW(i / 3, -1, Math.max(0, distance), v, length);
+    }
   }
 }

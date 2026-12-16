@@ -34,6 +34,8 @@ export function reflectionMask(): any {
 }
 
 /** 1 when the ship's lights are on (the electric plant is running), 0 when they fail. */
+// Ship-space apparent wind, speed and simulation clock.
+export const flagWind = uniform(new THREE.Vector4(-1, 0, 6, 0));
 export const shipLights = uniform(1);
 /** 0 by day … 1 at night: lit windows only show up once it is dark enough. */
 export const darkness = uniform(0);
@@ -281,6 +283,17 @@ export function makeShipMaterials() {
     m.normalNode = bentNormal(normalLocal.mul(faceDirection));
     m.maskNode = reflectionMask();
   }
+  const cloth = attribute('win', 'vec4');
+  const d = cloth.y, v = cloth.z, wind = flagWind;
+  const taut = smoothstep(0, 8, wind.z);
+  const phase = wind.w.mul(wind.z.min(22).mul(0.35).add(3)).sub(d.mul(3.5)).add(v.mul(1.8));
+  const wave = phase.sin().mul(0.115).add(phase.mul(1.91).add(v).sin().mul(0.038)).mul(d).mul(taut);
+  const run = d.mul(taut.mul(0.77).add(0.2));
+  const drop = d.mul(taut.oneMinus().mul(0.79).add(0.08));
+  const delta = vec3(d.add(run.mul(wind.x)).sub(wave.mul(wind.y)),
+    d.div(max(cloth.w, 0.1)).mul(0.18).sub(drop).add(wave.mul(0.29)),
+    run.mul(wind.y).add(wave.mul(wind.x)).sub(positionGeometry.z));
+  all.paintBoth.positionNode = (bentPosition() as any).add(select(cloth.x.lessThan(0), delta.mul(attached), vec3(0)));
   return all;
 }
 export type ShipMaterials = ReturnType<typeof makeShipMaterials>;
@@ -292,5 +305,5 @@ export function cutMaterials(m: ShipMaterials): Record<string, THREE.Material> {
     for (const k of ['colorNode', 'emissiveNode', 'roughnessNode', 'metalnessNode', 'positionNode', 'normalNode', 'maskNode'] as const) (c as any)[k] = (src as any)[k];
     return c;
   };
-  return { white: both(m.white), whiteShade: both(m.whiteShade), whiteScreen: both(m.whiteScreen), deck: both(m.deck), rail: m.rail, paint: m.paintBoth, paintBoth: m.paintBoth };
+  return { white: both(m.white), whiteShade: both(m.whiteShade), whiteScreen: both(m.whiteScreen), deck: both(m.deck), rail: m.rail, paint: both(m.paint), paintBoth: m.paintBoth };
 }

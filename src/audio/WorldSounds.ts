@@ -58,6 +58,7 @@ export class WorldSounds {
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 500; bp.Q.value = 1.6;
       const gain = ctx.createGain(); gain.gain.value = 0;
       src.connect(bp).connect(gain).connect(audio.groups.ambience);
+      audio.recordings.bed('gust', gain, 0.19);
       this.wind = { gain, bp };
     }
     // Rain: bright hiss.
@@ -170,6 +171,7 @@ export class WorldSounds {
     const shot = this.once('impact', pos, listener, 20, 15000, dur * 1.5 + 0.15);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
+    this.audio.recordings.hit(material === 'ice' ? 'fracture' : 'plate', em.input, t, loud * 0.83, material === 'wood' ? 0.63 : 1.16 - 0.34 * loud);
     const src = this.audio.noiseSource(material !== 'steel');
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = material === 'ice' ? 2500 : 1400;
     const g = this.shut();
@@ -198,6 +200,7 @@ export class WorldSounds {
     const shot = this.once('groan', pos, listener, 70, 20000, dur + 0.3);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
+    this.audio.recordings.hit('strain', em.input, t, k * 0.82, 1.23 - 0.33 * k);
     const f0 = 42 + Math.random() * 30, to = f0 * (Math.random() < 0.5 ? 0.72 : 1.3);
     const body = ctx.createBiquadFilter(); body.type = 'bandpass'; body.Q.value = 5;
     body.frequency.setValueAtTime(f0 * 3.1, t); body.frequency.exponentialRampToValueAtTime(to * 2.6, t + dur);
@@ -226,6 +229,7 @@ export class WorldSounds {
     const shot = this.once('splash', pos, listener, 25, 6000, dur + 0.2);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
+    this.audio.recordings.hit('breaker', em.input, t, k * 1.16, 1.32 - 0.34 * k);
     const src = this.audio.noiseSource(false);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
     bp.frequency.setValueAtTime(700, t); bp.frequency.exponentialRampToValueAtTime(2600, t + 0.25); bp.frequency.exponentialRampToValueAtTime(1300, t + dur);
@@ -248,6 +252,7 @@ export class WorldSounds {
     const shot = this.once('explosion', pos, listener, 60, 30000, underwater ? Math.max(dur, 5 + W3) : dur + 0.1);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
+    this.audio.recordings.hit('blast', em.input, t, loud * 0.94, underwater ? 0.64 : 1);
     // Crack
     const crack = this.audio.noiseSource(false);
     const hp = ctx.createBiquadFilter(); hp.type = 'lowpass'; hp.frequency.value = underwater ? 900 : 5000;
@@ -279,6 +284,7 @@ export class WorldSounds {
     const shot = this.once('cutting', pos, listener, 10, 3000, 1.05);
     if (!shot) return;
     const ctx = this.audio.ctx, { em, t } = shot;
+    this.audio.recordings.hit('fracture', em.input, t, 0.46, 1.37);
     const src = this.audio.noiseSource(false, 1.3);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 2;
     const g = this.shut(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.9);
@@ -299,6 +305,7 @@ export class WorldSounds {
       const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; g.connect(em.input); return g; };
       // Grinding: the bulk of it, low and rough.
       const grind = gain();
+      a.recordings.bed('grind', grind, 0.66, 0.82);
       const gl = ctx.createBiquadFilter(); gl.type = 'lowpass'; gl.frequency.value = 420;
       a.noiseSource(true, 1.6).connect(gl).connect(grind);
       // The plating: a narrow shriek that wanders in pitch and catches and lets go.
@@ -340,6 +347,7 @@ export class WorldSounds {
     const shot = this.once('crunch', pos, listener, 30, 15000, 4);
     if (!shot) return;
     const a = this.audio, ctx = a.ctx, { em, t } = shot;
+    a.recordings.hit('fracture', em.input, t, 0.73, deck ? 1.23 : 0.84);
     const loud = clamp(Math.log10(Math.max(energyJ, 10)) / 9, 0.15, 1.2);
     const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
       const g = this.shut(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
@@ -364,6 +372,7 @@ export class WorldSounds {
     const shot = this.once('breakup', pos, listener, 60, 20000, 6);
     if (!shot) return;
     const a = this.audio, ctx = a.ctx, { em, t } = shot;
+    a.recordings.hit('fracture', em.input, t, 0.95, 0.58);
     const k = clamp(0.5 + size / 30, 0.5, 1.5);
     const env = (src: AudioNode, at: number, peak: number, rise: number, fall: number) => {
       const g = this.shut(); g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(peak, t + at + rise); g.gain.exponentialRampToValueAtTime(0.001, t + at + rise + fall);
