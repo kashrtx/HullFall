@@ -65,7 +65,7 @@ const JOIN = 0.06;             // parts closer than this hold together (m)
 const ROOM = 90_000;           // vertices each material's cut mesh can hold
 const SMALL = 5;               // a section narrower than this (m) goes in one stroke
 /** Parts that float off when the sea reaches them, and the most pieces of loose woodwork adrift. */
-const BOATS = /^(Lifeboat|Emergency cutter|Collapsible)/;
+const BOATS = /^(Lifeboat|Emergency cutter|Collapsible boat|Gantry boat)$/;
 const FLOTSAM = 44;
 const CRUMB = 0.2;             // pieces smaller than this (m) are not kept
 
@@ -513,6 +513,22 @@ export class Fittings {
     if (p.own && box.min.x < 16 && p.label.endsWith('shaft bossing')) {
       for (const q of this.parts) if (q.own && q.label === p.label.replace('shaft bossing', 'screw')) this.dropPart(q, piece, throwV);
     }
+  }
+
+  /** Transfer intact boats to the evacuation renderer without spawning duplicate debris. */
+  boatStations() {
+    return this.parts.filter(p => BOATS.test(p.label)).map(p => {
+      const at = p.box.getCenter(new THREE.Vector3());
+      at.y = p.box.max.y - 0.34;
+      return { id: p.id, at, label: p.label, launch: () => {
+        if (p.groups) return false;
+        p.groups = [];
+        this.commit(p);
+        for (const w of this.wires) if (w.alive && Math.abs(w.b.z - at.z) < 0.2 &&
+          Math.abs(w.b.x - at.x) < 4 && Math.abs(w.b.y - at.y) < 0.6) this.partWire(w, null, null);
+        return true;
+      } };
+    });
   }
 
   /** All that is left of a part comes off. */

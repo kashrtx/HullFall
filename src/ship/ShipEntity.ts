@@ -332,7 +332,7 @@ export class ShipEntity {
   readonly onReset: (() => void)[] = [];
 
   reset() {
-    this.phys.reset();
+    this.phys.reset(this.phys.seabedDepth);
     this.funnels.reset();
     this.fittings.restore();
     this.history.length = 0;

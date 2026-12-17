@@ -242,7 +242,7 @@ export function createSandboxPanel(opts: {
   const saveWorld = () => {
     try { localStorage.setItem(WORLD_KEY, JSON.stringify({ seabedDepth: phys.seabedDepth, underwater: sim.underwater, follow: sim.follow })); } catch { /* storage unavailable */ }
   };
-  fw.addBinding(phys, 'seabedDepth', { label: 'Seabed depth (m)', options: { 'Real: 3,800 m': 3800, '1,000 m': 1000, '600 m': 600, '400 m': 400, '200 m': 200, '80 m (shallow)': 80, '40 m (very shallow)': 40 } }).on('change', saveWorld);
+  fw.addBinding(phys, 'seabedDepth', { label: 'Seabed depth (m)', options: { 'Real: 3,800 m': 3800, '1,000 m': 1000, '600 m': 600, '400 m': 400, '200 m': 200, '120 m (Kea Channel)': 120, '80 m (shallow)': 80, '40 m (very shallow)': 40 } }).on('change', saveWorld);
   // The same settings as in the menu (Settings > World).
   {
     const wd = settings.data.world, laid = () => settings.commit();

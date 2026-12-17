@@ -19,7 +19,8 @@ const fate = async (name: Liner, ports: boolean) => {
   const dt = 0.25;
   world.timestep = dt;
   const ship = new ShipPhysics(linerSpec(name, ports), world, { renderMeshes: false });
-  ship.seabedDepth = 120; ship.seabedY = -120;
+  ship.reset(120);
+  expect(ship.groundY(0, 0)).toBe(-120);
   ship.setWardPorts(ports);
   let t = 0;
   for (; t < 30; t += dt) { ship.preStep(dt, stillWater, t); world.step(ship.events); ship.postStep(dt, t); }
@@ -53,6 +54,7 @@ it('the mine of 1916, the three sisters', async () => {
   expect(b.bent).toBe(true);          // her bow struck the bottom
   const shut = await fate('HMHS Britannic', false);
   expect(shut.foundered).toBe(false);
-  await fate('RMS Olympic', true);
-  await fate('RMS Titanic', true);
+  for (const name of ['RMS Olympic', 'RMS Titanic'] as const) {
+    expect(await fate(name, true)).toMatchObject({ foundered: true, bent: true });
+  }
 });

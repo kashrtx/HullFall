@@ -1,3 +1,4 @@
+import { Evacuation } from './render/Evacuation';
 import { ShipCard } from './ui/ShipCard';
 import { Arrival } from './ui/Arrival';
 import { MudRidges } from './render/MudRidges';
@@ -264,7 +265,9 @@ async function main() {
   // case the page is closed meanwhile) and put back when she is reset.
   const SAVED_1912 = 'titanic-sim.before1912.v1';
   type Kept = { world: typeof settings.data.world; seabedDepth: number; instantEngines: boolean };
+  let voyageMode: SavedVoyage['mode'] = 'sandbox';
   const restoreWorld = () => {
+    voyageMode = 'sandbox';
     let kept: Kept | null = null;
     try { kept = JSON.parse(localStorage.getItem(SAVED_1912) ?? 'null') as Kept | null; } catch { /* storage unavailable */ }
     if (!kept) return;
@@ -274,7 +277,8 @@ async function main() {
     if (kept.seabedDepth > 0) phys.seabedDepth = kept.seabedDepth;
     settings.commit();
   };
-  const world1912 = (depth = 3800) => {
+  const historicalWorld = (era: '1912' | '1916', depth: number) => {
+    voyageMode = era;
     try {
       if (!localStorage.getItem(SAVED_1912)) localStorage.setItem(SAVED_1912, JSON.stringify({ world: { ...settings.data.world }, seabedDepth: phys.seabedDepth, instantEngines: settings.data.physics.instantEngines } satisfies Kept));
     } catch { /* storage unavailable */ }
@@ -288,7 +292,7 @@ async function main() {
     // (Britannic as she would have been: ward ports shut, as on any night at sea.)
     if (name !== selected.name || selected.portsOpen) return changeShip(name, false, '1912');
     struck1912 = null;
-    world1912();
+    historicalWorld('1912', 3800);
     sim.follow = 'auto';
     resetShip(true);
     panel.usePreset('night1912');
@@ -316,7 +320,7 @@ async function main() {
     try { sessionStorage.setItem(PORTS_1916, ports ? 'open' : 'shut'); } catch { /* storage unavailable */ }
     if (name !== selected.name || selected.portsOpen) return changeShip(name, false, '1916');
     night.stop(); voyage1912 = null; struck1912 = null;
-    world1912(MORNING.depth);
+    historicalWorld('1916', MORNING.depth);
     sim.follow = 'auto';
     resetShip(true);
     panel.usePreset('calm');
@@ -629,6 +633,11 @@ async function main() {
   const shipSounds = new ShipSounds(audio, phys);
   const trafficSounds = new Map<ShipEntity, ShipSounds>();
   const worldSounds = new WorldSounds(audio);
+  const evacuation = new Evacuation(ship, audio, p => {
+    effects.splash(p, 0.85);
+    worldSounds.splash(p, 0.17, camera.position);
+  });
+  scene.add(evacuation.group);
   const shipAmbience = new ShipAmbience(audio, phys, worldSounds.waves, ship.funnels.down);
   shipSounds.whistle.onChange = (on) => { effects.whistleOn = on; };
   bridge.onRing = (side, answered) => {
@@ -891,7 +900,7 @@ async function main() {
   // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
   // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
 
-  if (import.meta.env.DEV) Object.assign(window, { __sim: { fleet, designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
+  if (import.meta.env.DEV) Object.assign(window, { __sim: { evacuation, morning, reenact1916, fleet, designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
 
   // ---------- Input ----------
   const held = new Set<Action>();
@@ -931,10 +940,9 @@ async function main() {
   /** Everything Continue needs to take up where she is now (see Voyage). */
   const captureVoyage = (): SavedVoyage => {
     const t = phys.telemetry(sim.simTime);
-    let in1912 = false;
-    try { in1912 = !!localStorage.getItem(SAVED_1912); } catch { /* storage unavailable */ }
     return {
-      v: 1, savedAt: Date.now(), ship: selected.name as Liner, portsOpen: !!selected.portsOpen, mode: in1912 ? '1912' : 'sandbox',
+      v: 1, savedAt: Date.now(), ship: selected.name as Liner, portsOpen: !!selected.portsOpen, mode: voyageMode,
+      evacuation: evacuation.save(),
       origin: { x: waves.origin.x, z: waves.origin.z }, timeOfDay: env.settings.timeOfDay, dayOfYear: env.settings.dayOfYear,
       seabedDepth: phys.seabedDepth, state: { ...captureState(phys, true, true), simTime: sim.simTime },
       obstacles: phys.obstacles.specs.map((o) => ({ ...o })),
@@ -947,7 +955,7 @@ async function main() {
   /** A saved voyage put back: the world she was in, the hour, where she lay and every scar she had. */
   const resumeVoyage = (v: SavedVoyage) => {
     stopScenarios();
-    if (v.mode === '1912') world1912(); else restoreWorld();
+    if (v.mode === '1912' || v.mode === '1916') historicalWorld(v.mode, v.seabedDepth); else restoreWorld();
     phys.seabedDepth = v.seabedDepth;
     // The map where she was (her pose is kept relative to it).
     const o = waves.origin;
@@ -963,6 +971,7 @@ async function main() {
     // (Her breaking again as she is put back is no news: no toasts, no groans.)
     const told = phys.onBreak.splice(0);
     try { phys.restoreVoyage(v.state as unknown as ShipStateMsg, v.obstacles); } finally { phys.onBreak.push(...told); }
+    evacuation.reset(v.evacuation);
     ship.forgetMotion();
     sim.follow = 'auto';
     hud.toast(`${v.ship}: the voyage goes on`);
@@ -1114,6 +1123,7 @@ async function main() {
     waves.shiftOrigin(dx, dz);
     phys.shiftOrigin(dx, dz);
     ship.shiftOrigin(dx, dz);
+    evacuation.shiftOrigin(dx, dz);
     fleet.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
     dynWater.shiftOrigin(dx, dz);
@@ -1283,6 +1293,12 @@ async function main() {
       const a = (env.settings.windFromDeg * Math.PI) / 180, u = 0.025 * env.settings.windSpeed + 0.04 * waves.state.significantHeight;
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
     }
+    const tel = phys.telemetry(sim.simTime);
+    guard('evacuation', () => {
+      evacuation.update(simAdvance, renderT, tel, (x, z) => waves.height(x, z, renderT),
+        camera.position, sim.paused || designing || fleet.previewing, env.night);
+      evacuation.group.visible = !designing && !fleet.previewing && evacuation.group.visible;
+    });
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
     // Level of detail: screen pixels a metre covers at a metre's distance (0: draw everything, for the designer and inspect views).
     const lodPx = designing || inspecting ? 0 : window.innerHeight / (2 * Math.tan((camera.getEffectiveFOV() * Math.PI) / 360));
@@ -1552,7 +1568,6 @@ async function main() {
     }
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
-    const tel = phys.telemetry(sim.simTime);
     music.update(night.running || morning.running, tel.floodT, tel.foundered, phys.broken);
     // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.
     if (voyage1916 && !voyage1916.done && !tel.foundered && !phys.broken) {

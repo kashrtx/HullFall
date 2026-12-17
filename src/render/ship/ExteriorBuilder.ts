@@ -1120,6 +1120,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       for (const dz of [-1, 1]) bar('ironwork', [a, top, z + dz], [a, base + 1, z + dz], 0.05);
     }
     for (const dy of (aft ? [1.55, 3.15, 4.75] : [3.15, 4.75])) {
+      B.begin('Gantry boat');
       const m = new THREE.Matrix4().makeTranslation(x, base + dy, z);
       B.add('whitePlain', boat.hull.clone(), undefined, m);
       B.add('varnish', boat.gunwale.clone(), undefined, m);
@@ -1138,7 +1139,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       B.add('whitePlain', parts.hull.clone(), undefined, m);
       B.add('varnish', parts.gunwale.clone(), undefined, m);
       B.add('canvas', parts.cover.clone(), undefined, m);
-      // Keel chocks on the deck.
+      B.begin('Keel chocks');
       if (!lb.cutter) for (const dx of [-2.6, 2.6]) B.box('ironwork', lb.x + dx - 0.15, lb.x + dx + 0.15, yBoat, y - 1.0, z - 0.5, z + 0.5);
       if (hospital && gantries.includes(lb.x)) continue;
       // Welin double-acting quadrant davits (boat-deck photographs): at the deck edge a cast frame
@@ -1585,7 +1586,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
  * a round-bilged hull whose sheer rises toward both ends, a varnished gunwale rail, and the canvas
  * cover laced over a ridge pole.
  */
-function lifeboatParts(len: number, beam: number, depth: number) {
+export function lifeboatParts(len: number, beam: number, depth: number) {
   const nx = 20, nr = 10;
   const sheer = (u: number) => 0.22 * depth * (2 * u - 1) ** 2;          // ends ≈ 1 ft higher
   const half = (u: number) => (beam / 2) * Math.pow(Math.max(0, 1 - (2 * u - 1) ** 2), 0.55);

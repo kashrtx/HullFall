@@ -1,0 +1,387 @@
+import * as T from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { ShipEntity } from '../ship/ShipEntity';
+import { Emitter, type AudioEngine } from '../audio/AudioEngine';
+import { lifeboatParts } from './ship/ExteriorBuilder';
+
+type Station = ReturnType<ShipEntity['fittings']['boatStations']>[number];
+type Status = 'waiting' | 'lowering' | 'afloat' | 'rescued' | 'lost';
+interface Boat {
+  station: Station;
+  status: Status;
+  occupants: number;
+  start: number;
+  tier: number;
+  electric: boolean;
+  position: T.Vector3;
+  heading: number;
+  distance: number;
+}
+export interface EvacuationSave {
+  clock: number;
+  nextRocket: number;
+  boats: { status: Status; position: number[]; heading: number; distance: number }[];
+}
+
+const smooth = (x: number) => T.MathUtils.smoothstep(x, 0, 1);
+const up = new T.Vector3(0, 1, 0);
+function loadedBoat() {
+  const pieces: T.BufferGeometry[] = [];
+  function add(g: T.BufferGeometry, hex: number) {
+    if (g.index) g = g.toNonIndexed();
+    g.deleteAttribute('uv');
+    const c = new T.Color(hex),
+      n = g.attributes.position.count,
+      colors = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) c.toArray(colors, i * 3);
+    g.setAttribute('color', new T.BufferAttribute(colors, 3));
+    pieces.push(g);
+  }
+  const boat = lifeboatParts(9.14, 2.77, 1.22);
+  add(boat.hull, 0xece7d9);
+  add(boat.gunwale, 0x88512e);
+  for (let row = -4; row <= 4; row++) {
+    const x = row * 0.81,
+      width = Math.sqrt(1 - (x / 4.4) ** 2);
+    add(new T.BoxGeometry(0.38, 0.08, width * 2.45).translate(x, -0.32, 0), 0x805234);
+    for (const j of [-1, 0, 1]) {
+      const z = width * j * 0.72,
+        h = 0.05 * Math.sin(row * 5 + j);
+      add(new T.CylinderGeometry(0.22, 0.16, 0.59, 6).translate(x, h, z), (row + j) % 3 ? 0xc7b99a : 0x283345);
+      add(new T.IcosahedronGeometry(0.145).translate(x, 0.43 + h, z), 0xbc8766);
+      add(new T.CylinderGeometry(0.11, 0.16, 0.12, 7).translate(x, 0.54 + h, z), 0x332d29);
+    }
+  }
+  return mergeGeometries(pieces);
+}
+
+/** Launch the upper boat first. Boats sharing a set of falls wait for the preceding lift. */
+function schedule(stations: Station[]): Boat[] {
+  const order = [...stations].sort(
+    (a, b) => Number(a.label === 'Collapsible boat') - Number(b.label === 'Collapsible boat') || b.at.y - a.at.y,
+  );
+  return stations.map((station) => {
+    const { x, z } = station.at;
+    const stack = order.filter((s) => Math.sign(s.at.z) === Math.sign(z) && Math.abs(s.at.x - x) < 1);
+    const tier = stack.indexOf(station);
+    const electric = stack.some((s) => s.label === 'Gantry boat');
+    const start =
+      (x % 17) * 1.3 +
+      (z > 0 ? 4 : 0) +
+      tier * (electric ? 34 : 54) +
+      (station.label === 'Collapsible boat' && !tier ? 65 : 0);
+    return {
+      station,
+      start,
+      tier,
+      electric,
+      position: new T.Vector3(),
+      heading: 0,
+      distance: 0,
+      occupants: 27,
+      status: 'waiting',
+    };
+  });
+}
+
+export class Evacuation {
+  readonly group = new T.Group();
+  private boats: Boat[] = [];
+  private clock = 0;
+  private nextRocket = 0;
+  private readonly crowd: Emitter;
+  private readonly motor: Emitter;
+  private readonly tackle: Emitter;
+  private readonly rowing: Emitter;
+  private readonly report: Emitter;
+  private readonly hulls: T.InstancedMesh;
+  private readonly oars: T.InstancedMesh;
+  private readonly arms: T.InstancedMesh;
+  private readonly falls: T.InstancedMesh;
+  private readonly rocket = new T.Mesh(
+    new T.SphereGeometry(0.52, 10, 8),
+    new T.MeshBasicMaterial({ color: new T.Color(14, 9, 5), toneMapped: false }),
+  );
+  private readonly sparks = new T.InstancedMesh(new T.IcosahedronGeometry(0.21), this.rocket.material, 32);
+  private origin = new T.Vector3();
+  private launchTime = -Infinity;
+  private scratch = new T.Object3D();
+  private readonly stations: Station[];
+
+  constructor(
+    private ship: ShipEntity,
+    private audio: AudioEngine,
+    private splash: (p: T.Vector3) => void,
+  ) {
+    this.stations = ship.fittings.boatStations();
+    const n = this.stations.length;
+    this.hulls = new T.InstancedMesh(
+      loadedBoat(),
+      new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide }),
+      n,
+    );
+    this.oars = new T.InstancedMesh(
+      new T.BoxGeometry(0.09, 0.07, 3.3),
+      new T.MeshStandardMaterial({ color: 0x805534 }),
+      n * 4,
+    );
+    this.arms = new T.InstancedMesh(
+      new T.CylinderGeometry(0.075, 0.11, 1, 8),
+      new T.MeshStandardMaterial({ color: 0xe6e0d1 }),
+      n * 2,
+    );
+    this.falls = new T.InstancedMesh(
+      new T.CylinderGeometry(0.029, 0.029, 1, 5),
+      new T.MeshStandardMaterial({ color: 0x493929 }),
+      n * 2,
+    );
+    for (const mesh of [this.hulls, this.oars, this.arms, this.falls, this.sparks, this.rocket]) {
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+    }
+    const speaker = () => new Emitter(audio, 'people', { refDistance: 65, maxDistance: 1500 });
+    this.crowd = speaker();
+    this.motor = speaker();
+    this.tackle = speaker();
+    this.report = speaker();
+    this.rowing = new Emitter(audio, 'water', { refDistance: 12, maxDistance: 180 });
+    audio.recordings.bed('foam', this.rowing.input, 0.13, 1.14);
+    audio.recordings.bed('alarmCrowd', this.crowd.input, 0.58);
+    audio.recordings.bed('grind', this.motor.input, 0.17, 1.75);
+    audio.recordings.bed('timber', this.tackle.input, 0.17, 0.91);
+    // Repair restores the attached fittings too, even without a full voyage reset.
+    ship.phys.damage.onVisual.push((event) => {
+      if (event.type === 'reset') this.reset();
+    });
+    this.reset();
+  }
+
+  /** Floating-origin coordinates. Future rescue craft may claim each party once. */
+  get survivors() {
+    return this.boats.flatMap((b, id) =>
+      b.status === 'afloat' ? [{ id, position: b.position.clone(), count: b.occupants }] : [],
+    );
+  }
+  collect(id: number) {
+    const b = this.boats[id];
+    if (b?.status !== 'afloat') return 0;
+    b.status = 'rescued';
+    return b.occupants;
+  }
+  shiftOrigin(x: number, z: number) {
+    for (const p of [this.origin, ...this.boats.map((b) => b.position)]) {
+      p.x -= x;
+      p.z -= z;
+    }
+  }
+  save(): EvacuationSave {
+    return {
+      clock: this.clock,
+      nextRocket: this.nextRocket,
+      boats: this.boats.map((b) => ({
+        status: b.status,
+        position: b.position.toArray(),
+        heading: b.heading,
+        distance: b.distance,
+      })),
+    };
+  }
+  reset(saved?: EvacuationSave) {
+    this.boats = [];
+    this.clock = saved?.clock ?? 0;
+    this.nextRocket = saved?.nextRocket ?? 1;
+    this.launchTime = -Infinity;
+    this.group.visible = false;
+    for (const e of [this.crowd, this.tackle, this.motor, this.rowing, this.report]) e.setLevel(0);
+    if (saved?.boats.length === this.stations.length) {
+      this.boats = schedule(this.stations);
+      this.boats.forEach((b, i) => {
+        const s = saved.boats[i];
+        b.status = s.status;
+        b.position.fromArray(s.position);
+        b.heading = s.heading;
+        b.distance = s.distance;
+        if (s.status !== 'waiting') b.station.launch();
+      });
+    }
+  }
+
+  private span(mesh: T.InstancedMesh, a: T.Vector3, b: T.Vector3) {
+    const o = this.scratch;
+    o.position.lerpVectors(a, b, 0.5);
+    o.scale.set(1, a.distanceTo(b), 1);
+    o.quaternion.setFromUnitVectors(up, b.sub(a).normalize());
+    o.updateMatrix();
+    mesh.setMatrixAt(mesh.count++, o.matrix);
+  }
+
+  update(
+    dt: number,
+    time: number,
+    tel: ReturnType<ShipEntity['phys']['telemetry']>,
+    surface: (x: number, z: number) => number,
+    listener: T.Vector3,
+    paused: boolean,
+    night: number,
+  ) {
+    const listing = Math.abs(tel.trimDeg) > 9 || Math.abs(tel.heelDeg) > 24;
+    const urgent = tel.foundered || this.ship.phys.broken || (listing && tel.floodT > 200);
+    if (!this.boats.length) {
+      if (paused || (!urgent && tel.floodT < 1800 && !(tel.floodT > 200 && tel.inflowTps > 30))) return;
+      this.boats = schedule(this.stations);
+    }
+    this.group.visible = true;
+    if (!paused) {
+      this.nextRocket -= dt;
+      // Run out the last falls early when the rate of flooding rises.
+      const speed = Math.max(
+        1,
+        Math.min(24, tel.inflowTps / 12),
+        tel.floodT / 4500,
+        Math.abs(tel.trimDeg) - 3,
+        Math.abs(tel.heelDeg) - 12,
+      );
+      this.clock = Math.max(urgent ? 200 : 0, this.clock + dt * speed);
+    }
+    const world = (x: number, y: number, z: number) => this.ship.groupAt(x).localToWorld(new T.Vector3(x, y, z));
+    const bridge = world(190, 29, 0);
+    const audible = !paused && bridge.y > 0;
+    this.crowd.setPosition(bridge, listener);
+    const danger = tel.inflowTps > 0.1 || urgent;
+    this.crowd.setLevel(
+      audible ? (this.clock < 180 || (danger && tel.floodT > 12000) ? 0.8 : danger ? 0.12 : 0) : 0,
+      0.6,
+    );
+    this.signals(time, bridge, listener, night, paused || (!danger && this.clock > 180));
+    this.hulls.count = this.arms.count = this.falls.count = this.oars.count = 0;
+    const o = this.scratch;
+    let nearest: Boat | undefined;
+    let motor: T.Vector3 | undefined, tackle: T.Vector3 | undefined;
+    for (const b of this.boats) {
+      const { at, label } = b.station,
+        side = Math.sign(at.z),
+        p = b.position;
+      const age = this.clock - b.start;
+      if (b.status === 'waiting' && age >= 0) b.status = b.station.launch() ? 'lowering' : 'lost';
+      if (b.status !== 'lowering' && b.status !== 'afloat') continue;
+      const size = label === 'Emergency cutter' ? 0.81 : label === 'Collapsible boat' ? 0.89 : 1;
+      const freeboard = 0.68 * size;
+      const q = new T.Quaternion();
+      if (b.status === 'lowering') {
+        const swing = b.electric ? 5 : 10,
+          out = smooth(age / swing);
+        const z = T.MathUtils.lerp(at.z, side * 18, out);
+        const hook = world(at.x, at.y + Math.sin(out * Math.PI) * (b.electric ? 1.2 : 0.65), z);
+        const rail = world(at.x, at.y, side * 18);
+        const axis = world(at.x + 1, at.y, z).sub(world(at.x, at.y, z));
+        b.heading = Math.atan2(-axis.z, axis.x);
+        // A plumb fall on the high side would lower straight into the listing hull.
+        const mid = world(at.x, 10, 0);
+        const clearance = 18 + (urgent ? 11 * b.tier : 0);
+        const lateral = (hook.x - mid.x) * Math.sin(b.heading) + (hook.z - mid.z) * Math.cos(b.heading);
+        const reach = side * out * Math.max(0, clearance - side * lateral);
+        hook.x += reach * Math.sin(b.heading);
+        hook.z += reach * Math.cos(b.heading);
+        p.copy(hook);
+        p.y -= Math.max(0, age - swing) * (b.electric ? 1.5 : 0.92);
+        const sea = surface(p.x, p.z) + freeboard;
+        if (out === 1 && (p.y <= sea || urgent)) {
+          b.status = 'afloat';
+          p.y = sea;
+          if (!urgent) this.splash(p.clone());
+        } else {
+          if (b.electric) motor ??= rail;
+          else tackle ??= rail;
+          q.copy(this.ship.groupAt(at.x).quaternion).slerp(new T.Quaternion().setFromAxisAngle(up, b.heading), out);
+          for (const d of [-1, 1]) {
+            const hand = label === 'Collapsible boat';
+            const height = at.y + (b.electric ? 2.85 + b.tier * 1.6 : 2.6);
+            const x = at.x + d * (b.electric ? 4.8 : 3.8 * size);
+            const tip = world(x, height, b.electric ? at.z + side * 2.5 : hand ? side * 13 : at.z + side * 0.6);
+            const block = world(x, height, z);
+            block.x += reach * Math.sin(b.heading);
+            block.z += reach * Math.cos(b.heading);
+            this.span(this.arms, tip, block.clone());
+            this.span(this.falls, block, new T.Vector3(d * 3.6 * size, 0, 0).applyQuaternion(q).add(p));
+          }
+        }
+      }
+      if (b.status === 'afloat') {
+        const stride = paused ? 0 : Math.min(dt * 1.65, Math.max(0, 420 - b.distance));
+        const turn = side * (Math.PI / 2 - (at.x - 125) * 0.003 + b.tier * 0.06);
+        const course = b.heading - turn;
+        const dx = Math.cos(course),
+          dz = -Math.sin(course);
+        if (stride && this.ship.phys.groundY(p.x + dx * (stride + 4), p.z + dz * (stride + 4)) < -1) {
+          p.x += dx * stride;
+          p.z += dz * stride;
+          b.distance += stride;
+          if (!nearest || p.distanceToSquared(listener) < nearest.position.distanceToSquared(listener)) nearest = b;
+        }
+        p.y = surface(p.x, p.z) + freeboard;
+        const pitch = Math.atan2(surface(p.x + dx * 3, p.z + dz * 3) - surface(p.x - dx * 3, p.z - dz * 3), 6);
+        q.setFromEuler(
+          new T.Euler(0.035 * Math.sin(time * 1.7 + at.x), b.heading - turn * smooth(b.distance / 9), pitch, 'YXZ'),
+        );
+      }
+      o.position.copy(p);
+      o.quaternion.copy(q);
+      o.scale.setScalar(size);
+      o.updateMatrix();
+      this.hulls.setMatrixAt(this.hulls.count++, o.matrix);
+      if (b.status === 'afloat') {
+        const base = o.matrix.clone(),
+          stroke = b.distance < 420 ? time * 2.6 + at.x : 0;
+        for (const d of [-1, 1])
+          for (const x of [-1.6, 1.6]) {
+            o.position.set(x, -0.14, d * 1.98);
+            o.rotation.set(d * (0.23 + 0.2 * Math.sin(stroke)), d * 0.42 * Math.cos(stroke), 0);
+            o.scale.setScalar(1);
+            o.updateMatrix();
+            this.oars.setMatrixAt(this.oars.count++, o.matrix.premultiply(base));
+          }
+      }
+    }
+    for (const mesh of [this.hulls, this.oars, this.arms, this.falls]) mesh.instanceMatrix.needsUpdate = true;
+    if (nearest) this.rowing.setPosition(nearest.position, listener);
+    this.rowing.setLevel(nearest ? 0.5 + 0.45 * Math.sin(time * 2.6 + nearest.station.at.x) : 0, 0.14);
+    for (const [em, p] of [
+      [this.motor, motor],
+      [this.tackle, tackle],
+    ] as const) {
+      if (p) em.setPosition(p, listener);
+      em.setLevel(p && !paused ? 1 : 0);
+    }
+  }
+
+  private signals(time: number, bridge: T.Vector3, listener: T.Vector3, night: number, paused: boolean) {
+    if (!paused && this.nextRocket <= 0 && bridge.y > 2 && time - this.launchTime > 24) {
+      this.launchTime = time;
+      this.origin.copy(bridge);
+      this.nextRocket = night > 0.4 ? 60 : 120;
+      this.report.setPosition(bridge, listener);
+      this.audio.recordings.hit('blast', this.report.input, this.audio.ctx.currentTime, 0.26, 2.3);
+    }
+    this.report.setLevel(paused ? 0 : 1);
+    const age = time - this.launchTime;
+    this.rocket.visible = age >= 0 && age < 4;
+    this.sparks.visible = age >= 0 && age < 8;
+    if (!this.sparks.visible) return;
+    const o = this.scratch;
+    const path = (t: number, p: T.Vector3) =>
+      p.copy(this.origin).add(new T.Vector3(4 * t, 45 * t - 4.9 * t * t, 6 * t));
+    path(Math.min(age, 4), this.rocket.position);
+    for (let i = 0; i < 32; i++) {
+      const t = Math.max(0, age - 4),
+        angle = i * 2.4;
+      path(Math.min(4, Math.max(0, age - i * 0.025)), o.position);
+      o.position.x += Math.cos(angle) * t * 6;
+      o.position.z += Math.sin(angle) * t * 6;
+      o.position.y += t * ((i % 11) - 3) - 2 * t * t;
+      o.scale.setScalar(age < 4 ? 1 - i / 32 : (1 - t / 4) * 2);
+      o.updateMatrix();
+      this.sparks.setMatrixAt(i, o.matrix);
+    }
+    this.sparks.instanceMatrix.needsUpdate = true;
+  }
+}

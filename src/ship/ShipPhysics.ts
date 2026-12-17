@@ -719,7 +719,9 @@ export class ShipPhysics {
   readonly wash: DeckWash;
   readonly anchor = new Anchor();
 
-  reset() {
+  reset(depth = this.seabedDepth) {
+    // The worker receives reset before the next controls packet.
+    this.seabedDepth = depth;
     this.groundDrag = null;
     this.bowStrike1916 = false;
     this.wash.reset();
@@ -837,9 +839,9 @@ export class ShipPhysics {
    * not break.
    */
   private bendBowOnBottom() {
-    if (!this.bowStrike1916 || this.segments.length !== 1) return;
-    const on = this.aground.get(this.segments[0]);
-    if (!on || !on.x.some((x) => x > this.p.lengthBP - 45)) return;
+    if (!this.bowStrike1916) return;
+    if (![...this.aground].some(([piece, on]) => piece.xb >= this.p.lengthBP - 4 &&
+      on.x.some(x => x > this.p.lengthBP - 45))) return;
     this.bowStrike1916 = false;
     const L = this.p.lengthBP, xs = L - 30, top = this.hull.top(xs);
     // Driven up and back from the stem, folding at the forward well deck; plating split along the fold.

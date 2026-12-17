@@ -19,7 +19,8 @@ export interface SavedVoyage {
   ship: Liner;
   portsOpen: boolean;
   /** The night of 1912 has a world of its own (open Atlantic, 3,800 m deep). */
-  mode: 'sandbox' | '1912';
+  mode: 'sandbox' | '1912' | '1916';
+  evacuation?: import('../render/Evacuation').EvacuationSave;
   /** The floating origin's map position: the poses in `state` are relative to it. */
   origin: { x: number; z: number };
   timeOfDay: number;

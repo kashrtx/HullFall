@@ -1,4 +1,4 @@
-const clips = ['timber', 'return', 'plate', 'strain', 'fracture', 'blast', 'stroke', 'grind', 'gust', 'foam', 'inrush', 'wake', 'breaker'] as const;
+const clips = ['alarmCrowd', 'timber', 'return', 'plate', 'strain', 'fracture', 'blast', 'stroke', 'grind', 'gust', 'foam', 'inrush', 'wake', 'breaker'] as const;
 type Clip = typeof clips[number];
 
 /** Decode once per mixer. One-shots share the existing propagation, voice budget and spatial bus. */
