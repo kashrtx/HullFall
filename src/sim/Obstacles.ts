@@ -8,7 +8,9 @@ import { IceShape, type IceKind } from './IceShape';
 export interface BergSpec { id: string; kind: 'berg'; x: number; z: number; ice: IceKind; height: number; yaw: number; seed: number; shelf?: number; auto?: boolean;
   /** The one of 1912: struck a glancing blow, it opens in her what it opened then (see Night1912); rammed, it is ice like any other. */
   historic?: boolean }
-export interface MineSpec { id: string; kind: 'mine'; x: number; z: number; depth: number; charge: number; trigger: number; auto?: boolean }
+export interface MineSpec { id: string; kind: 'mine'; x: number; z: number; depth: number; charge: number; trigger: number; auto?: boolean;
+  /** The mine of 1916 (Kea Channel): what it did to her is set down (DAMAGE_1916). */
+  historic?: boolean }
 export type ObstacleSpec = BergSpec | MineSpec;
 
 /** An iceberg as it is now (world coordinates of its middle). */
@@ -170,7 +172,8 @@ export class Obstacles {
     this.mines = this.mines.filter((o) => o !== m);
     this.version++;
     const near = this.nearest(m);
-    if (near && near.d < 3 * Math.cbrt(kg)) {
+    if (near && m.spec.historic && near.d < 3 * Math.cbrt(kg)) this.ship.applyMineDamage1916(simTime);
+    else if (near && near.d < 3 * Math.cbrt(kg)) {
       const { sg, p, d, n } = near, hit = this.ship.damage.explode(p, kg, Math.max(0, d - MINE_R), true, simTime);
       this.ship.applyImpulseAt(v3(clamp(p.x, sg.xa + 0.1, sg.xb - 0.1), p.y, p.z), n, hit.impulse);
     }

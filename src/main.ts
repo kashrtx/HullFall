@@ -53,6 +53,7 @@ import { ObstacleView } from './render/ObstacleView';
 import { WorldObjects } from './world/WorldObjects';
 import { ShipDesigner } from './ui/ShipDesigner';
 import { BERG_1912, Night1912 } from './sim/Night1912';
+import { MINE_1916, MORNING, Morning1916 } from './sim/Morning1916';
 import type { TerrainSettings } from './world/Terrain';
 
 const FIXED_DT = 1 / 60;
@@ -159,7 +160,7 @@ async function main() {
   await loading.step(0.14, 'Laying her keel, plating and decks');
   const ship = new ShipEntity(selected, world);
   /** Another ship takes command: the page loads again with her (and goes on to the night of 1912, a saved voyage or a fresh one). */
-  const changeShip = (name: Liner, open: boolean, embarkAs: 'sail' | '1912' | 'continue' = 'sail') => {
+  const changeShip = (name: Liner, open: boolean, embarkAs: 'sail' | '1912' | '1916' | 'continue' = 'sail') => {
     voyage.searchParams.set('ship', name);
     voyage.searchParams.set('embark', embarkAs);
     if (open && name === 'HMHS Britannic') voyage.searchParams.set('ports', 'open');
@@ -273,13 +274,13 @@ async function main() {
     if (kept.seabedDepth > 0) phys.seabedDepth = kept.seabedDepth;
     settings.commit();
   };
-  const world1912 = () => {
+  const world1912 = (depth = 3800) => {
     try {
       if (!localStorage.getItem(SAVED_1912)) localStorage.setItem(SAVED_1912, JSON.stringify({ world: { ...settings.data.world }, seabedDepth: phys.seabedDepth, instantEngines: settings.data.physics.instantEngines } satisfies Kept));
     } catch { /* storage unavailable */ }
     Object.assign(settings.data.world, { kind: 'flat', relief: 0, land: 'off' });
     settings.data.physics.instantEngines = false;
-    phys.seabedDepth = 3800;
+    phys.seabedDepth = depth;
     settings.commit();
   };
   /** The night of 1912, with her or (to see how they would have fared) one of her sisters in her place. */
@@ -300,6 +301,47 @@ async function main() {
     voyage1912 = { cleared: null, steady: null, done: false };
     hud.toast(`${selected.name === titanic.name ? '' : `${selected.name} in Titanic's place. `}14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots`);
   };
+  /** A blow felt through her: how hard the view shakes (m), for how long (s), and how long is left. */
+  const jolt = { amp: 0, dur: 1, t: 0 }, joltOff = new THREE.Vector3();
+  /** The morning of 21 November 1916 in the Kea Channel. */
+  const morning = new Morning1916(phys);
+  /** That morning under way: since when the sea has stopped gaining on her (if it has), and whether she has been seen in. */
+  let voyage1916: { steady: number | null; done: boolean } | null = null;
+  const PORTS_1916 = 'hullfall.ports1916';
+  /**
+   * The morning of 1916, with Britannic or (to see how they would have fared) one of her sisters in her place. `ports`:
+   * her lower-deck ports open, as her nurses had them that morning to air the wards.
+   */
+  const reenact1916 = (name: Liner = selected.name as Liner, ports = true) => {
+    try { sessionStorage.setItem(PORTS_1916, ports ? 'open' : 'shut'); } catch { /* storage unavailable */ }
+    if (name !== selected.name || selected.portsOpen) return changeShip(name, false, '1916');
+    night.stop(); voyage1912 = null; struck1912 = null;
+    world1912(MORNING.depth);
+    sim.follow = 'auto';
+    resetShip(true);
+    panel.usePreset('calm');
+    Object.assign(env.settings, { timeOfDay: MORNING.startHour, dayOfYear: MORNING.dayOfYear, latitude: MORNING.latitude, windSpeed: 2, cloudCover: 0.2 });
+    env.set({});
+    sim.paused = false;
+    sim.timeScale = 1;
+    objects.scene([MINE_1916]);
+    morning.start();
+    if (!ports) phys.setWardPorts(false);
+    voyage1916 = { steady: null, done: false };
+    devView([40, 40, -110], [300, 4, 10]);
+    panel.pane.refresh();
+    hud.toast(`${selected.name === 'HMHS Britannic' ? '' : `${selected.name} in Britannic's place. `}21 November 1916, 08:10, the Kea Channel. Outward bound for Mudros at 20 knots${ports ? ', her lower-deck ports open to air the wards' : ''}`);
+  };
+  morning.onEvent = (e) => {
+    if (e === 'mine') { Object.assign(jolt, { amp: 0.9, dur: 2.2, t: 2.2 }); audio.caption('[An explosion forward, starboard side]', 3); hud.toast('08:12 · A mine, against her starboard bow. Watertight doors closing: the door to boiler room 5 will not shut'); }
+    else if (e === 'turn') hud.toast('Captain Bartlett turns her for Kea, three miles off, to put her on the beach');
+    else if (e === 'stop') { audio.caption('[Screams astern]', 3); hud.toast('Her engines still turning for Kea: two boats lowered without orders are drawn into her screws, lifting clear astern'); }
+    else if (e === 'missed') hud.toast('The mine lay off her track. She steams on up the channel for Mudros');
+    else if (e === 'sunk') hud.toast(`She is gone, ${Math.round((sim.simTime - (morning.blast ?? sim.simTime)) / 60)} minutes after the mine (Britannic: 55 minutes, at 09:07)`);
+  };
+  /** Both mornings and nights put aside (a new voyage, a reset). */
+  const stopScenarios = () => { night.stop(); morning.stop(); voyage1912 = null; voyage1916 = null; };
+
   /**
    * The night of 1912 under way: when she cleared the ice (if she did), since when the sea has stopped gaining on her
    * (if it has), and whether she has been seen in to New York. Null outside that night.
@@ -307,6 +349,18 @@ async function main() {
   let voyage1912: { cleared: number | null; steady: number | null; done: boolean } | null = null;
   const arrival = new Arrival();
   arrival.onMenu = () => title.open();
+  /** She has lived through the morning of 1916: in to Mudros. */
+  const arrive1916 = () => {
+    if (!voyage1916 || voyage1916.done) return;
+    voyage1916.done = true;
+    const damaged = phys.flooding.damageTime !== null;
+    arrival.show({ ship: selected.name, damage: damaged ? { opened: 6, held: 0 } : null, place: 'mudros' }, (hour) => {
+      morning.stop();
+      sim.timeScale = 1;
+      env.settings.timeOfDay = hour; env.set({});
+      panel.pane.refresh();
+    });
+  };
   /** She has lived through it: in to New York, by the morning she would have got there. */
   const arrive = () => {
     if (!voyage1912 || voyage1912.done) return;
@@ -321,9 +375,11 @@ async function main() {
     });
   };
   menu.onNight1912 = () => reenact();
+  menu.onMorning1916 = () => reenact1916();
   const title = new MainMenu(selected), filmed = new MenuCamera();
   title.fps = () => stats.fps;
   title.onNight1912 = (name) => reenact(name);
+  title.onMorning1916 = (name, ports) => reenact1916(name, ports);
   title.onSettings = (tab) => menu.toggle(true, tab);
   menu.onMainMenu = () => title.open();
   menu.onChangeShip = () => title.open('new');
@@ -348,7 +404,7 @@ async function main() {
     }
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onReset: () => { voyage1912 = null; night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
@@ -599,13 +655,13 @@ async function main() {
   // ---------- Icebergs and mines ----------
   objects.onNote = (t) => hud.toast(t);
   const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
-  phys.obstacles.onBlast.push((p, kg) => {
+  phys.obstacles.onBlast.push((p, kg, id) => {
     const at = V(p);
     effects.burst('explosion', at, kg, true);
     worldSounds.explosion(at, kg, true, camera.position);
     ship.fittings.blast(at, kg, ship.pieceRefs());
     audio.caption('[A mine explodes]', 2.5);
-    hud.toast(`Mine exploded (${kg.toFixed(0)} kg of TNT)`);
+    if (id !== MINE_1916.id) hud.toast(`Mine exploded (${kg.toFixed(0)} kg of TNT)`);
   });
   let iceToastAt = -1e9, iceScrape = 0, iceCrunchAt = -1e9;
   const iceAt = new THREE.Vector3();
@@ -830,7 +886,7 @@ async function main() {
         });
       }
     },
-    freshShip: () => { night.stop(); resetShip(); },
+    freshShip: () => { stopScenarios(); resetShip(); },
   }) : null;
   // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
   // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
@@ -890,7 +946,7 @@ async function main() {
   window.addEventListener('pagehide', keepVoyage);
   /** A saved voyage put back: the world she was in, the hour, where she lay and every scar she had. */
   const resumeVoyage = (v: SavedVoyage) => {
-    night.stop();
+    stopScenarios();
     if (v.mode === '1912') world1912(); else restoreWorld();
     phys.seabedDepth = v.seabedDepth;
     // The map where she was (her pose is kept relative to it).
@@ -947,9 +1003,8 @@ async function main() {
     resumeVoyage(v);
   };
   title.onNewVoyage = (o) => {
-    voyage1912 = null;
+    stopScenarios();
     clearVoyage();
-    night.stop();
     restoreWorld();
     settings.data.world.land = o.waters;
     settings.commit();
@@ -1154,6 +1209,7 @@ async function main() {
     if (embark === 'continue') { const v = loadVoyage(); if (v) resumeVoyage(v); }
     title.close();
     if (embark === '1912') reenact();
+    if (embark === '1916') { let open = true; try { open = sessionStorage.getItem(PORTS_1916) !== 'shut'; } catch { /* storage unavailable */ } reenact1916(selected.name as Liner, open); }
   }
   loading.hide();
   music.show('loading', false);
@@ -1215,7 +1271,7 @@ async function main() {
       p = phys.main.body.translation();
     }
     guard('objects', () => objects.update(simAdvance));
-    if (!sim.paused) night.update(sim.simTime);
+    if (!sim.paused) { night.update(sim.simTime); morning.update(sim.simTime); }
 
     ship.syncVisual(renderT);
     ship.animate(simAdvance);
@@ -1450,7 +1506,17 @@ async function main() {
     shipLights.value = phys.lights < 0.98 && phys.lights > 0.02 ? phys.lights * (0.75 + 0.25 * Math.sin(now * 0.037) * Math.sin(now * 0.011)) : phys.lights;
     postFx.update(env.night, rig.underwater, ocean.clarity.value, camera.position.distanceTo(controls.target), !sim.paused && !settings.data.accessibility.reduceMotion);
     postFx.setSun(env.sunDir, env.sun.color, env.settings.haze, env.settings.cloudCover);
+    // A heavy blow felt through the ship shakes the view for a moment (taken off again after the frame is drawn, so the
+    // cameras never see it).
+    const shook = jolt.t > 0 && !designing;
+    if (shook) {
+      const k = jolt.amp * (jolt.t / jolt.dur) ** 2, f = performance.now() / 1000;
+      joltOff.set(Math.sin(f * 61) + Math.sin(f * 37) * 0.5, Math.sin(f * 53 + 1) * 0.8, Math.sin(f * 47 + 2) + Math.sin(f * 29) * 0.5).multiplyScalar(k);
+      camera.position.add(joltOff); camera.updateMatrixWorld();
+      jolt.t = Math.max(0, jolt.t - frameDt);
+    }
     if (fitCanvas()) shaders.draw(() => { if (designing) renderer.render(scene, camera); else postFx.render(); });
+    if (shook) { camera.position.sub(joltOff); camera.updateMatrixWorld(); }
     const t3 = performance.now();
     stats.oceanMs = stats.oceanMs * 0.9 + (t2 - t1) * 0.1;
     stats.renderMs = stats.renderMs * 0.9 + (t3 - t2) * 0.1;
@@ -1487,7 +1553,15 @@ async function main() {
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
     const tel = phys.telemetry(sim.simTime);
-    music.update(night.running, tel.floodT, tel.foundered, phys.broken);
+    music.update(night.running || morning.running, tel.floodT, tel.foundered, phys.broken);
+    // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.
+    if (voyage1916 && !voyage1916.done && !tel.foundered && !phys.broken) {
+      if (!morning.running && morning.blast === null && phys.flooding.damageTime === null && !phys.obstacles.mines.some((m) => m.spec.historic)) arrive1916();
+      else if (tel.sinceDamage !== null && tel.sinceDamage > 1800 && tel.inflowTps < 0.05) {
+        voyage1916.steady ??= sim.simTime;
+        if (sim.simTime - voyage1916.steady > 300) arrive1916();
+      } else voyage1916.steady = null;
+    }
     // The night of 1912 lived through: a minute after she clears the ice, or once the sea has stopped gaining on her
     // (half an hour or more after it struck, the water steady for five minutes), she is seen in to New York.
     if (voyage1912 && !voyage1912.done && !tel.foundered && !phys.broken) {

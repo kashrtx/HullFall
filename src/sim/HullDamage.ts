@@ -496,6 +496,13 @@ export class HullDamage {
     return this.leakArea(c) - before;
   }
 
+  /** Visual-only hole torn by a blast for damage whose flooding is set down elsewhere (the calibrated mine of 1916). */
+  markHole(x: number, y: number, side: number, radius: number) {
+    this.emit({ type: 'scorch', x, y, side, radius: radius * 1.8 });
+    this.emit({ type: 'dent', x, y, side, radius: radius * 2.2, depth: 1.2 });
+    this.emit({ type: 'hole', x, y, side, radius });
+  }
+
   /** Visual-only seam line for damage created elsewhere (the calibrated 1912 breaches). */
   markSeam(x0: number, x1: number, y: number, side: number) {
     this.emit({ type: 'scrape', ax: x0, ay: y, bx: x1, by: y, side, width: 0.9 });

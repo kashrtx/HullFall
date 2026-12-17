@@ -122,3 +122,27 @@ export const DAMAGE_1912: { compartment: string; area: number; height: number }[
   { compartment: 'Boiler room 6', area: 0.15,  height: 2.6 },
   { compartment: 'Boiler room 5', area: 0.05,  height: 2.5 },
 ];
+
+/**
+ * The mine of 21 November 1916, Kea Channel (Britannic, 08:12): it went off against her starboard bow, between holds 2
+ * and 3. The forepeak and holds 1–3 opened to the sea, the firemen's passage carried water aft into boiler room 6, and
+ * the watertight door between boiler rooms 6 and 5 (bulkhead E) would not close. She would have floated so; the sea came
+ * in at her open lower-deck ports as she went down by the head and listed to starboard, and she was gone in 55 minutes.
+ *
+ * CALIBRATED, not measured: areas fitted (Cd 0.6) so that Britannic with her ward ports open founders 55 min after the
+ * blast (sim: 55 min) and with them shut stays afloat, as the inquiry and later studies judged. `wing`: the water held to
+ * starboard in her wing bunkers and the passage (m off the centreline), which is what listed her that way.
+ */
+export const DAMAGE_1916 = {
+  breaches: [
+    { compartment: 'Forepeak',      area: 0.05,  height: 3.0 },
+    { compartment: 'No. 1 hold',    area: 0.175, height: 3.0 },
+    { compartment: 'No. 2 hold',    area: 0.455, height: 3.5, at: 'aft' as const },
+    { compartment: 'No. 3 hold',    area: 0.455, height: 3.5, at: 'fwd' as const },
+    { compartment: 'Boiler room 6', area: 0.105, height: 2.5 },
+  ],
+  jammedDoor: 'E',
+  wing: [['Boiler room 6', 1.6], ['No. 3 hold', 0.6], ['No. 2 hold', 0.6], ['No. 1 hold', 0.4]] as [string, number][],
+  /** Where the mine went off (ship frame: between holds 2 and 3, starboard, below the waterline). */
+  blastHeight: 4,
+};

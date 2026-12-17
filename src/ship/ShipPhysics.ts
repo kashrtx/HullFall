@@ -6,7 +6,7 @@ import { buildHullMeshes, buildSegmentMesh, signedVolume, type TriMesh } from '.
 import { DeckWash } from '../sim/DeckWash';
 import { Anchor } from '../sim/Anchor';
 import type { ShipParticulars } from './titanic/particulars';
-import { DAMAGE_1912, titanicSubdivision } from './titanic/subdivision';
+import { DAMAGE_1912, DAMAGE_1916, titanicSubdivision } from './titanic/subdivision';
 import { HydrostaticSolver, type HydroResult, type PressureField, type Pose, type StationBins } from '../sim/Hydrostatics';
 import { Hydrodynamics, type HydroDynParams } from '../sim/Hydrodynamics';
 import { MassModel, type MassProperties, type WeightItem } from '../sim/MassModel';
@@ -126,6 +126,12 @@ const CRACK_RATE = 0.35;
 const CRACK_BREAK = 0.45;
 /** Sustained overload that breaks the hull outright (a crack would not have time to start). */
 const GROSS_OVERLOAD = 1.35;
+/** Depth (m, of its middle) past which a falling piece is also turned deck up (see fallOver). */
+const DECK_UP_DEPTH = 400, DECK_UP_FROM = 150;
+/** The blow of the mine of 1916 on her hull (N·s): her bow heaved up and she rolls away from it, then settles. */
+const MINE_1916_JOLT = 8e7;
+/** Radius of the hole the mine of 1916 tore in her plating (m, as drawn). */
+const MINE_1916_HOLE = 2.8;
 /** Crack length between shell tears (m), about one strake. */
 const CRACK_TEAR_STEP = 1.8;
 
@@ -603,7 +609,8 @@ export class ShipPhysics {
                 kind: 'scuttle', label: `${row.name} deck sidelights (${side > 0 ? 'stbd' : 'port'})`, compartment: c.index,
                 pos: v3(x, y, side * this.hull.halfBreadth(x, y)), area, cd: 0.6, open: true,
               });
-              if (this.p.name === 'HMHS Britannic' && ['E', 'F'].includes(row.name)) this.wardPorts.push({ opening, shut: area });
+              // (Britannic's ward ports; on the night of 1916 any of the sisters may have hers so.)
+              if (['E', 'F'].includes(row.name)) this.wardPorts.push({ opening, shut: area });
             }
           }
         }
@@ -714,6 +721,7 @@ export class ShipPhysics {
 
   reset() {
     this.groundDrag = null;
+    this.bowStrike1916 = false;
     this.wash.reset();
     this.anchor.reset();
     const T = this.p.designDraft;
@@ -790,6 +798,56 @@ export class ShipPhysics {
     }
   }
 
+  /**
+   * The mine of 1916 against her starboard bow (DAMAGE_1916): a blast on the plating, the spaces it opened, the jammed
+   * door, and water held to starboard. Her ports are as they are (open them for 1916 as her nurses had them). From
+   * now on her stem striking the bottom while she is still afloat aft bends her bow, as Britannic's was.
+   */
+  applyMineDamage1916(simTime: number) {
+    const d = DAMAGE_1916, at = (name: string) => this.compartments.find((c) => c.name === name);
+    const h2 = at('No. 2 hold'), h3 = at('No. 3 hold');
+    if (h2 && h3) {
+      // The blast itself: plating holed and dented, her side pushed in (the flooding below is set down, calibrated).
+      const x = (h2.xAft + h3.xFwd) / 2, y = d.blastHeight, z = this.hull.halfBreadth(x, y);
+      this.damage.crush({ x, y, z, dx: 0, dy: 0, dz: -1, depth: 1.6, radius: 6 });
+      // Torn open, the plating blown in round it and blackened (what came in through it is set down below).
+      this.damage.markHole(x, y, 1, MINE_1916_HOLE);
+      this.damage.markSeam(x - 12, x - MINE_1916_HOLE, y - 1.5, 1);
+      this.damage.markSeam(x + MINE_1916_HOLE, x + 12, y + 1, 1);
+      // And the whole of her shaken by it: thrown up and away to port at the bow, so she lurches, rolls and settles
+      // (a mine's gas bubble under the plating heaves a ship as much as it holes her).
+      this.applyImpulseAt(v3(x, y, z), v3(0, 0.8, -0.6), MINE_1916_JOLT);
+    }
+    for (const b of d.breaches) {
+      const c = at(b.compartment);
+      if (!c) continue;
+      const x = b.at === 'aft' ? c.xAft + 1 : b.at === 'fwd' ? c.xFwd - 1 : (c.xAft + c.xFwd) / 2;
+      this.flooding.addBreach(c.index, v3(x, b.height, this.hull.halfBreadth(x, b.height)), b.area, `Mine damage — ${c.name}`, simTime);
+    }
+    for (const door of this.flooding.doors) if (door.bulkhead === d.jammedDoor) { door.open = true; door.jammed = true; }
+    for (const [name, z] of d.wing) { const c = at(name); if (c) this.flooding.wing[c.index] = z; }
+    this.bowStrike1916 = true;
+  }
+  /** Armed by the mine of 1916: her stem has yet to strike the bottom. */
+  bowStrike1916 = false;
+
+  /**
+   * Her stem on the bottom while she is still afloat aft (she was 269 m long; the Kea Channel is 120 m deep): the bow
+   * takes her weight and bends and buckles just forward of the well deck, as Britannic's wreck shows, though she does
+   * not break.
+   */
+  private bendBowOnBottom() {
+    if (!this.bowStrike1916 || this.segments.length !== 1) return;
+    const on = this.aground.get(this.segments[0]);
+    if (!on || !on.x.some((x) => x > this.p.lengthBP - 45)) return;
+    this.bowStrike1916 = false;
+    const L = this.p.lengthBP, xs = L - 30, top = this.hull.top(xs);
+    // Driven up and back from the stem, folding at the forward well deck; plating split along the fold.
+    this.damage.crush({ x: L - 4, y: 4, z: 0, dx: -0.6, dy: 0.8, dz: 0, depth: 5, radius: 9, reach: 7 });
+    this.damage.crush({ x: xs, y: top, z: 0, dx: 0, dy: -1, dz: 0.3, depth: 2.4, radius: 10, bend: true });
+    for (const s of [1, -1]) this.damage.markSeam(xs - 6, xs + 6, top - 3, s);
+  }
+
   /** The 1912 damage to a compartment is stopped by her inner skin (Britannic's machinery spaces). */
   innerSkinHolds1912(compartment: string) {
     return this.p.name === 'HMHS Britannic' && /boiler room|engine room/i.test(compartment);
@@ -852,8 +910,13 @@ export class ShipPhysics {
     // Arm × (0, F, 0): buoyancy pushing up at the point above her weight.
     const arm = rotate(q, v3(-lean * WRECK_BG, WRECK_BG, 0)), av = sg.body.angvel(), w = rotateInv(q, v3(av.x, av.y - swirl, av.z));
     let tx = -arm.z * F, tz = arm.x * F;
-    // (Dead on her back nothing turns her: she falls off it to one side.)
     const u = rotate(q, v3(0, 1, 0)), f = rotate(q, v3(1, 0, 0));
+    // The swing round deck up takes a long fall (her pieces of 1912 came round on the way down 3,800 m). Going down
+    // over on her side in shallow water she has no room for it, and lies on that side (Britannic, 1916, in 120 m): the
+    // roll of it comes in with depth.
+    const deep = smoothstep(0, 1, (-com.y - DECK_UP_FROM) / (DECK_UP_DEPTH - DECK_UP_FROM)), fl = Math.hypot(f.x, f.z);
+    if (deep < 1 && fl > 1e-3) { const roll = (tx * f.x + tz * f.z) / (fl * fl); tx -= (1 - deep) * roll * f.x; tz -= (1 - deep) * roll * f.z; }
+    // (Dead on her back nothing turns her: she falls off it to one side.)
     if (u.y < -0.99) { tx += 0.05 * stiff * f.x; tz += 0.05 * stiff * f.z; }
     const damp = rotate(q, v3(-2 * WRECK_ROLL_DAMPING * Math.sqrt(stiff * I.x) * w.x, 0, -2 * WRECK_PITCH_DAMPING * Math.sqrt(stiff * I.z) * w.z));
     const t = r.torque;
@@ -876,7 +939,15 @@ export class ShipPhysics {
       // (Stalled near the surface she is still floating on end, as the stern of 1912 did: that is not standing on anything.)
       if (low < this.groundY(com.x, com.z) + 8 || (com.y < -60 && Math.hypot(v.x, v.y, v.z) < 1.5)) {
         const t = (weight * WRECK_TOPPLE * steep) / l;
-        sg.body.addTorque({ x: ax * t, y: 0, z: az * t }, true);
+        // Laid down along her length always; brought round deck up as well only on a long fall (her pieces of 1912
+        // came round on the way down 3,800 m). In shallow water a ship already over on her side stays there: Britannic
+        // of 1916 lies on her starboard side in 120 m, her bow struck on the bottom (righted, she broke in two).
+        let tx = ax * t, tz = az * t;
+        if (com.y > -DECK_UP_DEPTH) {
+          const px = -f.z, pz = f.x, pl = Math.hypot(px, pz);
+          if (pl > 1e-3) { const d = (tx * px + tz * pz) / (pl * pl); tx = d * px; tz = d * pz; }
+        }
+        sg.body.addTorque({ x: tx, y: 0, z: tz }, true);
       }
     }
   }
@@ -1146,6 +1217,7 @@ export class ShipPhysics {
     this.contact ??= new GroundContact(this.hull, this.ground, this.p.lengthBP, this.damage.field,
       (x) => (x > 40 && x < 205 ? Math.max(this.profile.topY(x), UPPER_TOP) : 0), (c) => this.damage.crush(c));
     for (const sg of this.segments) { const t = this.contact.solve(sg, dt); if (t) this.aground.set(sg, t); }
+    this.bendBowOnBottom();
   }
 
   /**
@@ -1412,7 +1484,10 @@ export class ShipPhysics {
     // (A blow of a few hundredths of a second does not bend a ship: she feels what she is left lying on.)
     this.borne += (Math.min(this.pressing, 4e8) - this.borne) * Math.min(1, dt / 1.5);
     const t = (this.lies = this.aground.get(sg) ?? (this.borne > 1e6 ? this.lies : null)), all = t ? t.f.reduce((a, b) => a + b, 0) : 0;
-    if (t && all > 0) t.x.forEach((x, i) => pts.push({ x, f: (t.f[i] * this.borne) / all }));
+    // (Along her own up axis, as her weight is taken: lying over on her side, the ground holds her up across her
+    // beam, not against her keel. Taken whole, it threw a ship heeled over on the bottom into two pieces.)
+    const r = sg.body.rotation() as Quat, upY = Math.max(0, 1 - 2 * (r.x * r.x + r.z * r.z));
+    if (t && all > 0) t.x.forEach((x, i) => pts.push({ x, f: (t.f[i] * this.borne * upY) / all }));
     this.girder.setSupport(pts);
   }
 

@@ -26,6 +26,8 @@ export interface Door {
   open: boolean;
   /** Torn by damage (not a door): always open, removed by a repair. */
   rupture?: boolean;
+  /** Wrenched by a blast so that it will not close from the bridge (the door of 1916); a repair frees it. */
+  jammed?: boolean;
 }
 
 export interface CompartmentState {
@@ -58,6 +60,12 @@ export class FloodingSystem {
   totalInflowRate = 0; // m³/s from the sea, net
   private delta: Float64Array;
   private massItems: WeightItem[];
+  /**
+   * Water held to one side of a compartment (m the centre of its weight stands off the centreline, + to starboard): the
+   * wing bunkers and side passages a blast floods first, which the water in the main space does not reach to level
+   * out. Set by a calibrated damage pattern (the mine of 1916); cleared with the damage.
+   */
+  readonly wing: Float64Array;
   /** Number of the next opening (its id). */
   nextId = 0;
   /**
@@ -73,6 +81,7 @@ export class FloodingSystem {
     }));
     this.delta = new Float64Array(comps.length);
     this.massItems = comps.map((c) => ({ id: `flood-${c.index}`, label: `Water: ${c.name}`, massKg: 0, pos: v3() }));
+    this.wing = new Float64Array(comps.length);
 
     // Downflooding paths at the top of the hull side (become active once the hull top goes under).
     for (const c of comps) {
@@ -112,11 +121,13 @@ export class FloodingSystem {
     this.openings = this.openings.filter((o) => o.kind !== 'breach' || kept.has(o));
     for (const s of this.state) { s.volume = 0; s.netRate = 0; s.source = 0; s.drain = 0; s.overtopping = false; }
     this.doors = this.doors.filter((d) => !d.rupture);
+    for (const d of this.doors) d.jammed = false;
     this.totalInflowRate = 0;
     this.damageTime = null;
+    this.wing.fill(0);
   }
 
-  setDoors(open: boolean) { for (const d of this.doors) if (!d.rupture) d.open = open; }
+  setDoors(open: boolean) { for (const d of this.doors) if (!d.rupture && !d.jammed) d.open = open; }
 
   /**
    * A tear in bulkhead k (between compartments k and k+1) where damage reached it: grows if the
@@ -259,7 +270,7 @@ export class FloodingSystem {
     for (let i = 0; i < this.comps.length; i++) {
       const s = this.state[i], w = this.massItems[i];
       w.massKg = s.volume * RHO_SEA;
-      if (s.volume > 1e-6) { w.pos.x = s.sol.cx; w.pos.y = s.sol.cy; w.pos.z = s.sol.cz; }
+      if (s.volume > 1e-6) { w.pos.x = s.sol.cx; w.pos.y = s.sol.cy; w.pos.z = s.sol.cz + this.wing[i]; }
     }
     return this.massItems;
   }

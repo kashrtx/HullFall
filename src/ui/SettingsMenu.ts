@@ -35,6 +35,8 @@ export class SettingsMenu {
   private waitingFor: Action | null = null;
   /** Play the collision of 1912. */
   onNight1912: (() => void) | null = null;
+  /** Play the mine of 1916. */
+  onMorning1916: (() => void) | null = null;
   /** Back to the main menu. */
   onMainMenu: (() => void) | null = null;
   /** Take command of another ship (the main menu's new voyage, with her shown as she is chosen). */
@@ -146,6 +148,9 @@ export class SettingsMenu {
         const n = document.createElement('button'); n.className = 'key'; n.textContent = 'Start';
         n.addEventListener('click', () => { this.toggle(false); this.onNight1912?.(); });
         row('Play out 14 April 1912', 'A loose re-creation from a minute before the collision: the berg is sighted, she turns too late, and the ice opens six compartments, as it did in 1912. Left alone she founders in about 2 h 40 min here; the model is an approximation and can differ from history (speed up time in the sandbox panel)', n);
+        const m = document.createElement('button'); m.className = 'key'; m.textContent = 'Start';
+        m.addEventListener('click', () => { this.toggle(false); this.onMorning1916?.(); });
+        row('Play out 21 November 1916', 'Britannic in the Kea Channel: a mine against her starboard bow, the door to boiler room 5 jammed, her lower-deck ports open. She lists to starboard as the sea comes in at them, and founders in about 55 minutes, her bow striking the bottom 120 m down while her stern is still afloat. With the ship in command (her ports open, as they were)', m);
         select('world', 'kind', 'Sea floor', [['flat', 'Flat'], ['dunes', 'Dunes'], ['hills', 'Hills'], ['ridges', 'Ridges'], ['canyon', 'Canyon'], ['seamounts', 'Seamounts']], 'The depth is in the sandbox panel (Seabed & land)');
         slider('world', 'relief', 'Relief', 0, 1, 0.01, 'How far hills and valleys rise above and fall below the plain');
         slider('world', 'roughness', 'Roughness', 0, 1, 0.01, 'Smooth, or broken up into knolls, gullies and boulders');

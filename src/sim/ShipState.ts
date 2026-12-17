@@ -302,7 +302,7 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
 
 /** Physics methods the main thread may call; each runs on the mirror and is sent to the worker. */
 export const COMMAND_PATHS = [
-  'reset', 'restoreVoyage', 'placeAt', 'setWardPorts', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'shiftOrigin', 'setForwardSpeed',
+  'reset', 'restoreVoyage', 'placeAt', 'setWardPorts', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'applyMineDamage1916', 'shiftOrigin', 'setForwardSpeed',
   'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam', 'damage.crush',
   'setTerrain', 'obstacles.set', 'obstacles.add', 'obstacles.remove', 'obstacles.move', 'obstacles.push', 'obstacles.detonate', 'obstacles.blast', 'obstacles.chip', 'obstacles.split',
   'flooding.setDoors', 'flooding.reset', 'flooding.addBreach',

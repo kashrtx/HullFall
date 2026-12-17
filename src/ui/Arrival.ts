@@ -25,6 +25,8 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 export interface Arrived {
   ship: string;
+  /** Where she was bound: New York (1912), or Mudros, to embark the wounded (1916). */
+  place?: 'new-york' | 'mudros';
   /** She met the ice and lived (null: she missed it). The spaces opened, and those her inner skin kept dry. */
   damage: { opened: number; held: number } | null;
 }
@@ -45,22 +47,28 @@ export class Arrival {
    * When she arrives: from 23:40 on Sunday 14 April at her speed, but not before the Wednesday morning she was due.
    * Returns the hour of the day she arrives (to light the scene by).
    */
-  static when(damaged: boolean): { date: Date; hour: number; knots: number } {
+  static when(damaged: boolean, place: 'new-york' | 'mudros' = 'new-york'): { date: Date; hour: number; knots: number } {
     // Undamaged she would have run on at about her service speed; down by the head, with her forward holds full, slowly.
-    const knots = damaged ? 12 : 21;
-    const start = Date.UTC(1912, 3, 14, 23, 40), due = Date.UTC(1912, 3, 17, 7, 30);
-    const date = new Date(Math.max(start + (MILES / knots) * 3600e3, due));
+    const knots = damaged ? 12 : place === 'mudros' ? 20 : 21;
+    // (Mudros: some 170 miles on from the Kea Channel, from 08:12 on 21 November 1916.)
+    const start = place === 'mudros' ? Date.UTC(1916, 10, 21, 8, 12) : Date.UTC(1912, 3, 14, 23, 40);
+    const due = place === 'mudros' ? start : Date.UTC(1912, 3, 17, 7, 30);
+    const date = new Date(Math.max(start + ((place === 'mudros' ? 170 : MILES) / knots) * 3600e3, due));
     return { date, hour: date.getUTCHours() + date.getUTCMinutes() / 60, knots };
   }
 
   /** Dark, `lightUp` while nothing can be seen (the morning set in), then the card. */
   show(a: Arrived, lightUp: (hour: number) => void) {
-    const { date, hour, knots } = Arrival.when(!!a.damage);
+    const place = a.place ?? 'new-york', { date, hour, knots } = Arrival.when(!!a.damage, place);
     const black = this.el.querySelector<HTMLElement>('.black')!;
-    const day = `${DAYS[date.getUTCDay()]} ${date.getUTCDate()} April 1912`;
+    const day = `${DAYS[date.getUTCDay()]} ${date.getUTCDate()} ${place === 'mudros' ? 'November 1916' : 'April 1912'}`;
     const clock = `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`;
     const name = a.ship.replace(/^(RMS|HMHS) /, '');
-    const text = !a.damage
+    const text = place === 'mudros'
+      ? !a.damage
+        ? `The mine lay off her track. ${name} steamed on up the Kea Channel and across the Aegean, and dropped anchor in Mudros harbour at nightfall, ready to take aboard the wounded of the Salonika front.`
+        : `Her ports shut, the sea had no way into her beyond the spaces the mine opened, and her bulkheads held. Down by the head, she made ${knots} knots for Mudros and came in under her own steam, to the cheers of the hospital ships at anchor.`
+      : !a.damage
       ? `The ice went by close enough to touch. ${name} steamed on through the night and the days after, took on her pilot off Sandy Hook, and was warped in to Pier 59 on the North River as she was due. Nobody ashore knew how near it had been.`
       : a.damage.held
         ? `${NUM[a.damage.opened]} of her forward spaces stood open to the sea, but her inner skin kept ${a.damage.held === 1 ? 'one more' : `${NUM[a.damage.held].toLowerCase()} more`} dry and her bulkheads held. Down by the head, she made ${knots} knots for New York and came up the Narrows under her own steam, a day and more behind her time.`
@@ -69,7 +77,7 @@ export class Arrival {
     black.style.opacity = '1';
     setTimeout(() => {
       lightUp(hour);
-      this.el.insertAdjacentHTML('beforeend', `<div class="card" role="dialog" aria-labelledby="arrival-h"><small>${day} · ${clock}</small><h2 id="arrival-h">${name} arrives at New York</h2><p>${text}</p><button class="go" data-a="sail">Sail on</button><button data-a="menu">Main menu</button></div>`);
+      this.el.insertAdjacentHTML('beforeend', `<div class="card" role="dialog" aria-labelledby="arrival-h"><small>${day} · ${clock}</small><h2 id="arrival-h">${name} arrives at ${place === 'mudros' ? 'Mudros' : 'New York'}</h2><p>${text}</p><button class="go" data-a="sail">Sail on</button><button data-a="menu">Main menu</button></div>`);
       const card = this.el.querySelector<HTMLElement>('.card')!;
       card.addEventListener('click', (e) => {
         const b = (e.target as HTMLElement).closest('button');

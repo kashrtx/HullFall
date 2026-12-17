@@ -58,7 +58,7 @@ Then open http://localhost:5173.
 |---|---|
 | `npm run dev` | Dev server with hot reload |
 | `npm test` | Physics tests: hydrostatics against analytic results, flooding, damage, breakup, pull bending, the tuning against published Titanic figures |
-| `npm run scenario` | Headless trials: the model's 1912 sinking timeline, the same damage on each sister, speed trials and turning circle (about 3 min) |
+| `npm run scenario` | Headless trials: the model's 1912 sinking timeline, the iceberg of 1912 and the mine of 1916 on each sister, speed trials and turning circle (about 4 min) |
 | `npm run build` | Typecheck and production build into `dist/` |
 
 The ship physics runs in a Web Worker on its own CPU core, so high time scales don't slow the frame rate (the panel's "Achieved ×" shows the real speed). To run the physics on the main thread for comparison, open http://localhost:5173/?physics=main. The app also falls back to the main thread by itself if a worker can't be created.
@@ -108,6 +108,7 @@ Water can wash over the weather decks, run downhill as the ship heels and drain 
 - **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
 - **The 1912 scenario:** an approximation of the iceberg damage floods the bow; in the current model she breaks near the after expansion joint and founders at about 02:24 (the real ship sank at about 02:20). The outcome comes from the simplified models and can differ from run to run and from history.
 - **What if her sisters had met that iceberg?** Choose the ship for the night of 1912 and put a sister on the same course against the same ice, with the same damage to her outer plating. Olympic as built in 1911 was Titanic's twin below the waterline: she floods the same six spaces and founders the same way. Britannic, built after the disaster, has an inner skin along her boiler and engine rooms and higher bulkheads: the ice floods only her forepeak and first three holds, and she stays afloat, down by the head. (`npm run scenario` runs all three.) A ship that lives through the night, by missing the ice or by staying afloat, is seen in to New York on the day she would have arrived.
+- **The morning of 1916:** 21 November, 08:12, the Kea Channel. A mine laid by U-73 goes off against Britannic's starboard bow: she lurches and rolls, the forepeak and first three holds open, water runs aft to boiler room 6, and the door to boiler room 5 is jammed. Captain Bartlett turns her for Kea to beach her, her engines kept running: two boats lowered without orders are drawn into her screws as they lift clear astern. Her lower-deck ports were open to air the wards: as she lists to starboard the sea comes in at them, and she founders in about 55 minutes (09:07 in 1916). At 269 m long in 120 m of water, her bow strikes the bottom while her stern is still afloat; the bow buckles, but she goes down whole and settles on her starboard side. With her ports shut she floats. Put Titanic or Olympic in her place (no inner skin, lower bulkheads) and they go in about 45 minutes. A ship that lives through it reaches Mudros. Calibrated like 1912: the mine's openings are set down (DAMAGE_1916), the rest is the physics.
 
 ### Destruction tools
 | Tool | What it does |
@@ -124,6 +125,7 @@ Water can wash over the weather decks, run downhill as the ship heels and drain 
 The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip them, cut them in two, blow them up or tow them.
 
 ### World and presentation
+- **The morning of 21 November 1916** (on the main menu, with any sister and her ports open or shut; also in the panel and in Settings → World): Britannic and the mine in the Kea Channel, as above.
 - **The night of 14 April 1912, 23:40** (on the main menu, with Titanic or either sister in her place; also in the panel and in Settings → World), a loose re-creation of the approach: she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
 - **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
 - **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.

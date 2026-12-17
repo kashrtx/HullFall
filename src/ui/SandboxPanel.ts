@@ -38,6 +38,8 @@ export function createSandboxPanel(opts: {
   onReset: () => void;
   /** Play the collision of 14 April 1912. */
   onNight1912: () => void;
+  /** The morning of 1916 (Kea Channel, the mine), with the ship in command. */
+  onMorning1916: () => void;
   /** An order the engines can't carry out, and why. */
   onEngineFault?: (why: string) => void;
   /** How far you can see into the water (m); the ocean shader's uniform. */
@@ -71,11 +73,13 @@ export function createSandboxPanel(opts: {
     phys.setForwardSpeed(22);
   });
   pane.addButton({ title: 'The night of 1912: a minute before the ice' }).on('click', () => opts.onNight1912());
+  pane.addButton({ title: 'The morning of 1916: the mine in the Kea Channel' }).on('click', () => opts.onMorning1916());
 
   const [pDamage, pSky, pWorld, pMore] = pane.addTab({ pages: [{ title: 'Damage' }, { title: 'Sky & sea' }, { title: 'World' }, { title: 'More' }] }).pages;
 
   // ---- Flooding ----
   pDamage.addButton({ title: 'The iceberg’s damage of 1912' }).on('click', () => phys.applyIcebergDamage1912(sim.simTime));
+  pDamage.addButton({ title: 'The mine’s damage of 1916' }).on('click', () => phys.applyMineDamage1916(sim.simTime));
   // Reads the real door state, so the bridge switch and the keyboard keep this box in step.
   const doors = {
     get open() { return phys.flooding.doors.some((d) => d.open && !d.rupture); },
