@@ -516,6 +516,28 @@ export class Fittings {
   }
 
   /** Transfer intact boats to the evacuation renderer without spawning duplicate debris. */
+  bowerAnchors() {
+    return this.parts.filter(p => p.label === 'Bower anchor').map(p => {
+      const at = p.box.getCenter(new THREE.Vector3());
+      const geometry = new THREE.BufferGeometry();
+      const vertices = p.spans.flatMap(s => Array.from(s.geo.attributes.position.array.slice(s.start*3,(s.start+s.count)*3)));
+      geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+      geometry.translate(-at.x,-at.y,-at.z);
+      geometry.computeVertexNormals();
+      let out = false;
+      return {at,geometry, show: (down:boolean) => {
+        if (!p.groups) out = false;
+        if (!out && p.groups) return false;
+        if (out !== down) {
+          p.groups = down ? [] : null;
+          this.commit(p);
+          out = down;
+        }
+        return out;
+      }};
+    });
+  }
+
   boatStations() {
     return this.parts.filter(p => BOATS.test(p.label)).map(p => {
       const at = p.box.getCenter(new THREE.Vector3());

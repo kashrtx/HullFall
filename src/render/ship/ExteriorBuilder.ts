@@ -1362,7 +1362,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const zAx = new THREE.Vector3(-(h(hp.x + d, hp.y) - h(hp.x - d, hp.y)) / (2 * d), -(h(hp.x, hp.y) - h(hp.x, hp.y - d)) / d, 1).normalize();
       const xAx = new THREE.Vector3(1, 0, 0).addScaledVector(zAx, -zAx.x).normalize(), yAx = new THREE.Vector3().crossVectors(zAx, xAx);
       const M = new THREE.Matrix4().makeBasis(xAx, yAx, zAx).setPosition(hp.x, hp.y, h(hp.x, hp.y));
-      B.begin('Bower anchor');
+      B.begin('Hawse bolster');
       const put = (key: string, g: THREE.BufferGeometry) => {
         g.applyMatrix4(M);
         if (side < 0) {
@@ -1377,6 +1377,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         B.add(key, g);
       };
       put('ironwork', new THREE.TorusGeometry(1, 0.15, 8, 28).scale(hp.rx * 1.12, hp.ry * 1.18, 1.1));        // bolster round the pipe
+      B.begin('Bower anchor');
       put('ironwork', new THREE.CylinderGeometry(0.2, 0.26, 1.1, 10).rotateX(0.95).translate(0, -0.25, 0.1));  // shank
       put('anchor', new THREE.CylinderGeometry(0.34, 0.34, 2.1, 12).rotateZ(Math.PI / 2).translate(0, -0.62, 0.36));   // head
       put('anchor', new THREE.BoxGeometry(0.9, 0.7, 0.5).translate(0, -0.66, 0.36));

@@ -586,6 +586,8 @@ export class ShipPhysics {
   restoreVoyage(s: ShipStateMsg, obstacles: ObstacleSpec[] | null) {
     if (obstacles) this.obstacles.set(obstacles);
     applyState(this, s, true);
+    this.anchor.deployed = s.ship.anchors?.[0].deployed ?? false;
+    this.starboardAnchor.deployed = s.ship.anchors?.[1].deployed ?? false;
   }
 
   private addSidelightOpenings() {
@@ -717,7 +719,8 @@ export class ShipPhysics {
   }
 
   readonly wash: DeckWash;
-  readonly anchor = new Anchor();
+  readonly anchor = new Anchor(-1);
+  readonly starboardAnchor = new Anchor(1);
 
   reset(depth = this.seabedDepth) {
     // The worker receives reset before the next controls packet.
@@ -725,7 +728,7 @@ export class ShipPhysics {
     this.groundDrag = null;
     this.bowStrike1916 = false;
     this.wash.reset();
-    this.anchor.reset();
+    this.anchor.reset(); this.starboardAnchor.reset();
     const T = this.p.designDraft;
     this.mend();
     this.clearWear();
@@ -1089,7 +1092,7 @@ export class ShipPhysics {
       this.stepHinge(dt, simTime);
     }
 
-    this.anchor.step(this, dt);
+    this.anchor.step(this, dt); this.starboardAnchor.step(this, dt);
 
     // Windage on hull, superstructure and funnels (relative wind; also gives air drag under way).
     // After the break each piece catches the wind on its own share of the length.

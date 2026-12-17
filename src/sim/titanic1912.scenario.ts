@@ -11,7 +11,8 @@
  *               (break angle debated: Hackett & Bedford 1996 ≈ 11–15°; some survivor accounts steeper)
  *   02:20  foundered  →  2 h 40 min after the collision
  */
-import { it } from 'vitest';
+import { Distress } from './Distress';
+import { it, expect } from 'vitest';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { G, FT, RHO_SEA } from '../core/math';
 import { ShipPhysics } from '../ship/ShipPhysics';
@@ -59,6 +60,8 @@ it('1912 iceberg damage — flooding timeline', async () => {
     const xy = 2 * (q.x * q.y + q.w * q.z);
     return (-Math.asin(Math.max(-1, Math.min(1, xy))) * 180) / Math.PI;
   };
+  const alarm=new Distress();
+  let orderedAt=-1;
   let nextLog = 0;
   let yieldLogged = false, crackLogged = -10;
   const start = Date.now();
@@ -66,6 +69,7 @@ it('1912 iceberg damage — flooding timeline', async () => {
     ship.preStep(dt, stillWater, t);
     world.step();
     const el = t - t0;
+    if(orderedAt<0 && alarm.observe(ship.telemetry(t),ship.broken,fl.state.some(c=>c.overtopping),dt)) orderedAt=el;
     if (!ship.broken) peakU = Math.max(peakU, ship.girder.utilisation);
     // Progressive failure milestones: permanent bend, crack start, crack depth.
     if (!ship.broken) {
@@ -97,5 +101,8 @@ it('1912 iceberg damage — flooding timeline', async () => {
     : `FOUNDERED ${Math.floor(tm.founderedAt / 3600)}h ${Math.round((tm.founderedAt % 3600) / 60)}m after the collision (${clock(tm.founderedAt)}). Historical: 2h 40m (02:20).`);
   rows.push(`Peak girder utilisation before failure: ${(peakU * 100).toFixed(0)}%`);
   rows.push(`Water at foundering: ${((fl.totalWater * RHO_SEA) / 1000).toFixed(0)} t · wall time ${((Date.now() - start) / 1000).toFixed(0)} s`);
+  rows.push('Abandon ship at '+clock(orderedAt));
+  expect(orderedAt).toBeGreaterThan(0);
+  expect(orderedAt).toBeLessThan((tm.founderedAt??0)-200);
   console.log('\n' + rows.join('\n'));
 }, 900_000);

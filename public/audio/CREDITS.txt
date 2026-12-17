@@ -20,7 +20,7 @@ These were re-pitched, filtered, layered and reverberated for this mix.
 Original voyage score (tools/score.py)
 Headlands and Westward — sailing
 Night Watch — 1912
-Last Light — flooding and breakup
+The Last Watch — sinking, string quartet (tools/quartet.py)
 Rendered with FluidSynth and the TimGM6mb instrument bank.
 
 Evacuation crowd, layered and pitch shifted from BigSoundBank (CC0)

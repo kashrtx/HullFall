@@ -1,3 +1,4 @@
+import { Distress } from '../sim/Distress';
 import * as T from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ShipEntity } from '../ship/ShipEntity';
@@ -18,6 +19,9 @@ interface Boat {
   distance: number;
 }
 export interface EvacuationSave {
+  distress?: Omit<Distress, 'observe'>;
+  incident?: number;
+  rockets?: number;
   clock: number;
   nextRocket: number;
   boats: { status: Status; position: number[]; heading: number; distance: number }[];
@@ -89,6 +93,25 @@ export class Evacuation {
   private boats: Boat[] = [];
   private clock = 0;
   private nextRocket = 0;
+  private assessment = new Distress();
+  get evacuationOrdered() {
+    return this.assessment.ordered;
+  }
+  private incident = -1;
+  private rockets = 0;
+  onOrder?: (ordered: boolean) => void;
+  onImpact?: (at: T.Vector3) => void;
+  private fragments = new T.InstancedMesh(
+    new T.BoxGeometry(0.95, 0.13, 0.21),
+    new T.MeshStandardMaterial({ color: 0x936142 }),
+    32,
+  );
+  private impacts: { at: T.Vector3; time: number }[] = [];
+  prematureLaunch() {
+    if (this.ship.p.name !== 'HMHS Britannic' || this.incident >= 0 || this.evacuationOrdered) return;
+    this.incident = 0;
+    if (!this.boats.length) this.boats = schedule(this.stations);
+  }
   private readonly crowd: Emitter;
   private readonly motor: Emitter;
   private readonly tackle: Emitter;
@@ -135,7 +158,7 @@ export class Evacuation {
       new T.MeshStandardMaterial({ color: 0x493929 }),
       n * 2,
     );
-    for (const mesh of [this.hulls, this.oars, this.arms, this.falls, this.sparks, this.rocket]) {
+    for (const mesh of [this.hulls, this.oars, this.arms, this.falls, this.sparks, this.rocket, this.fragments]) {
       mesh.frustumCulled = false;
       this.group.add(mesh);
     }
@@ -169,13 +192,16 @@ export class Evacuation {
     return b.occupants;
   }
   shiftOrigin(x: number, z: number) {
-    for (const p of [this.origin, ...this.boats.map((b) => b.position)]) {
+    for (const p of [this.origin, ...this.impacts.map((i) => i.at), ...this.boats.map((b) => b.position)]) {
       p.x -= x;
       p.z -= z;
     }
   }
   save(): EvacuationSave {
     return {
+      distress: { ...this.assessment },
+      incident: this.incident,
+      rockets: this.rockets,
       clock: this.clock,
       nextRocket: this.nextRocket,
       boats: this.boats.map((b) => ({
@@ -189,7 +215,11 @@ export class Evacuation {
   reset(saved?: EvacuationSave) {
     this.boats = [];
     this.clock = saved?.clock ?? 0;
-    this.nextRocket = saved?.nextRocket ?? 1;
+    this.nextRocket = saved?.nextRocket ?? 0;
+    this.assessment = Object.assign(new Distress(), saved?.distress);
+    this.incident = saved?.incident ?? -1;
+    this.rockets = saved?.rockets ?? 0;
+    this.impacts = [];
     this.launchTime = -Infinity;
     this.group.visible = false;
     for (const e of [this.crowd, this.tackle, this.motor, this.rowing, this.report]) e.setLevel(0);
@@ -224,35 +254,44 @@ export class Evacuation {
     paused: boolean,
     night: number,
   ) {
-    const listing = Math.abs(tel.trimDeg) > 9 || Math.abs(tel.heelDeg) > 24;
-    const urgent = tel.foundered || this.ship.phys.broken || (listing && tel.floodT > 200);
+    const before = this.evacuationOrdered;
+    const danger = paused
+      ? before
+      : this.assessment.observe(
+          tel,
+          this.ship.phys.broken,
+          this.ship.phys.flooding.state.some((c) => c.overtopping),
+          dt,
+        );
+    if (before !== danger) this.onOrder?.(danger);
     if (!this.boats.length) {
-      if (paused || (!urgent && tel.floodT < 1800 && !(tel.floodT > 200 && tel.inflowTps > 30))) return;
+      if (!danger) return;
       this.boats = schedule(this.stations);
     }
     this.group.visible = true;
-    if (!paused) {
-      this.nextRocket -= dt;
-      // Run out the last falls early when the rate of flooding rises.
-      const speed = Math.max(
-        1,
-        Math.min(24, tel.inflowTps / 12),
-        tel.floodT / 4500,
-        Math.abs(tel.trimDeg) - 3,
-        Math.abs(tel.heelDeg) - 12,
-      );
+    // The bridge may muster while making way. Lower only when nearly stopped.
+    const clear = danger && tel.speedKn < 0.6 && !paused;
+    // Finish boats already on the falls if the flooding stabilises.
+    const finish = !danger && this.boats.some((b) => b.status === 'lowering') && this.clock > 0 && !paused;
+    if (finish) this.clock += dt;
+    const urgent =
+      clear && (tel.foundered || this.ship.phys.broken || Math.abs(tel.trimDeg) > 9 || Math.abs(tel.heelDeg) > 24);
+    if (!paused && this.incident >= 0) this.incident += dt;
+    if (danger && !paused) this.nextRocket -= dt;
+    if (clear) {
+      const speed = Math.max(1, Math.min(16, tel.inflowTps / 8), tel.floodT / 6000);
       this.clock = Math.max(urgent ? 200 : 0, this.clock + dt * speed);
     }
     const world = (x: number, y: number, z: number) => this.ship.groupAt(x).localToWorld(new T.Vector3(x, y, z));
     const bridge = world(190, 29, 0);
     const audible = !paused && bridge.y > 0;
     this.crowd.setPosition(bridge, listener);
-    const danger = tel.inflowTps > 0.1 || urgent;
+
     this.crowd.setLevel(
-      audible ? (this.clock < 180 || (danger && tel.floodT > 12000) ? 0.8 : danger ? 0.12 : 0) : 0,
+      audible && danger ? (this.clock < 180 || (danger && tel.floodT > 12000) ? 0.8 : danger ? 0.12 : 0) : 0,
       0.6,
     );
-    this.signals(time, bridge, listener, night, paused || (!danger && this.clock > 180));
+    this.signals(time, bridge, listener, night, paused || !danger || tel.foundered);
     this.hulls.count = this.arms.count = this.falls.count = this.oars.count = 0;
     const o = this.scratch;
     let nearest: Boat | undefined;
@@ -261,8 +300,12 @@ export class Evacuation {
       const { at, label } = b.station,
         side = Math.sign(at.z),
         p = b.position;
-      const age = this.clock - b.start;
-      if (b.status === 'waiting' && age >= 0) b.status = b.station.launch() ? 'lowering' : 'lost';
+      // The two port boats lowered without orders during the run for Kea.
+      const premature =
+        this.incident >= 0 && side < 0 && b.tier === 0 && (Math.abs(at.x - 62.1) < 0.2 || Math.abs(at.x - 81.7) < 0.2);
+      const age = premature ? this.incident - (at.x > 70 ? 3 : 0) : this.clock - b.start;
+      if (b.status === 'waiting' && !premature && !clear) continue;
+      if (b.status === 'waiting' && !paused && age >= 0) b.status = b.station.launch() ? 'lowering' : 'lost';
       if (b.status !== 'lowering' && b.status !== 'afloat') continue;
       const size = label === 'Emergency cutter' ? 0.81 : label === 'Collapsible boat' ? 0.89 : 1;
       const freeboard = 0.68 * size;
@@ -285,7 +328,7 @@ export class Evacuation {
         p.copy(hook);
         p.y -= Math.max(0, age - swing) * (b.electric ? 1.5 : 0.92);
         const sea = surface(p.x, p.z) + freeboard;
-        if (out === 1 && (p.y <= sea || urgent)) {
+        if (!paused && out === 1 && (p.y <= sea || urgent)) {
           b.status = 'afloat';
           p.y = sea;
           if (!urgent) this.splash(p.clone());
@@ -307,7 +350,28 @@ export class Evacuation {
         }
       }
       if (b.status === 'afloat') {
-        const stride = paused ? 0 : Math.min(dt * 1.65, Math.max(0, 420 - b.distance));
+        if (premature && b.distance === 0 && this.incident < 85 && !paused) {
+          const screw = this.ship.screws().find((s) => s.key === 'port')!;
+          const target = world(screw.at.x, screw.at.y, screw.at.z);
+          const driven = screw.share > 0.1 && Math.abs(screw.rpm) > 8 && tel.speedKn > 1;
+          if (driven) {
+            const delta = target.clone().sub(p);
+            delta.y = 0;
+            p.add(delta.clampLength(0, dt * tel.speedKn * 0.5144));
+            p.y = surface(p.x, p.z) + freeboard;
+            if (Math.hypot(p.x - target.x, p.z - target.z) < 3 && target.y + screw.at.diameter / 2 > p.y - 1.4) {
+              b.status = 'lost';
+              this.impacts.push({ at: p.clone(), time });
+              this.splash(p.clone());
+              this.onImpact?.(p.clone());
+              continue;
+            }
+          } else b.distance = 0.01;
+        }
+        const stride =
+          paused || (premature && b.distance === 0 && this.incident < 85)
+            ? 0
+            : Math.min(dt * 1.65, Math.max(0, 420 - b.distance));
         const turn = side * (Math.PI / 2 - (at.x - 125) * 0.003 + b.tier * 0.06);
         const course = b.heading - turn;
         const dx = Math.cos(course),
@@ -342,6 +406,27 @@ export class Evacuation {
           }
       }
     }
+    this.fragments.count = 0;
+    this.impacts = this.impacts.filter((hit) => time - hit.time < 9);
+    for (const hit of this.impacts) {
+      const age = time - hit.time;
+      for (let i = 0; i < 16; i++) {
+        const angle = i * 2.4,
+          r = age * (0.45 + (i % 4) * 0.2);
+        o.position.copy(hit.at);
+        o.position.x += r * Math.cos(angle);
+        o.position.z += r * Math.sin(angle);
+        o.position.y =
+          surface(o.position.x, o.position.z) +
+          Math.max(0, age * (3 + (i % 5) - 4.9 * age)) -
+          0.2 * Math.max(0, age - 5);
+        o.rotation.set(Math.min(age, 1) * i, angle, age * 0.3);
+        o.scale.setScalar(1);
+        o.updateMatrix();
+        this.fragments.setMatrixAt(this.fragments.count++, o.matrix);
+      }
+    }
+    this.fragments.instanceMatrix.needsUpdate = true;
     for (const mesh of [this.hulls, this.oars, this.arms, this.falls]) mesh.instanceMatrix.needsUpdate = true;
     if (nearest) this.rowing.setPosition(nearest.position, listener);
     this.rowing.setLevel(nearest ? 0.5 + 0.45 * Math.sin(time * 2.6 + nearest.station.at.x) : 0, 0.14);
@@ -355,10 +440,18 @@ export class Evacuation {
   }
 
   private signals(time: number, bridge: T.Vector3, listener: T.Vector3, night: number, paused: boolean) {
-    if (!paused && this.nextRocket <= 0 && bridge.y > 2 && time - this.launchTime > 24) {
+    if (
+      !paused &&
+      this.evacuationOrdered &&
+      this.rockets < 8 &&
+      this.nextRocket <= 0 &&
+      bridge.y > 2 &&
+      time - this.launchTime > 24
+    ) {
+      this.rockets++;
       this.launchTime = time;
       this.origin.copy(bridge);
-      this.nextRocket = night > 0.4 ? 60 : 120;
+      this.nextRocket = night > 0.4 ? 300 : 600;
       this.report.setPosition(bridge, listener);
       this.audio.recordings.hit('blast', this.report.input, this.audio.ctx.currentTime, 0.26, 2.3);
     }

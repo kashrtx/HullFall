@@ -33,12 +33,13 @@
       #loading .wheel svg { display: block; width: 100%; height: 100%; animation: ld-turn 9s linear infinite; will-change: transform; }
       @keyframes ld-turn { to { transform: rotate(360deg); } }
       #loading .wheel .pct { position: absolute; inset: 0; display: grid; place-items: center; font: 600 clamp(12px, 2vmin, 20px)/1 Georgia, serif; color: #2a1608; }
+      #loading h1, #loading .txt, #loading .wheel { z-index: 2; }
       #loading .txt { position: absolute; left: clamp(18px, 5vw, 76px); right: clamp(18px, 5vw, 76px); bottom: calc(7.5vh + clamp(14px, 3vh, 34px)); }
       #loading h1 { position: absolute; left: clamp(18px, 5vw, 76px); top: calc(7.5vh + clamp(12px, 2.6vh, 30px)); width: clamp(230px, 29vw, 520px); margin: 0; filter: drop-shadow(0 6px 20px rgba(0,0,0,.6)); animation: ld-name 3.2s cubic-bezier(.15,.7,.2,1) both; }
       #loading h1 svg { display: block; width: 100%; height: auto; }
       @media (max-width: 720px) { #loading h1 { width: min(300px, calc(100% - 36px)); } #loading .wheel { bottom: calc(7.5vh + 150px); } #loading .tip { max-width: calc(100% - 100px); } }
       @media (max-height: 520px) { #loading h1 { width: 230px; } }
-      @keyframes ld-name { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+      @keyframes ld-name { from { opacity: 1; transform: translateY(4px) scale(.985); } }
       #loading .tip { min-height: 2.9em; max-width: min(620px, 62vw); margin: 0 0 18px; font: 16px/1.45 Georgia, serif; color: #e3dac6; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
       #loading .row { display: flex; justify-content: space-between; gap: 20px; font-size: 13px; color: #c9bd9f; font-variant-numeric: tabular-nums; }
       #loading .bar { height: 3px; margin-top: 8px; background: rgba(240,220,174,.2); }
@@ -137,7 +138,7 @@
         <use href="#rv" x=".8" y="1.1" stroke="#14181b" stroke-opacity=".8" stroke-width="5.6"/><use href="#rv" stroke="#a5a49d" stroke-width="4.7"/><use href="#rv" x="-.6" y="-.7" stroke="#fffdf5" stroke-width="2"/>
       </svg></h1>
       <div class="txt">
-        <p class="tip"></p>
+        <p class="tip">Preparing the ship and sea…</p>
         <div class="row"><span class="what">Loading</span><span class="sound" hidden>Click anywhere for music</span></div>
         <div class="bar"><i></i></div>
       </div>

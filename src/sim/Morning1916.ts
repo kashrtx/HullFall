@@ -31,7 +31,7 @@ export const MORNING = {
  */
 export const MINE_1916: MineSpec = { id: 'm1916', kind: 'mine', x: 460, z: 12, depth: 6, charge: 120, trigger: 3, historic: true, auto: true };
 
-export type MorningEvent = 'mine' | 'turn' | 'stop' | 'missed' | 'sunk';
+export type MorningEvent = 'mine' | 'turn' | 'boats' | 'stop' | 'missed' | 'sunk';
 
 /** Runs the bridge that morning. */
 export class Morning1916 {
@@ -46,11 +46,13 @@ export class Morning1916 {
   constructor(private phys: ShipPhysics) {}
 
   /** She has been reset, and the mine is in the sea. Her ward ports are opened, as they were. */
-  start() {
+  private historicalPorts = true;
+  start(ports=true) {
+    this.historicalPorts=ports;
     this.blastAt = null;
     this.next = 'mine';
     this.running = true;
-    this.phys.setWardPorts(true);
+    this.phys.setWardPorts(ports);
     this.phys.flooding.setDoors(true);
     this.phys.propulsion.setImmediate('FULL_AHEAD');
     this.phys.setForwardSpeed(MORNING.speedKn);
@@ -91,7 +93,7 @@ export class Morning1916 {
     if (this.next === 'turn' && since >= MORNING.turnAfter) {
       // For Kea, three miles off to starboard of her course, to put her on the beach.
       if (mine) { this.steer(20); this.turnFrom = this.heading(); }
-      this.next = 'stop';
+      this.next = 'boats';
       this.onEvent?.('turn');
     }
     // Round as far as Kea: helm amidships, and on for the beach (not round and round).
@@ -101,8 +103,13 @@ export class Morning1916 {
       if (d >= (MORNING.turnBy * Math.PI) / 180) { if (mine) this.steer(0); this.turnFrom = null; }
     }
     // Her engines kept on for the beach: two boats lowered without orders drift aft into her turning screws.
+    if(this.next==='boats' && since>=MORNING.stopAfter-44){
+      this.next='stop';
+      if(this.historicalPorts && mine && pr.engines.port.order==='FULL_AHEAD' && pr.engines.port.rpm>8) this.onEvent?.('boats');
+    }
     if (this.next === 'stop' && since >= MORNING.stopAfter) {
       this.next = 'sunk';
+      for(const side of ['port','starboard'] as const) if(pr.engines[side].order==='FULL_AHEAD') pr.ring(side,'STOP',simTime);
       this.onEvent?.('stop');
     }
     if (this.phys.founderedAt !== null) { this.running = false; this.onEvent?.('sunk'); }

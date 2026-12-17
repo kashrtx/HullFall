@@ -1,3 +1,4 @@
+import { bowerAnchors } from './render/BowerAnchors';
 import { Evacuation } from './render/Evacuation';
 import { ShipCard } from './ui/ShipCard';
 import { Arrival } from './ui/Arrival';
@@ -329,8 +330,7 @@ async function main() {
     sim.paused = false;
     sim.timeScale = 1;
     objects.scene([MINE_1916]);
-    morning.start();
-    if (!ports) phys.setWardPorts(false);
+    morning.start(ports);
     voyage1916 = { steady: null, done: false };
     devView([40, 40, -110], [300, 4, 10]);
     panel.pane.refresh();
@@ -339,7 +339,8 @@ async function main() {
   morning.onEvent = (e) => {
     if (e === 'mine') { Object.assign(jolt, { amp: 0.9, dur: 2.2, t: 2.2 }); audio.caption('[An explosion forward, starboard side]', 3); hud.toast('08:12 · A mine, against her starboard bow. Watertight doors closing: the door to boiler room 5 will not shut'); }
     else if (e === 'turn') hud.toast('Captain Bartlett turns her for Kea, three miles off, to put her on the beach');
-    else if (e === 'stop') { audio.caption('[Screams astern]', 3); hud.toast('Her engines still turning for Kea: two boats lowered without orders are drawn into her screws, lifting clear astern'); }
+    else if(e==='boats' && selected.name==='HMHS Britannic') evacuation.prematureLaunch();
+    else if(e==='stop') hud.toast('Stop both engines');
     else if (e === 'missed') hud.toast('The mine lay off her track. She steams on up the channel for Mudros');
     else if (e === 'sunk') hud.toast(`She is gone, ${Math.round((sim.simTime - (morning.blast ?? sim.simTime)) / 60)} minutes after the mine (Britannic: 55 minutes, at 09:07)`);
   };
@@ -637,7 +638,17 @@ async function main() {
     effects.splash(p, 0.85);
     worldSounds.splash(p, 0.17, camera.position);
   });
+  evacuation.onOrder = ordered => {
+    hud.toast(ordered ? 'Captain’s orders · Stop engines. Abandon ship. Lower boats when stopped.' : 'Flooding contained · Stand down');
+    if(ordered) for(const side of ['port','starboard'] as const) phys.propulsion.ring(side,'STOP',sim.simTime);
+  };
+  evacuation.onImpact=p=>{
+    hud.toast('Lifeboat struck by the port propeller');
+    worldSounds.impact(p,1e7,'wood',camera.position);
+    worldSounds.splash(p,1,camera.position);
+  };
   scene.add(evacuation.group);
+  const updateAnchors = bowerAnchors(ship,audio,scene,p=>{effects.splash(p,1.5); worldSounds.splash(p,.35,camera.position);});
   const shipAmbience = new ShipAmbience(audio, phys, worldSounds.waves, ship.funnels.down);
   shipSounds.whistle.onChange = (on) => { effects.whistleOn = on; };
   bridge.onRing = (side, answered) => {
@@ -1294,6 +1305,7 @@ async function main() {
       ship.fittings.debris.drift.set(-Math.cos(a) * u, 0, -Math.sin(a) * u);
     }
     const tel = phys.telemetry(sim.simTime);
+    updateAnchors(camera.position,simAdvance,sim.paused,!designing && !fleet.previewing,(x,z)=>waves.height(x,z,renderT));
     guard('evacuation', () => {
       evacuation.update(simAdvance, renderT, tel, (x, z) => waves.height(x, z, renderT),
         camera.position, sim.paused || designing || fleet.previewing, env.night);
@@ -1568,7 +1580,7 @@ async function main() {
     }
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
-    music.update(night.running || morning.running, tel.floodT, tel.foundered, phys.broken);
+    music.update(night.running || morning.running, evacuation.evacuationOrdered || tel.foundered || phys.broken);
     // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.
     if (voyage1916 && !voyage1916.done && !tel.foundered && !phys.broken) {
       if (!morning.running && morning.blast === null && phys.flooding.damageTime === null && !phys.obstacles.mines.some((m) => m.spec.historic)) arrive1916();

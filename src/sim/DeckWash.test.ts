@@ -55,3 +55,23 @@ it('slows more in shallow water and preserves the anchor through an origin shift
   expect(shallow.ship.anchor.status).toBe('Stowed');
   shallow.free(); deep.free();
 });
+
+it('pays out the two bow cables independently and weighs both', () => {
+  const {ship,step,free}=setup();
+  ship.reset(40);
+  ship.anchor.deployed=true;
+  step(240);
+  expect(ship.anchor.length).toBeCloseTo(24);
+  expect(ship.starboardAnchor.length).toBe(0);
+  ship.starboardAnchor.deployed=true;
+  step(720);
+  expect(ship.anchor.bed).toBeTruthy();
+  expect(ship.starboardAnchor.bed).toBeTruthy();
+  expect(ship.starboardAnchor.bed!.z).toBeGreaterThan(ship.anchor.bed!.z);
+  ship.anchor.deployed=false;
+  ship.starboardAnchor.deployed=false;
+  step(3000);
+  expect(ship.anchor.status).toBe('Stowed');
+  expect(ship.starboardAnchor.status).toBe('Stowed');
+  free();
+});

@@ -19,9 +19,7 @@ export class MenuMusic {
     return this.danger ? this.emergency : this.historical ? this.watch : this.sailing[this.track];
   }
 
-  update(historical: boolean, flooding: number, foundered: boolean, broken: boolean) {
-    // Hysteresis keeps the score steady while pumps and waves change the water level.
-    const danger = foundered || broken || flooding > (this.danger ? 180 : 500);
+  update(historical:boolean, danger:boolean) {
     if (danger === this.danger && historical === this.historical) return;
     this.danger = danger;
     this.historical = historical;

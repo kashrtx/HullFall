@@ -8,7 +8,9 @@ export class Anchor {
   deployed = false;
   length = 0;
   status = 'Stowed';
-  private bed: { x: number; z: number; depth: number } | null = null;
+  constructor(readonly side = -1) {}
+  snapshot() { return { length:this.length, deployed:this.deployed, status:this.status, bed:this.bed && {...this.bed} }; }
+  bed: { x: number; z: number; depth: number } | null = null;
 
   reset() {
     this.bed = null;
@@ -20,8 +22,8 @@ export class Anchor {
   // Store the touchdown point in map coordinates so origin shifts preserve tension.
   step(ship: ShipPhysics, dt: number) {
     if (!this.deployed && !this.length) return;
-    const x = ship.p.lengthBP - 7, body = ship.segmentAt(x).body;
-    const p = rotate(body.rotation(), v3(x, 19, 0)), pos = body.translation();
+    const {x,y} = ship.p.exterior.hawse[0], body = ship.segmentAt(x).body;
+    const p = rotate(body.rotation(), v3(x, y, this.side * ship.profile.hb(x,y))), pos = body.translation();
     p.x += pos.x; p.y += pos.y; p.z += pos.z;
     const v = body.velocityAtPoint(p), speed = Math.hypot(v.x, v.z);
     const depth = Math.max(0, -ship.groundY(p.x, p.z));
@@ -33,7 +35,7 @@ export class Anchor {
       this.status = 'Weighing';
     } else {
       const bottom = this.bed?.depth ?? depth;
-      this.length = Math.min(CHAIN, Math.max(this.length, Math.min(this.length + 6 * dt, bottom * 4 + 10)));
+      this.length = Math.min(CHAIN, Math.max(this.length, Math.min(this.length + 6 * dt, Math.max(bottom * 4 + 10, p.y + bottom + 3))));
       if (!this.bed && this.length >= depth + Math.max(0, p.y)) this.bed = { x: mx, z: mz, depth };
       this.status = this.length >= CHAIN ? 'Beyond reach' : 'Lowering';
     }
@@ -55,6 +57,8 @@ export class Anchor {
       if (demand > limit) {
         const slip = Math.max(0, extension - limit / 2e5);
         this.bed.x += nx * slip; this.bed.z += nz * slip;
+        this.bed.depth = Math.max(0,-ship.groundY(this.bed.x-origin.x,this.bed.z-origin.z));
+        if (this.bed.depth+p.y > this.length) this.bed=null;
       }
     }
     body.addForceAtPoint(v3(fx, 0, fz), p, true);
