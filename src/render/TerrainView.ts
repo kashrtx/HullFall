@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import { portMaterial, portTown } from './PortTown';
 import { rng } from '../core/math';
 import { CELL, TILE, type Ground } from '../world/Terrain';
 
@@ -29,6 +30,8 @@ export class TerrainView {
   private tiles = new Map<string, Tile>();
   private want: { level: number; i: number; j: number; d: number }[] = [];
   private version = -1;
+  private readonly towns = new Map<number, THREE.Mesh>();
+  private readonly masonry = portMaterial();
   /** Frames left in which more time goes into making ground: it is new. */
   private hurry = 0;
   private tick = 0;
@@ -197,6 +200,11 @@ export class TerrainView {
     this.group.updateMatrixWorld();
     if (this.version !== g.version) {
       this.version = g.version;
+      for (const town of this.towns.values()) {
+        town.removeFromParent();
+        town.geometry.dispose();
+      }
+      this.towns.clear();
       for (const [k, tile] of this.tiles) this.drop(k, tile);
       this.shiftOrigin();
       this.uSnow.value = Math.max(95, 0.85 * g.terrain.s.landHeight);
@@ -211,6 +219,21 @@ export class TerrainView {
     this.shown.length = 0;
     this.want.length = 0;
     const range = Math.min(FAR, below ? fog : Math.min(fog, FAR));
+    // Stream at most one batch per frame. Origin shifts move the parent
+    // exactly as they do for the terrain. Never rebuild on camera motion.
+    let built = false;
+    for (const port of g.terrain.ports) {
+      const visible = Math.hypot(x-port.x,z-port.z) < Math.min(range, 7000)+420;
+      let town = this.towns.get(port.seed);
+      if (visible && !town && !built) {
+        town = portTown(port, this.masonry);
+        this.towns.set(port.seed,town);
+        this.group.add(town);
+        town.updateMatrixWorld();
+        built = true;
+      }
+      if (town) town.visible = visible;
+    }
     if (below || land) {
       const size = SIDE * 2 ** LEVELS, i0 = Math.floor((x - range) / size), i1 = Math.floor((x + range) / size), j0 = Math.floor((z - range) / size), j1 = Math.floor((z + range) / size);
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) this.visit(LEVELS, i, j, x, cam.y, z, range, below);
@@ -278,6 +301,8 @@ export class TerrainView {
         const r = rng((i * F + a) * 73856093 ^ (j * F + b) * 19349663 ^ T.s.seed), px = i * C + ((a + r()) * C) / F, pz = j * C + ((b + r()) * C) / F;
         const wood = Math.sin(px * 0.0071 + 1.7 * Math.sin(pz * 0.0053)) * Math.cos(pz * 0.0083 + 1.1) + 0.35;
         if (r() > wood * 1.6 || n >= TREES - 1) continue;
+        if (T.ports.some(p => Math.abs((px-p.x)*p.nz-(pz-p.z)*p.nx)<300 &&
+          Math.abs((px-p.x)*p.nx+(pz-p.z)*p.nz)<250)) continue;
         const y = T.height(px, pz);
         if (y < 7 || y > 0.62 * H + 20 || Math.abs(T.height(px + 5, pz) - y) + Math.abs(T.height(px, pz + 5) - y) > 4) continue;
         const s = 7 + 9 * r();

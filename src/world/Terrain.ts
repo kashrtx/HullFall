@@ -65,7 +65,13 @@ class Noise {
 
 interface Island { x: number; z: number; r: number; h: number }
 
+/** Local +z points inland, +x along the quay. All dimensions in metres. */
+export interface Port { x: number; z: number; nx: number; nz: number; seed: number }
+export const MOLES = [-252, 252];
+export const quayHeight = (z: number) => 4 + Math.max(0, z - 60) * 0.065;
+
 export class Terrain {
+  readonly ports: Port[] = [];
   readonly s: TerrainSettings;
   readonly flat: boolean;
   private readonly n: Noise;
@@ -95,6 +101,35 @@ export class Terrain {
     }
     this.outer = s.land === 'islands' ? 3.6 * s.landDistance + 1600 : 5000;
     this.top = s.land === 'off' ? -CLEAR : s.landHeight * 1.7 + 20;
+
+    // Follow the actual coastline from a point on land out towards the
+    // channel. Keep the harbour works outside the protected starting water.
+    const port = (x: number, z: number, nx: number, nz: number) => {
+      let d = 0;
+      while (d < 3000 && this.inland(x - nx*d, z - nz*d).d > 0) d += 10;
+      if (!d || d >= 3000) return;
+      x -= nx*d; z -= nz*d;
+      const move = Math.max(0, 1050 - (x*nx + z*nz));
+      if (s.land !== 'strait') { x += nx*move; z += nz*move; }
+      if (Math.hypot(x,z) < 1000 || this.ports.some(p => Math.hypot(p.x-x,p.z-z) < 1300)) return;
+      this.ports.push({ x, z, nx, nz, seed: s.seed + 7937 * this.ports.length });
+    };
+    const { bx, bz } = this;
+    if (s.land === 'islands') {
+      for (const i of this.islands) {
+        if (i.r < 415 || this.ports.length >= 4) continue;
+        const r = Math.hypot(i.x, i.z);
+        port(i.x, i.z, i.x/r, i.z/r);
+      }
+    } else if (s.land === 'coast') {
+      const d = s.landDistance + 1450;
+      for (const a of [0, -4600, 4300, 9500]) port(bx*d-bz*a, bz*d+bx*a, bx, bz);
+    } else if (s.land === 'strait') {
+      for (const a of [1650, -2150, 5900, -6700]) {
+        const side = Math.sign(a), d = side * (s.landDistance/2 + 850);
+        port(bx*a-bz*d, bz*a+bx*d, -bz*side, bx*side);
+      }
+    }
   }
 
   /** How high the hills of the sea floor may stand over it (m). */
@@ -231,6 +266,18 @@ export class Terrain {
         l = beach + H * rise * Math.max(0.06, hills) + cliff * Math.min(32, 0.3 * H) * smoothstep(8, 34, d);
         h = Math.max(l, 0.3 * Math.min(1, d / 4));
       }
+    }
+    // Grade the waterfront and dredge the basin. Solid stone moles are
+    // part of the same collision grid as the coast, including in the worker.
+    for (const p of this.ports) {
+      const dx = x-p.x, dz = z-p.z;
+      if (Math.abs(dx) > 680 || Math.abs(dz) > 680) continue;
+      const u = Math.abs(dx*p.nz - dz*p.nx), v = dx*p.nx + dz*p.nz;
+      const edge = Math.max(u-304, v-250, -v-235);
+      if (edge >= 150) continue;
+      const wall = Math.max(v, Math.min(16 - Math.abs(u-252), v+175));
+      const grade = lerp(-19, quayHeight(v), smoothstep(-9, 5, wall));
+      h = lerp(grade, h, smoothstep(0, 150, edge));
     }
     // Where she starts there is always water under her.
     if (home < 2 * HARBOUR) {

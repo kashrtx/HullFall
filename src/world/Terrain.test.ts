@@ -35,3 +35,23 @@ it('moving the origin moves nothing on the map', () => {
   g.origin.x += 2000; g.origin.z -= 1000;
   expect(g.at(300, 160)).toBeCloseTo(h, 4);
 });
+
+it('keeps the channel navigable and makes the quays and both moles solid across origin shifts', () => {
+  for (const land of ['islands','coast','strait'] as const) {
+    for (const seed of [1,1912,2051,999999]) {
+      const g = new Ground({ ...DEFAULT_TERRAIN, land, seed, landBearing: seed % 360 }, 3800);
+      expect(g.terrain.ports.length).toBeGreaterThan(0);
+      expect(g.terrain.ports.length).toBeLessThanOrEqual(4);
+      const p = g.terrain.ports[0];
+      g.origin.x = p.x;
+      g.origin.z = p.z;
+      const height = (x:number,z:number) => g.at(x*p.nz+z*p.nx,z*p.nz-x*p.nx);
+      for (const x of [-252,252]) expect(height(x,-110)).toBeGreaterThan(0);
+      for (let x=-180; x<=180; x+=60) {
+        expect(height(x,20)).toBeCloseTo(4);
+        for (let z=-210; z<=-20; z+=30) expect(height(x,z)).toBeLessThan(-16);
+      }
+    }
+  }
+  expect(new Terrain(FLAT_TERRAIN, 120).ports).toHaveLength(0);
+});

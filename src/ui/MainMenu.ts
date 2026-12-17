@@ -99,9 +99,9 @@ const SCENARIOS = {
 } as const;
 export const WATERS = [
   ['off', 'Open ocean', 'Nothing but sea'],
-  ['islands', 'Islands', 'Isles and shoals'],
-  ['coast', 'Coast', 'A shore to run onto'],
-  ['strait', 'Strait', 'Land on both sides'],
+  ['islands', 'Islands', 'Island ports and shoals'],
+  ['coast', 'Coast', 'Seaport and coastal towns'],
+  ['strait', 'Strait', 'Harbours on both banks'],
 ] as const;
 export const WEATHER = [
   ['glassy', 'Glassy', 'Mirror calm'],

@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { propellersFor } from '../ship/titanic/machinery';
 import * as TSL from 'three/tsl';
 import { G, rng, type Vec3 } from '../core/math';
+import type { Port } from './Terrain';
 import { WaveField } from './Waves';
 import { staticWater } from './ShipWater';
 import type { WaterSim } from './WaterSim';
@@ -109,6 +110,8 @@ export class Ocean {
   private readonly uSunCol = uniform(new THREE.Vector3(1, 1, 1));
   private readonly uSkyCol = uniform(new THREE.Vector3(0.3, 0.4, 0.5));
   private readonly uStars = uniform(0);
+  private readonly waterfront = uniform(new THREE.Vector4(1e5, 1e5, 1, 0));
+  private readonly surfPhase = uniform(0);
   private readonly uHs = uniform(1);
   private readonly uWhitecap = uniform(0);
   private readonly uShipH = uniform(0);       // ship-wave height scale U²/2g · k (m)
@@ -461,11 +464,15 @@ export class Ocean {
     // Red is absorbed first (pure-water absorption ≈ 0.45 /m red, 0.07 green, 0.03 blue), and the
     // milky in-scattering of a clear ocean hides everything by about the Secchi depth.
     const viewZ = positionView.z;                       // negative, metres
-    const uvR = screenUV.add(vec2(N.x, N.z).mul(0.035).mul(near));
+    // Sample the undistorted intersection once. Fade refraction to zero
+    // against solid edges so the displaced image cannot smear the shoreline.
+    const zEdge = logarithmicDepthToViewZ(depthBuf.sample(screenUV).x, cameraNear, cameraFar).toVar();
+    const clearance = max(viewZ.sub(zEdge), 0).mul(max(NdV, 0.08)).toVar();
+    const uvR = screenUV.add(vec2(N.x, N.z).mul(0.035).mul(near).mul(smoothstep(0, 3, clearance)));
     const zR = logarithmicDepthToViewZ(depthBuf.sample(uvR).x, cameraNear, cameraFar);
     // Never refract in something that sits in front of the water (it would smear above the surface).
     const uvT = select(zR.lessThan(viewZ), uvR, screenUV);
-    const zT = logarithmicDepthToViewZ(depthBuf.sample(uvT).x, cameraNear, cameraFar);
+    const zT = select(zR.lessThan(viewZ), zR, zEdge);
     const path = max(viewZ.sub(zT), 0).div(max(NdV, 0.25));
     const k = float(1.7).div(max(this.clarity, 1));    // ≈ fully faded (e^-1.7) at the Secchi depth
     const absorb = exp(path.negate().mul(vec3(0.26, 0.06, 0.03).add(k)));
@@ -473,8 +480,21 @@ export class Ocean {
     const milk = vec3(0.10, 0.24, 0.25).mul(this.uSkyCol.mul(0.5).add(this.uSunCol.mul(sunUp.mul(0.2)))).mul(smoothstep(0.0, 0.7, aerated)).mul(0.75);
     const body = seen.add(upwell.mul(float(1).sub(exp(path.negate().mul(k))))).add(sss).add(milk);
     // Where what stands in the water comes up through it, the sea breaks white.
-    const shoal = path.mul(NdV).mul(NdV).div(this.uHs.mul(0.45).add(0.35)), breaks = exp(shoal.negate()).mul(step(dist, 5000));
-    const surf = smoothstep(0.35, 0.8, fnoise.mul(0.75).add(breaks.mul(0.55)).sub(0.1)).mul(smoothstep(0.02, 0.5, breaks)).mul(this.surf)
+    // Roll a broken line of foam towards the contact edge. Wave crests
+    // reinforce it, while a glassy harbour has only a thin fringe.
+    // A vertical quay has no shallows for the depth buffer to pick up.
+    // Use the nearest wall in map metres, even at a grazing camera angle.
+    const dock = this.waterfront, relative = positionWorld.xz.sub(dock.xy);
+    const alongDock = abs(dot(relative, vec2(dock.w, dock.z.negate())));
+    const inland = dot(relative, dock.zw);
+    const quay = max(alongDock.sub(292), abs(inland.sub(10)).sub(15));
+    const mole = max(abs(alongDock.sub(252)).sub(18), abs(inland.add(85)).sub(90));
+    const wall = max(0, min(quay, mole));
+    const shoal = min(clearance, wall.mul(0.32)).div(this.uHs.mul(0.48).add(0.2)).toVar();
+    const wash = smoothstep(0.32, 0.93, sin(shoal.mul(2.8).add(this.surfPhase).add(fnoise.mul(3))));
+    const breakers = wash.mul(crest.add(0.3)).mul(smoothstep(0.05, 1.3, this.uHs)).mul(0.6);
+    const surf = smoothstep(0.32, 0.94, fnoise.mul(0.78).add(exp(shoal.negate()).mul(0.62)).add(breakers))
+      .mul(smoothstep(3.6, 0.15, shoal)).mul(smoothstep(4900, 2400, dist)).mul(this.surf)
       // (Shores and bergs: she has foam of her own, and read as a shoal she stood in a band of white paint.)
       .mul(hulls.map((h) => smoothstep(5, 14, h.off).oneMinus().mul(step(0, h.u)).mul(step(h.u, 1)).oneMinus()).reduce((a: any, b: any) => min(a, b)));
     const water = mix(body.mul(float(1).sub(F)).add(reflCol.mul(F)), this.uSkyCol.mul(0.3).add(this.uSunCol.mul(sunUp.mul(0.22))), surf);
@@ -810,7 +830,17 @@ export class Ocean {
   private reflectTick = 0;
   private reflectDue = true;
 
-  update(cameraX: number, cameraZ: number, t: number) {
+  update(cameraX: number, cameraZ: number, t: number, ports: readonly Port[] = []) {
+    const origin = this.waves.origin;
+    this.waterfront.value.set(1e5, 1e5, 1, 0);
+    let nearest = Infinity;
+    for (const site of ports) {
+      const x = site.x - origin.x, z = site.z - origin.z;
+      const d = (cameraX-x)**2 + (cameraZ-z)**2;
+      if (d >= nearest) continue;
+      nearest = d;
+      this.waterfront.value.set(x, z, site.nx, site.nz);
+    }
     this.reflectDue = ++this.reflectTick >= this.reflectEvery;
     if (this.reflectDue) this.reflectTick = 0;
     const s = this.fineSpacing;
@@ -820,6 +850,7 @@ export class Ocean {
     // Ripple detail drifts with the waves; strength follows the wind and the sea state.
     const hs = this.waves.state.significantHeight;
     this.uHs.value = hs;
+    this.surfPhase.value = (t * 1.16) % (2 * Math.PI);
     const dir = (this.waves.state.directionDeg * Math.PI) / 180;
     const wind = Math.max(this.windSpeed, 0), o = this.waves.origin;
     // (The wind's own direction once there is one; on a calm sea that of the swell.)

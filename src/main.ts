@@ -1405,7 +1405,7 @@ async function main() {
       mainCameraAbove.value = rig.underwater ? 0 : 1;
     }
     ocean.stepSim(simAdvance, renderT);
-    ocean.update(camera.position.x, camera.position.z, renderT);
+    ocean.update(camera.position.x, camera.position.z, renderT, phys.ground.terrain.ports);
     ship.cutaway.update();
     ship.damageView.update();
     ship.cull(camera.position, rig.underwater, (scene.fog as THREE.Fog | null)?.far ?? 1e9, ocean.clarity.value, lodPx);
