@@ -414,7 +414,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // No two cabins are lit alike, and here and there someone has turned in.
   const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
-  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced).add(hospitalLight.mul(shown).mul(select(frontFacing, float(1), float(0))).mul(darkness).mul(shader.shipLights).mul(float(1).sub(glass)).mul(float(1).sub(worn)));
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.lampPower).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced).add(hospitalLight.mul(shown).mul(select(frontFacing, float(1), float(0))).mul(darkness).mul(shader.lampPower).mul(float(1).sub(glass)).mul(float(1).sub(worn)));
   // Enamel reflects the sky, but a black hull should still read black, not grey.
   hullMat.envMapIntensity = 0.6;
   hullMat.side = THREE.DoubleSide;

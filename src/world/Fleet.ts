@@ -378,7 +378,7 @@ export class Fleet {
       // drawn every frame and the water never showed.
       ship.cutaway.update();
       ship.cull(camera.position, camera.position.y < 0, camera.far, clarity, lodPx);
-      ship.shader.shipLights.value = p.lights;
+      ship.shader.shipLights.value = p.lampLevel(time);
       const a = p.wind.fromDeg * Math.PI / 180, v = p.main.body.linvel();
       const wind = new THREE.Vector3(-p.wind.speed * Math.cos(a) - v.x, 0, -p.wind.speed * Math.sin(a) - v.z)
         .applyQuaternion(new THREE.Quaternion().copy(p.main.body.rotation()).invert());

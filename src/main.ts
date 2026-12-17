@@ -639,6 +639,9 @@ async function main() {
     effects.splash(p, 0.85);
     worldSounds.splash(p, 0.17, camera.position);
   });
+  phys.damage.onVisual.push(event => {
+    if (event.type === 'reset') music.resetIncident();
+  });
   evacuation.onOrder = ordered => {
     hud.toast(ordered ? 'Captain’s orders · Stop engines. Abandon ship. Lower boats when stopped.' : 'Flooding contained · Stand down');
     if(ordered) for(const side of ['port','starboard'] as const) phys.propulsion.ring(side,'STOP',sim.simTime);
@@ -1309,7 +1312,7 @@ async function main() {
     updateAnchors(camera.position,simAdvance,sim.paused,!designing && !fleet.previewing,(x,z)=>waves.height(x,z,renderT));
     guard('evacuation', () => {
       evacuation.update(simAdvance, renderT, tel, (x, z) => waves.height(x, z, renderT),
-        camera.position, sim.paused || designing || fleet.previewing, env.night);
+        camera.position, sim.paused || designing || fleet.previewing, env.night, voyageMode);
       evacuation.group.visible = !designing && !fleet.previewing && evacuation.group.visible;
     });
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
@@ -1532,7 +1535,7 @@ async function main() {
     }
     darkness.value = env.night;
     // Ship's lights follow the dynamos; they flicker as the steam fails (as survivors described).
-    shipLights.value = phys.lights < 0.98 && phys.lights > 0.02 ? phys.lights * (0.75 + 0.25 * Math.sin(now * 0.037) * Math.sin(now * 0.011)) : phys.lights;
+    shipLights.value = phys.lampLevel(renderT, settings.data.accessibility.reduceMotion);
     postFx.update(env.night, rig.underwater, ocean.clarity.value, camera.position.distanceTo(controls.target), !sim.paused && !settings.data.accessibility.reduceMotion);
     postFx.setSun(env.sunDir, env.sun.color, env.settings.haze, env.settings.cloudCover);
     // A heavy blow felt through the ship shakes the view for a moment (taken off again after the frame is drawn, so the
@@ -1581,7 +1584,7 @@ async function main() {
     }
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
-    music.update(night.running || morning.running, evacuation.evacuationOrdered || tel.foundered || phys.broken,
+    music.update(voyageMode !== 'sandbox', evacuation.evacuationOrdered || tel.foundered || phys.broken,
       env.settings.rain, env.settings.visibilityKm, env.settings.windSpeed, waves.state.significantHeight, tel.inflowTps,
       !phys.broken && !tel.foundered && closingHazard(phys, tel.draftMean));
     // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.

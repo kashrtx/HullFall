@@ -52,6 +52,10 @@ const LIMIT = 0.8;               // never move more than this share of the volum
  * Villemonte submerged-weir equations with heads measured from world-level free surfaces.
  */
 export class FloodingSystem {
+  // Accepted positive transfers only, after capacity, equalisation and supply limits.
+  // The renderer consumes the same records locally or through the worker mirror.
+  flows: Array<{ into: number; from: number; kind: 'sea' | 'door' | 'weir' | 'tool';
+    x: number; y: number; z: number; q: number; speed: number; width: number; vertical: number }> = [];
   state: CompartmentState[];
   wash?: import('./DeckWash').DeckWash;
   openings: Opening[] = [];
@@ -122,6 +126,7 @@ export class FloodingSystem {
     for (const s of this.state) { s.volume = 0; s.netRate = 0; s.source = 0; s.drain = 0; s.overtopping = false; }
     this.doors = this.doors.filter((d) => !d.rupture);
     for (const d of this.doors) d.jammed = false;
+    this.flows.length = 0;
     this.totalInflowRate = 0;
     this.damageTime = null;
     this.wing.fill(0);
@@ -152,6 +157,7 @@ export class FloodingSystem {
     const comps = this.comps, st = this.state, d = this.delta;
     for (let i = 0; i < comps.length; i++) solveLevel(comps[i], st[i].volume, seg ? ups[seg[i]] : ups[0], poseOf(i).pos.y, st[i].sol);
     d.fill(0);
+    this.flows.length = 0;
 
     const tmp = v3();
     let pose = pose0;
@@ -201,6 +207,12 @@ export class FloodingSystem {
       if (q === 0) continue;
       d[i] += q;
       seaIn += q;
+      if (q > 0) {
+        const { x, y, z } = o.pos;
+        const vertical = o.kind === 'deck' ? -1 : Math.abs(z) <= 1.5 || (y < 1.6 && Math.abs(z) < 11) ? 1 : 0;
+        this.flows.push({ into: i, from: -1, kind: 'sea', x, y, z, q: q / dt,
+          speed: Math.sqrt(2 * G * dh), width: Math.sqrt(o.area), vertical });
+      }
     }
 
     // 2) Weirs over bulkhead tops and 3) open watertight doors (compartment ↔ compartment)
@@ -212,8 +224,11 @@ export class FloodingSystem {
       if (seg && seg[ia] !== seg[ib]) continue;
       pose = poseOf(ia);
       // Lowest point of the crest (the low side when heeled)
-      let crest = Infinity;
-      for (const z of [-b.halfBreadthAtTop, 0, b.halfBreadthAtTop]) crest = Math.min(crest, toWorld(v3(b.x, b.topY, z)).y);
+      let crest = Infinity, lowZ = 0;
+      for (const z of [0, -b.halfBreadthAtTop, b.halfBreadthAtTop]) {
+        const y = toWorld(v3(b.x, b.topY, z)).y;
+        if (y < crest) { crest = y; lowZ = z; }
+      }
       const ha = st[ia].volume > 1e-6 ? st[ia].sol.level - crest : -1;
       const hb = st[ib].volume > 1e-6 ? st[ib].sol.level - crest : -1;
       if (ha <= 0 && hb <= 0) continue;
@@ -228,6 +243,8 @@ export class FloodingSystem {
       q = Math.min(q, eq, avail(up_), free(dn));
       if (q > 0) {
         transfer(up_, dn, q);
+        this.flows.push({ into: dn, from: up_, kind: 'weir', x: b.x, y: b.topY, z: lowZ / 2,
+          q: q / dt, speed: Math.sqrt(G * hu), width, vertical: 0 });
         st[up_].overtopping = true;
       }
     }
@@ -243,13 +260,22 @@ export class FloodingSystem {
       const af = area(from), at = area(to);
       let q = CD_ORIFICE * door.area * Math.sqrt(2 * G * Math.abs(dh)) * dt;
       q = Math.min(q, LIMIT * Math.abs(dh) * (af * at) / (af + at), avail(from), free(to));
-      if (q > 0) transfer(from, to, q);
+      if (q > 0) {
+        transfer(from, to, q);
+        this.flows.push({ into: to, from, kind: 'door', ...door.pos, q: q / dt,
+          speed: Math.sqrt(2 * G * Math.abs(dh)), width: Math.sqrt(door.area), vertical: 0 });
+      }
     }
 
     // 4) Sandbox flood / drain tools
     for (let i = 0; i < comps.length; i++) {
       const s = st[i];
-      if (s.source > 0) d[i] += Math.min(s.source * dt, free(i));
+      if (s.source > 0) {
+        const q = Math.min(s.source * dt, free(i)), x = (comps[i].xAft + comps[i].xFwd) / 2;
+        d[i] += q;
+        if (q > 0) this.flows.push({ into: i, from: -1, kind: 'tool', x, y: comps[i].floorY(x) + 4,
+          z: 0, q: q / dt, speed: 3, width: 1, vertical: -1 });
+      }
       if (s.drain > 0) d[i] -= Math.min(s.drain * dt, avail(i));
     }
 

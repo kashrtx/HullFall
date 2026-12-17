@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, cross, positionGeometry, positionLocal, sin, texture, texture3D, transformNormalToView, uniform, vec2, vec3 } from 'three/tsl';
+import { Fn, If, cross, positionWorld, smoothstep, step, positionGeometry, positionLocal, sin, texture, texture3D, transformNormalToView, uniform, vec2, vec3 } from 'three/tsl';
 import { CRUMPLE, type CrumpleField } from '../../sim/CrumpleField';
 
 /**
@@ -50,6 +50,7 @@ const ownUp: any = uniform(new THREE.Vector3(0, 1, 0)).onObjectUpdate(({ object 
 
 // Each liner owns its texture uploads and uniforms, including the nodes captured by lazy TSL functions.
 export function createShipShader() {
+  const powered = uniform(new THREE.Vector2(-1e5, 1e5));
   const shipLights = uniform(1), flagWind = uniform(new THREE.Vector4(-1, 0, 6, 0));
   /**
    * Elastic bending of the hull girder, drawn as a vertical offset w(x) of every ship-frame vertex
@@ -166,6 +167,9 @@ export function createShipShader() {
     lastMax = mx;
     bendTexture.needsUpdate = true;
   }
-  return { bentNormal, bentPosition, ownPosition, setBend, setCrumple, shipLights, flagWind };
+  // Fragments below sea level go dark locally, even with the dynamos still running.
+  const lampPower = shipLights.mul(attached).mul(smoothstep(-1.1, 0.1, positionWorld.y))
+    .mul(step(powered.x, positionGeometry.x)).mul(step(positionGeometry.x, powered.y));
+  return { lampPower, powered, bentNormal, bentPosition, ownPosition, setBend, setCrumple, shipLights, flagWind };
 }
 export const playerShader = createShipShader();

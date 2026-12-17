@@ -30,6 +30,16 @@ export class CompartmentStrip {
       #compartments .wt{position:absolute;left:0;right:0;height:2px;background:#ffd27a;opacity:.85}
       #compartments .lab{position:absolute;left:1px;right:1px;bottom:4px;z-index:1;font-size:10.5px;line-height:1.1;text-align:center;text-shadow:0 1px 2px #000;pointer-events:none;overflow-wrap:normal}
       @media (max-width:1320px){#compartments .lab{font-size:9.5px}}
+      #compartments .row{container-type:inline-size}
+      @container (max-width:570px){
+        #compartments .row .c{min-width:0!important}
+        #compartments .lab{font-size:0}
+        #compartments .lab::before{content:attr(data-code);font-size:9px}
+      }
+      @container (max-width:390px){
+        #compartments .row .c{flex:1 1 0!important}
+        #compartments .lab::before{content:attr(data-index)}
+      }
       #compartments .row.live{position:relative}
       #compartments .row.live .fill{display:none}
       #compartments .row.live .water{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
@@ -54,6 +64,12 @@ export class CompartmentStrip {
       wt.style.bottom = `${(100 * c.watertightCapacity) / c.capacity}%`;
       const label = document.createElement('div'); label.className = 'lab';
       label.textContent = shortName(c.name);
+      label.dataset.index = String(c.index + 1);
+      label.dataset.code = shortName(c.name)
+        .replace('Aft peak', 'AP').replace('Fore peak', 'FP')
+        .replace('Tunnel (aft)', 'TA').replace('Tunnel (fwd)', 'TF')
+        .replace('Electric', 'Elec').replace('Turbine', 'Turb').replace('Recip. engines', 'Recip')
+        .replace(' hold', '').replace('BR\u00a0', 'B');
       // Never narrower than its longest word: the short end compartments clipped their names.
       root.style.minWidth = `${Math.max(...shortName(c.name).split(' ').map((w) => w.length)) * 5.2 + 5}px`;
       root.append(fill, wt, label);

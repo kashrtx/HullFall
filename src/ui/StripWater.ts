@@ -16,8 +16,6 @@ const FALLING = 0, SPLASH = 1, BUBBLE = 2;
 interface Tank {
   x: number; w: number; n: number; dx: number;
   d: Float32Array; q: Float32Array; foam: Float32Array; out: Float32Array; inn: Float32Array;
-  /** Height of the bulkhead's top over its floor (px). */
-  crest: number;
   /** Slope of "level" in the picture, and whether down is up (she has turned over). */
   s: number; flip: boolean;
   /** The depth it holds on average (px; −1 not laid yet). */
@@ -113,21 +111,21 @@ export class StripWater {
     if (w === this.w && h === this.h && dpr === this.dpr) return true;
     this.w = w; this.h = h; this.dpr = dpr;
     this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);
-    this.fill = this.g.createLinearGradient(0, 0, 0, h);
+    this.fill = this.g.createLinearGradient(0, 0, 0, h * dpr);
     this.fill.addColorStop(0, '#62c4f4');
     this.fill.addColorStop(0.6, '#38a0e4');
     this.fill.addColorStop(1, '#2377c2');
     const box = this.row.getBoundingClientRect(), scale = box.width ? w / box.width : 1;
-    this.tanks = this.cells.map((el, i) => {
-      const r = el.getBoundingClientRect(), tw = Math.max(6, r.width * scale - 2), n = Math.max(8, Math.round(tw / COLUMN)), c = this.comps[i];
+    this.tanks = this.cells.map((el) => {
+      const r = el.getBoundingClientRect(), tw = Math.max(6, r.width * scale - 2), n = Math.max(8, Math.round(tw / COLUMN));
       const column = () => new Float32Array(n);
       return {
         x: (r.left - box.left) * scale + 1, w: tw, n, dx: tw / n,
         d: column(), q: column(), foam: column(), out: column(), inn: column(),
-        crest: (h - 2) * (c.watertightCapacity / c.capacity), s: 0, flip: false, depth: -1,
+        s: 0, flip: false, depth: -1,
       };
     });
-    this.n = 0;
+    this.n = this.owed.length = 0;
     this.marksKey = '-';
     this.marksIn = 0;
     return true;
@@ -145,12 +143,15 @@ export class StripWater {
     this.pouring = inlets;
     if (--this.marksIn <= 0) { this.marksIn = 15; changed = this.markHoles(holes, H); }
     for (let c = 0; c < this.tanks.length; c++) {
-      const T = this.tanks[c], v = share(c), u = up(c), want = v > 1e-5 ? Math.max(1.2, Math.min(1, v) * H) : 0;
+      const T = this.tanks[c], v = share(c), u = up(c), want = v > 0 ? Math.max(1.2, Math.min(1, v) * H) : 0;
       T.s = clamp(u.x / Math.max(Math.abs(u.y), 0.05), -4, 4);
       T.flip = u.y < 0;
       if (T.depth < 0) { this.lay(T, want, H); T.depth = want; changed = true; }
       else if (want !== T.depth) { this.match(T, c, want, H, inlets); changed = true; }
       wet ||= want > 0;
+    }
+    for (let i = this.n - 1; i >= 0; i--) {
+      if (!this.tanks[this.tank[i]].depth) { this.remove(i); changed = true; }
     }
     if (t > 0 && wet) {
       this.clock += t;
@@ -166,7 +167,7 @@ export class StripWater {
   /** Lay it level at the slope it has. */
   private lay(T: Tank, want: number, H: number) {
     T.q.fill(0);
-    if (!want) { T.d.fill(0); return; }
+    if (!want) { T.foam.fill(0); T.d.fill(0); return; }
     let lo = -Math.abs(T.s) * T.w - 1, hi = H + Math.abs(T.s) * T.w + 1;
     for (let it = 0; it < 26; it++) {
       const L = (lo + hi) / 2;
@@ -235,8 +236,14 @@ export class StripWater {
       let owe = (this.owed[k] ?? Math.random()) + Math.min(75, 5 + 16 * Math.sqrt(o.q)) * dt;
       const through = o.kind === 'weir' || o.kind === 'door';
       const x = through ? (o.nx > 0 ? 1 : T.w - 1) : this.along(T, o.into, o.x);
-      const y = o.kind === 'weir' ? T.crest : clamp(this.upBox(o.into, o.y), 0.04, 0.96) * H;
+      const level = clamp(this.upBox(o.into, o.y), 0.04, 0.96) * H;
+      const y = T.flip ? H - level : level;
+      const submerged = y < T.d[clamp(Math.floor(x / T.dx), 0, T.n - 1)];
       for (; owe >= 1; owe--) {
+        if (submerged) {
+          this.spawn(o.into, BUBBLE, x, y, o.nx * 8, 8, 1.6);
+          continue;
+        }
         const speed = 12 + 5 * Math.min(8, o.speed), side = o.nx || Math.random() - 0.5;
         this.spawn(o.into, FALLING, x + (Math.random() - 0.5) * 2, y + (Math.random() - 0.5) * 1.5,
           side * speed * (0.6 + 0.5 * Math.random()), o.ny > 0 ? speed * 2.2 : Math.random() * 12, 2);
@@ -307,7 +314,7 @@ export class StripWater {
       const T = this.tanks[this.tank[i]], x = T.x + this.px[i], down = T.flip ? -1 : 1, y = T.flip ? 1 + this.py[i] : base - this.py[i];
       if (this.kind[i] === BUBBLE) { air.moveTo(x + 1.4, y); air.arc(x, y, 1.4, 0, 2 * Math.PI); continue; }
       drops.moveTo(x, y);
-      drops.lineTo(x - this.vx[i] * 0.016, y + down * this.vy[i] * 0.016 - 0.6);
+      drops.lineTo(clamp(x - this.vx[i] * 0.016, T.x, T.x + T.w), y + down * this.vy[i] * 0.016 - 0.6);
     }
     g.fillStyle = this.fill!;
     g.fill(body);
@@ -328,7 +335,7 @@ export class StripWater {
     for (const m of this.marks) {
       const T = this.tanks[m.tank], cx = T.x + m.x, cy = T.flip ? 1 + m.y : base - m.y, r = Math.min(5.5, 2.3 + 0.8 * Math.sqrt(m.area));
       let open = false;
-      for (const o of this.pouring) if (o.into === m.tank && o.from < 0 && Math.abs(this.along(T, m.tank, o.x) - m.x) < 3 * ONE_MARK) { open = true; break; }
+      for (const o of this.pouring) if (o.into === m.tank && o.kind === 'sea' && Math.abs(this.along(T, m.tank, o.x) - m.x) < 3 * ONE_MARK) { open = true; break; }
       g.beginPath();
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * 2 * Math.PI, e = i & 1 ? r * 0.5 : r * (1 + 0.25 * Math.sin(i * 2.1 + m.x));

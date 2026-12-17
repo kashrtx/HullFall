@@ -12,6 +12,9 @@ interface Boat {
   status: Status;
   occupants: number;
   start: number;
+  lowered: number;
+  launchMinute: number;
+  course?: number;
   tier: number;
   electric: boolean;
   position: T.Vector3;
@@ -19,12 +22,13 @@ interface Boat {
   distance: number;
 }
 export interface EvacuationSave {
-  distress?: Omit<Distress, 'observe'>;
+  distress?: Partial<Omit<Distress, 'observe'>>;
   incident?: number;
   rockets?: number;
   clock: number;
+  deadline?: number;
   nextRocket: number;
-  boats: { status: Status; position: number[]; heading: number; distance: number }[];
+  boats: { status: Status; position: number[]; heading: number; distance: number; lowered?: number; course?: number }[];
 }
 
 const smooth = (x: number) => T.MathUtils.smoothstep(x, 0, 1);
@@ -61,22 +65,29 @@ function loadedBoat() {
 
 /** Launch the upper boat first. Boats sharing a set of falls wait for the preceding lift. */
 function schedule(stations: Station[]): Boat[] {
-  const order = [...stations].sort(
-    (a, b) => Number(a.label === 'Collapsible boat') - Number(b.label === 'Collapsible boat') || b.at.y - a.at.y,
-  );
-  return stations.map((station) => {
+  // At the cutters, deck collapsibles C/D go before roof boats A/B.
+  const rank = (s: Station) => s.label !== 'Collapsible boat' ? 0 : Math.abs(s.at.z) > 8 ? 1 : 2;
+  const order = [...stations].sort((a, b) => rank(a) - rank(b) || b.at.y - a.at.y);
+  // Approximate minutes after 23:40, indexed by boat number. Odd to
+  // starboard, even to port, numbered from the forward cutters aft.
+  const minutes = [0, 85, 125, 75, 135, 75, 75, 65, 80, 100, 130, 105, 110, 120, 110, 120, 115];
+  const boats = stations.map<Boat>((station) => {
     const { x, z } = station.at;
     const stack = order.filter((s) => Math.sign(s.at.z) === Math.sign(z) && Math.abs(s.at.x - x) < 1);
     const tier = stack.indexOf(station);
     const electric = stack.some((s) => s.label === 'Gantry boat');
-    const start =
-      (x % 17) * 1.3 +
-      (z > 0 ? 4 : 0) +
-      tier * (electric ? 34 : 54) +
-      (station.label === 'Collapsible boat' && !tier ? 65 : 0);
+    const side = order.filter(s => Math.sign(s.at.z) === Math.sign(z));
+    const standard = side.filter(s => s.label !== 'Collapsible boat').sort((a,b) => b.at.x - a.at.x);
+    const number = 2 * standard.indexOf(station) + (z > 0 ? 1 : 2);
+    const launchMinute = station.label === 'Collapsible boat'
+      ? (Math.abs(z) < 8 ? -1 : z > 0 ? 140 : 145)
+      : minutes[number] ?? 0;
+    // Parallel teams on each rail. Reserve time for the upper boat to
+    // clear the falls before a shared davit can handle the next one.
+    const start = side.indexOf(station) * 18 + tier * (electric ? 70 : 95);
     return {
       station,
-      start,
+      start, launchMinute, lowered: 0,
       tier,
       electric,
       position: new T.Vector3(),
@@ -86,12 +97,16 @@ function schedule(stations: Station[]): Boat[] {
       status: 'waiting',
     };
   });
+  const last = Math.max(1, ...boats.map(b => b.start));
+  for (const b of boats) b.start /= last;
+  return boats;
 }
 
 export class Evacuation {
   readonly group = new T.Group();
   private boats: Boat[] = [];
   private clock = 0;
+  private deadline = 1200;
   private nextRocket = 0;
   private assessment = new Distress();
   get evacuationOrdered() {
@@ -185,6 +200,12 @@ export class Evacuation {
       b.status === 'afloat' ? [{ id, position: b.position.clone(), count: b.occupants }] : [],
     );
   }
+  /** A rescue vessel supplies a safe boarding point alongside, in current
+   * floating-origin coordinates. It can withdraw or move it every frame. */
+  rescuePoint?: (id: number, position: Readonly<T.Vector3>) => {
+    x: number; z: number; board: (occupants: number) => boolean;
+  } | undefined;
+
   collect(id: number) {
     const b = this.boats[id];
     if (b?.status !== 'afloat') return 0;
@@ -202,19 +223,20 @@ export class Evacuation {
       distress: { ...this.assessment },
       incident: this.incident,
       rockets: this.rockets,
-      clock: this.clock,
+      clock: this.clock, deadline: this.deadline,
       nextRocket: this.nextRocket,
       boats: this.boats.map((b) => ({
         status: b.status,
         position: b.position.toArray(),
         heading: b.heading,
-        distance: b.distance,
+        distance: b.distance, lowered: b.lowered, course: b.course,
       })),
     };
   }
   reset(saved?: EvacuationSave) {
     this.boats = [];
     this.clock = saved?.clock ?? 0;
+    this.deadline = saved?.deadline ?? 1200;
     this.nextRocket = saved?.nextRocket ?? 0;
     this.assessment = Object.assign(new Distress(), saved?.distress);
     this.incident = saved?.incident ?? -1;
@@ -231,6 +253,8 @@ export class Evacuation {
         b.position.fromArray(s.position);
         b.heading = s.heading;
         b.distance = s.distance;
+        b.lowered = s.lowered ?? 0;
+        b.course = s.course;
         if (s.status !== 'waiting') b.station.launch();
       });
     }
@@ -253,6 +277,7 @@ export class Evacuation {
     listener: T.Vector3,
     paused: boolean,
     night: number,
+    mode: 'sandbox' | '1912' | '1916' = 'sandbox',
   ) {
     const before = this.evacuationOrdered;
     const danger = paused
@@ -263,7 +288,10 @@ export class Evacuation {
           this.ship.phys.flooding.state.some((c) => c.overtopping),
           dt,
         );
-    if (before !== danger) this.onOrder?.(danger);
+    if (before !== danger) {
+      if (!danger) { this.clock = 0; this.deadline = 1200; }
+      this.onOrder?.(danger);
+    }
     if (!this.boats.length) {
       if (!danger) return;
       this.boats = schedule(this.stations);
@@ -271,17 +299,19 @@ export class Evacuation {
     this.group.visible = true;
     // The bridge may muster while making way. Lower only when nearly stopped.
     const clear = danger && tel.speedKn < 0.6 && !paused;
-    // Finish boats already on the falls if the flooding stabilises.
-    const finish = !danger && this.boats.some((b) => b.status === 'lowering') && this.clock > 0 && !paused;
-    if (finish) this.clock += dt;
-    const urgent =
-      clear && (tel.foundered || this.ship.phys.broken || Math.abs(tel.trimDeg) > 9 || Math.abs(tel.heelDeg) > 24);
+    const since = tel.sinceDamage ?? 0;
+    const historical = mode === '1912' && this.ship.p.name === 'RMS Titanic' &&
+      this.ship.phys.flooding.openings.some(o => o.open && o.label.startsWith('Iceberg damage'));
     if (!paused && this.incident >= 0) this.incident += dt;
     if (danger && !paused) this.nextRocket -= dt;
+
+    // Compress preparation only. Hoists still have to travel the full distance.
     if (clear) {
-      const speed = Math.max(1, Math.min(16, tel.inflowTps / 8), tel.floodT / 6000);
-      this.clock = Math.max(urgent ? 200 : 0, this.clock + dt * speed);
+      this.clock += dt;
+      const horizon = Math.min(this.assessment.secondsLeft, tel.draftFwd > 24 || tel.draftAft > 24 ? 180 : 1800);
+      this.deadline = Math.min(this.deadline, Math.max(90, this.clock + horizon * 0.65));
     }
+
     const world = (x: number, y: number, z: number) => this.ship.groupAt(x).localToWorld(new T.Vector3(x, y, z));
     const bridge = world(190, 29, 0);
     const audible = !paused && bridge.y > 0;
@@ -296,16 +326,42 @@ export class Evacuation {
     const o = this.scratch;
     let nearest: Boat | undefined;
     let motor: T.Vector3 | undefined, tackle: T.Vector3 | undefined;
-    for (const b of this.boats) {
+    for (const [id, b] of this.boats.entries()) {
       const { at, label } = b.station,
         side = Math.sign(at.z),
         p = b.position;
       // The two port boats lowered without orders during the run for Kea.
       const premature =
         this.incident >= 0 && side < 0 && b.tier === 0 && (Math.abs(at.x - 62.1) < 0.2 || Math.abs(at.x - 81.7) < 0.2);
-      const age = premature ? this.incident - (at.x > 70 ? 3 : 0) : this.clock - b.start;
-      if (b.status === 'waiting' && !premature && !clear) continue;
-      if (b.status === 'waiting' && !paused && age >= 0) b.status = b.station.launch() ? 'lowering' : 'lost';
+      if (b.status === 'waiting') {
+        if (paused) continue;
+
+        const ready = premature ? this.incident >= (at.x > 70 ? 3 : 0)
+          : historical ? b.launchMinute > 0 && since >= b.launchMinute * 60
+          : this.clock >= b.start * this.deadline;
+        const canLower = ready && (premature || clear);
+        if (!canLower && !(danger && label === 'Collapsible boat')) continue;
+        const atDeck = world(at.x, at.y, at.z);
+        const washed = atDeck.y <= surface(atDeck.x, atDeck.z);
+        const loose = label === 'Collapsible boat' && washed && danger;
+        if (!loose && !canLower) continue;
+        if (!loose && b.tier > 0 && this.boats.some(other => other.tier < b.tier &&
+            Math.sign(other.station.at.z) === side && Math.abs(other.station.at.x - at.x) < 1 &&
+            (other.status === 'waiting' || other.status === 'lowering'))) continue;
+        b.status = b.station.launch() ? 'lowering' : 'lost';
+        if (washed && !loose) b.status = 'lost';
+        if (loose && b.status === 'lowering') {
+          // The last collapsibles float off without a working tackle.
+          b.status = 'afloat';
+          p.copy(atDeck);
+          const fwd = world(at.x + 1, at.y, at.z).sub(p);
+          b.heading = Math.atan2(-fwd.z, fwd.x);
+          this.splash(p.clone());
+        }
+      }
+      // Once swung out, hold the falls if way comes back on the ship.
+      if (b.status === 'lowering' && !paused && (premature || tel.speedKn < 0.6)) b.lowered += dt;
+      const age = b.lowered;
       if (b.status !== 'lowering' && b.status !== 'afloat') continue;
       const size = label === 'Emergency cutter' ? 0.81 : label === 'Collapsible boat' ? 0.89 : 1;
       const freeboard = 0.68 * size;
@@ -320,18 +376,18 @@ export class Evacuation {
         b.heading = Math.atan2(-axis.z, axis.x);
         // A plumb fall on the high side would lower straight into the listing hull.
         const mid = world(at.x, 10, 0);
-        const clearance = 18 + (urgent ? 11 * b.tier : 0);
+        const clearance = 18;
         const lateral = (hook.x - mid.x) * Math.sin(b.heading) + (hook.z - mid.z) * Math.cos(b.heading);
         const reach = side * out * Math.max(0, clearance - side * lateral);
         hook.x += reach * Math.sin(b.heading);
         hook.z += reach * Math.cos(b.heading);
         p.copy(hook);
-        p.y -= Math.max(0, age - swing) * (b.electric ? 1.5 : 0.92);
+        p.y -= Math.max(0, age - swing) * (premature ? 1.5 : b.electric ? 0.85 : 0.52);
         const sea = surface(p.x, p.z) + freeboard;
-        if (!paused && out === 1 && (p.y <= sea || urgent)) {
+        if (!paused && out === 1 && p.y <= sea) {
           b.status = 'afloat';
           p.y = sea;
-          if (!urgent) this.splash(p.clone());
+          this.splash(p.clone());
         } else {
           if (b.electric) motor ??= rail;
           else tackle ??= rail;
@@ -349,6 +405,7 @@ export class Evacuation {
           }
         }
       }
+      let rowing = false;
       if (b.status === 'afloat') {
         if (premature && b.distance === 0 && this.incident < 85 && !paused) {
           const screw = this.ship.screws().find((s) => s.key === 'port')!;
@@ -368,24 +425,39 @@ export class Evacuation {
             }
           } else b.distance = 0.01;
         }
-        const stride =
-          paused || (premature && b.distance === 0 && this.incident < 85)
-            ? 0
-            : Math.min(dt * 1.65, Math.max(0, 420 - b.distance));
         const turn = side * (Math.PI / 2 - (at.x - 125) * 0.003 + b.tier * 0.06);
-        const course = b.heading - turn;
+        let course = b.course ?? b.heading - turn;
+        const destination = b.distance > 45 ? this.rescuePoint?.(id, p) : undefined;
+        let remaining = Math.max(0, 420 - b.distance);
+        if (destination) {
+          const x = destination.x - p.x, z = destination.z - p.z;
+          remaining = Math.hypot(x, z);
+          if (remaining < 5 && !paused && destination.board(b.occupants)) {
+            this.collect(id);
+            continue;
+          }
+          if (remaining < 5) remaining = 0;
+          if (!paused) {
+            const delta = Math.atan2(-z, x) - course;
+            course += T.MathUtils.clamp(Math.atan2(Math.sin(delta), Math.cos(delta)), -dt * 0.35, dt * 0.35);
+            b.course = course;
+          }
+        }
+        const stride = paused || (premature && b.distance === 0 && this.incident < 85)
+          ? 0 : Math.min(dt * 1.65, remaining);
         const dx = Math.cos(course),
           dz = -Math.sin(course);
         if (stride && this.ship.phys.groundY(p.x + dx * (stride + 4), p.z + dz * (stride + 4)) < -1) {
           p.x += dx * stride;
           p.z += dz * stride;
           b.distance += stride;
+          rowing = true;
           if (!nearest || p.distanceToSquared(listener) < nearest.position.distanceToSquared(listener)) nearest = b;
         }
         p.y = surface(p.x, p.z) + freeboard;
         const pitch = Math.atan2(surface(p.x + dx * 3, p.z + dz * 3) - surface(p.x - dx * 3, p.z - dz * 3), 6);
         q.setFromEuler(
-          new T.Euler(0.035 * Math.sin(time * 1.7 + at.x), b.heading - turn * smooth(b.distance / 9), pitch, 'YXZ'),
+          new T.Euler(0.035 * Math.sin(time * 1.7 + at.x), b.course ?? b.heading - turn * smooth(b.distance / 9), pitch, 'YXZ'),
         );
       }
       o.position.copy(p);
@@ -395,7 +467,7 @@ export class Evacuation {
       this.hulls.setMatrixAt(this.hulls.count++, o.matrix);
       if (b.status === 'afloat') {
         const base = o.matrix.clone(),
-          stroke = b.distance < 420 ? time * 2.6 + at.x : 0;
+          stroke = rowing ? time * 2.6 + at.x : 0;
         for (const d of [-1, 1])
           for (const x of [-1.6, 1.6]) {
             o.position.set(x, -0.14, d * 1.98);

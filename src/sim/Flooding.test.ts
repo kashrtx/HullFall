@@ -4,6 +4,7 @@ import { ParametricHull } from '../ship/HullForm';
 import { titanic } from '../ship/titanic/particulars';
 import { titanicSubdivision } from '../ship/titanic/subdivision';
 import { buildCompartments, solveLevel, type LevelSolution } from './Compartments';
+import { floodFlows } from './FloodFlows';
 import { FloodingSystem } from './Flooding';
 import { stillWater, type Pose } from './Hydrostatics';
 
@@ -113,4 +114,23 @@ describe('Flooding flows', () => {
     for (let i = 0; i < 1000; i++) f.step(0.1, upright, stillWater, i * 0.1);
     expect(f.state[a.index].volume).toBeCloseTo(a.watertightCapacity * 0.5, 3);
   });
+});
+
+it('only draws the volume delivered to the isolated turbine room and clears it on repair', () => {
+  const f = new FloodingSystem(geom.compartments, geom.bulkheads);
+  const i = byName('Turbine room').index;
+  const streams = () => floodFlows(f, [{ up: v3(0, 1, 0), y: upright.pos.y }]);
+  f.setDoors(false);
+  f.state[i].source = 30;
+  f.step(0.25, upright, stillWater, 0);
+  expect(streams()).toMatchObject([{ into: i, kind: 'tool', q: 30 }]);
+  expect(f.state[i].volume).toBeCloseTo(7.5);
+  expect(f.totalWater).toBeCloseTo(7.5);
+  f.state[i].source = 0;
+  f.step(0.25, upright, stillWater, 0.25);
+  expect(streams()).toEqual([]);
+  expect(f.state[i].volume).toBeCloseTo(7.5);
+  f.reset();
+  expect(streams()).toEqual([]);
+  expect(f.totalWater).toBe(0);
 });

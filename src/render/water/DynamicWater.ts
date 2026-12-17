@@ -54,6 +54,8 @@ export class DynamicWater {
     this.group.visible = false;
     phys.damage.onVisual.push((v) => {
       if (v.type !== 'reset') return;
+      this.surface.reset();
+      this.rushing.length = 0;
       this.spill.clear();
       this.inlets = [];
       this.streams = [];
@@ -73,6 +75,8 @@ export class DynamicWater {
     this.strip.setLive(on);
     if (on) { if (this.possible) void this.buildSea(); return; }
     this.surface.reset();
+    this.rushing.length = 0;
+    this.flowsIn = 0;
     this.spill.clear();
     this.inlets = [];
     this.streams = [];
@@ -113,11 +117,7 @@ export class DynamicWater {
       this.flowsIn -= frameDt;
       if (this.flowsIn <= 0) {
         this.flowsIn = FLOWS_EVERY;
-        // The sea's own height at the hole: in a swell, a hole at the waterline gulps.
-        this.inlets = floodFlows(f, levels, (c, x, y, z) => {
-          v.set(x, y, z).applyMatrix4(pieceOf(c).matrixWorld);
-          return this.waves.height(v.x, v.z, renderT);
-        });
+        this.inlets = floodFlows(f, levels);
         const field = this.ship.crumple, d = { x: 0, y: 0, z: 0 };
         this.streams = !field.crumpled ? this.inlets : this.inlets.map((o) => {
           field.folded(o, d);
@@ -133,6 +133,12 @@ export class DynamicWater {
         }
       }
     } else { this.inlets.length = 0; this.streams.length = 0; this.rushing.length = 0; }
+    // Never retain a cached jet into a drained compartment between flow samples.
+    for (let i = this.inlets.length - 1; i >= 0; i--) {
+      if (f.state[this.inlets[i].into].volume > 0) continue;
+      this.inlets.splice(i, 1);
+      if (this.streams !== this.inlets) this.streams.splice(i, 1);
+    }
     this.sheet.update();
     this.streamsView.update(simDt, this.streams, pieceOf);
     this.sea?.setInflows(this.rushing);

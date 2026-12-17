@@ -183,6 +183,7 @@ export class FunnelFall {
   }
 
   reset() {
+    this.prevM.clear();
     for (const k of this.f) {
       k.phase = 'up'; k.immersed = 0;
       k.orig.visible = true;
@@ -382,6 +383,7 @@ export class FunnelFall {
   }
 
   shiftOrigin(dx: number, dz: number) {
+    for (const m of this.prevM.values()) { m.elements[12] -= dx; m.elements[14] -= dz; }
     for (const k of this.f) {
       if (k.phase === 'gone') continue;
       k.t.x -= dx; k.t.z -= dz; k.C.x -= dx; k.C.z -= dz; k.pivot.x -= dx; k.pivot.z -= dz;
@@ -417,14 +419,16 @@ export class FunnelFall {
         const piece = pieceAt(pieces, k.x);
         const n = Math.min(240, Math.ceil(dt / (1 / 120)));
         const h = dt / n;
-        for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) this.step(k, h, piece, bed(k.C.x, k.C.z));
-        this.waterEntry(k);
+        for (let s = 0; s < n && (k.phase === 'hinge' || k.phase === 'free'); s++) {
+          this.step(k, h, piece, bed(k.C.x, k.C.z));
+          if (s % 6 === 5 || s === n - 1) this.waterEntry(k);
+        }
         this.place(k);
       }
     }
     for (const [g] of this.pieces) (this.prevM.get(g) ?? this.prevM.set(g, new THREE.Matrix4()).get(g)!).copy(g.matrixWorld);
   }
-  // Test the two rims and waist once per frame, outside the 120 Hz contact solver.
+  // Sample rims and waist during long frames so accelerated time cannot skip a splash.
   // A bit per station suppresses repeated bursts while bobbing in a wave.
   private waterEntry(k: Funnel) {
     if (!this.onSplash || k.immersed === 7 || k.C.y > k.height + 12) return;
@@ -455,7 +459,7 @@ export class FunnelFall {
     const up = this.tmp.copy(UP).transformDirection(piece.matrixWorld);
     const tilt = (Math.acos(THREE.MathUtils.clamp(up.y, -1, 1)) * 180) / Math.PI;
     const base = this.tmp2.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
-    const depth = -base.y;
+    const depth = (base.y < 6 ? this.surface(base.x, base.z) : 0) - base.y;
     let sink = 0;
     if (k.prevBase) sink = (k.prevBase.y - base.y) / dt;
     // The jolt at its base: the blows from outside this frame (see shock), averaged over about a third of a second, the
@@ -469,10 +473,14 @@ export class FunnelFall {
     const s = k.strength;
     let cause = '';
     if (breaks.some((bx) => Math.abs(k.x - bx) < 9)) cause = 'torn off as the hull broke beneath it';
+    else if (k.kind === 'funnel' && tilt > 8 && breaks.some(bx => k.x > bx && k.x - bx < 36))
+      cause = 'the forward stays parted as the deck folded';
     else if (k.kind === 'funnel' && torn.some((bx) => bx > k.x && bx - k.x < WHIP_REACH)) {
       cause = 'shaken loose as her back broke and the stern fell back';
       k.whipped = true;
     }
+    else if (k.kind === 'funnel' && depth > 0 && depth * (1 + Math.max(0, sink) * 0.3 + tilt / 12) > 4 * s)
+      cause = 'the sea swept the stays away at the casing';
     else if (tilt > 32 * s) cause = `toppled at ${tilt.toFixed(0)}°`;
     else if (depth > 0.5 && tilt > 7 * s) cause = `water over its base at ${tilt.toFixed(0)}°`;
     else if (depth > 0 && sink > 3.5 * s) cause = `dragged off going down at ${sink.toFixed(1)} m/s`;
@@ -501,6 +509,13 @@ export class FunnelFall {
     const axis = this.tmp.copy(k.C).sub(k.pivot);
     const lean = this.tmp2.set(axis.x, 0, axis.z);
     if (lean.lengthSq() < 1e-4) lean.set(0, 0, k.index % 2 ? 1 : -1).applyQuaternion(k.R).setY(0);
+    // Unsupported stacks fall towards the low rail. With little list, give
+    // the fore pair a port bias, instead of following their fore-aft rake.
+    if (k.kind === 'funnel' && !thrown) {
+      const rail = new THREE.Vector3(0, 0, 1).applyQuaternion(k.R);
+      const side = Math.abs(rail.y) > 0.025 ? -Math.sign(rail.y) : k.index < 2 ? -1 : 1;
+      lean.addScaledVector(rail, side * k.height * 0.28).setY(0);
+    }
     if (k.whipped) lean.copy(WHIP_LEAN).applyQuaternion(k.R).setY(0);
     if (thrown) lean.copy(thrown).negate().setY(0);
     k.w.crossVectors(UP, lean.normalize()).multiplyScalar(k.whipped ? WHIP_SPIN : thrown ? Math.min(0.6, 0.15 + 0.03 * thrown.length()) : 0.15);
@@ -523,7 +538,10 @@ export class FunnelFall {
     if (k.phase === 'hinge') {
       // The base rides on the deck: the pivot moves with the ship.
       const newPivot = this.tmp2.set(k.x, k.baseY, 0).applyMatrix4(piece.matrixWorld);
-      const pv = newPivot.clone().sub(k.pivot).divideScalar(h);
+      // Inherit one frame of deck motion, not the whole displacement in
+      // the first substep followed by zero velocity at release.
+      const prev = this.prevM.get(piece);
+      if (prev) k.v.set(k.x, k.baseY, 0).applyMatrix4(prev).sub(newPivot).multiplyScalar(-1 / this.frameDt);
       // Rod about one end: α = (r × g) / (H²/3).
       const H = k.height;
       const alpha = new THREE.Vector3().crossVectors(r, new THREE.Vector3(0, -g, 0)).divideScalar((H * H) / 3);
@@ -538,7 +556,7 @@ export class FunnelFall {
       const axis = new THREE.Vector3().copy(k.C).sub(k.pivot).normalize();
       if (axis.dot(shipUp) < Math.cos((35 * Math.PI) / 180)) {
         k.phase = 'free';
-        k.v.crossVectors(k.w, new THREE.Vector3().copy(k.C).sub(k.pivot)).add(pv);
+        k.v.add(r.copy(k.C).sub(k.pivot).cross(k.w).negate());
         if (k.whipped) k.v.addScaledVector(this.tmp.copy(WHIP_LEAN).setX(0).normalize().transformDirection(piece.matrixWorld), WHIP_THROW);
       }
       return;

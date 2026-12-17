@@ -38,6 +38,11 @@ it('1912 iceberg damage — flooding timeline', async () => {
   t0 = t;
   ship.applyIcebergDamage1912(t);
 
+  let peakFall = 0, impactSpeed = 0, bowBend = 0;
+  ship.damage.onVisual.push(event => {
+    if (event.type === 'crush' && event.c.bend && event.c.x > ship.p.lengthBP - 35 &&
+        ship.worldCom().y < -3700 && event.c.dy > 0) bowBend = Math.max(bowBend, event.c.depth);
+  });
   const fl = ship.flooding;
   rows.length = 0;
   const br6 = ship.compartments.findIndex((c) => c.name === 'Boiler room 6');
@@ -66,9 +71,13 @@ it('1912 iceberg damage — flooding timeline', async () => {
   let yieldLogged = false, crackLogged = -10;
   const start = Date.now();
   for (; t - t0 < 4 * 3600; t += dt) {
+    // Ground contact changes the velocity in preStep. Measure the incoming speed.
+    if (ship.broken && !bowBend && ship.worldCom().y < -3700) impactSpeed = -ship.body.linvel().y;
     ship.preStep(dt, stillWater, t);
-    world.step();
+    world.step(ship.events);
+    ship.postStep(dt, t);
     const el = t - t0;
+    if (ship.broken) peakFall = Math.max(peakFall, -ship.body.linvel().y);
     if(orderedAt<0 && alarm.observe(ship.telemetry(t),ship.broken,fl.state.some(c=>c.overtopping),dt)) orderedAt=el;
     if (!ship.broken) peakU = Math.max(peakU, ship.girder.utilisation);
     // Progressive failure milestones: permanent bend, crack start, crack depth.
@@ -93,7 +102,7 @@ it('1912 iceberg damage — flooding timeline', async () => {
       );
       nextLog += el < 600 ? 300 : el < 9200 ? 600 : 10;
     }
-    if (ship.founderedAt !== null && t - ship.founderedAt > 60) break;
+    if (ship.founderedAt !== null && t - ship.founderedAt > 540) break;
   }
   const tm = ship.telemetry(t);
   rows.push(tm.founderedAt === null
@@ -101,6 +110,11 @@ it('1912 iceberg damage — flooding timeline', async () => {
     : `FOUNDERED ${Math.floor(tm.founderedAt / 3600)}h ${Math.round((tm.founderedAt % 3600) / 60)}m after the collision (${clock(tm.founderedAt)}). Historical: 2h 40m (02:20).`);
   rows.push(`Peak girder utilisation before failure: ${(peakU * 100).toFixed(0)}%`);
   rows.push(`Water at foundering: ${((fl.totalWater * RHO_SEA) / 1000).toFixed(0)} t · wall time ${((Date.now() - start) / 1000).toFixed(0)} s`);
+  console.log({ peakFall, impactSpeed, bowBend });
+  expect(bowBend).toBeGreaterThan(0);
+  expect(impactSpeed).toBeGreaterThan(13.4);
+  expect(peakFall).toBeLessThan(22.4);
+  expect(ship.worldCom().y).toBeLessThan(-3750);
   rows.push('Abandon ship at '+clock(orderedAt));
   expect(orderedAt).toBeGreaterThan(0);
   expect(orderedAt).toBeLessThan((tm.founderedAt??0)-200);

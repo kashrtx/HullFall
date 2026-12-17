@@ -69,7 +69,7 @@ export class Hydrodynamics {
    */
   compute(
     linVel: Vec3, angVel: Vec3, rot: Quat, comLocal: Vec3,
-    mass: number, inertia: Vec3, submergence: number, dt = 0, immersed = 0, swirl = 0,
+    mass: number, inertia: Vec3, submergence: number, dt = 0, immersed = 0, swirl = 0, freeFall = 0,
   ): { force: Vec3; torque: Vec3 } {
     const s = clamp(submergence, 0, 1.6);
     if (s <= 0) return { force: v3(), torque: v3() };
@@ -156,8 +156,8 @@ export class Hydrodynamics {
     t.x -= stop((cRoll * w.x + 2.0 * inertia.x * w.x * Math.abs(w.x)) * s, w.x, inertia.x);
 
     // Bluff-body drag of the hull moving through the water broadside, vertically or end-on, and when
-    // it tumbles. Negligible for a ship under way; it sets the sinking speed of a foundering hull
-    // (Titanic's bow is estimated to have struck the seabed at ≈ 10–13 m/s; here pieces fall ≈ 7–8 m/s, at most ≈ 12.)
+    // it tumbles. Negligible for a ship under way; it sets the sinking speed of a foundering hull.
+    // A flooded forebody is treated separately below.
     {
       const Ls = p.xMax - p.xMin;
       const B = p.breadth ?? p.designVolume / (p.draft * Ls * 0.7);
@@ -224,6 +224,14 @@ export class Hydrodynamics {
       const k = 0.5 * RHO_SEA * GLIDE_DRAG * B * (p.xMax - p.xMin) * immersed * Math.hypot(linVel.x, linVel.y, linVel.z);
       force.x -= stop(k * linVel.x, linVel.x, mass);
       force.z -= stop(k * linVel.z, linVel.z, mass);
+    }
+    // Only a large detached forebody with its fine entry intact. As it floods
+    // through, water passes through its open decks. Reduce vertical resistance
+    // progressively, retaining broadside drag when capsized and all angular damping.
+    if (immersed > 0 && p.torn?.[0] && !p.torn[1] && p.xMax - p.xMin > 80 &&
+        linVel.y < 0 && force.y > 0) {
+      const upright = 1 - 2 * (rot.x * rot.x + rot.z * rot.z);
+      force.y *= 1 - 0.74 * freeFall * immersed * Math.max(0, upright);
     }
     return { force, torque: rotate(rot, t) };
   }

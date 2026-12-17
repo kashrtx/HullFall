@@ -26,9 +26,18 @@ export class MenuMusic {
     return this.danger ? this.emergency : this.approaching ? this.approach : this.weather ?? (this.historical ? this.watch : this.sailing[this.track]);
   }
 
+  // A repair or restart invalidates the previous hull's alarm timers.
+  resetIncident() {
+    this.holdUntil = this.clearAt = 0;
+    this.weather = undefined;
+    this.danger = this.approaching = false;
+    this.sync();
+  }
+
   update(historical: boolean, danger: boolean, rain: number, visibilityKm: number,
          wind: number, waves: number, inflow: number, closing: boolean) {
     const now = this.audio.ctx.currentTime;
+    if (this.danger && !danger) this.holdUntil = this.clearAt = 0;
     if (closing) this.clearAt = now + 3;
     const approaching = !danger && inflow < 12 && now < this.clearAt;
     const severe = wind >= 17 || waves >= 4 || inflow >= 12;

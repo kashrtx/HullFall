@@ -1036,7 +1036,11 @@ export class ShipPhysics {
       const r = (sg.last = sg.solver.compute(pose, field, com, whole ? this.bins : undefined));
       const mp = sg.massProps, under = this.immersion(sg);
       const swirl = sg.name === 'stern' && com.y < -20 ? this.corkscrew(sg, under, dt, simTime) : 0;
-      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume, dt, under, swirl);
+      // Keep full resistance during the hinge and initial tumble, while
+      // the torn end is still obstructed by the other part of the hull.
+      const freeFall = sg.name === 'bow' && this.breaks.every(b => b.freed)
+        ? smoothstep(this.p.lengthBP, 2 * this.p.lengthBP, -com.y) : 0;
+      const d = sg.dyn.compute(sg.body.linvel(), sg.body.angvel(), pose.rot, mp.com, mp.mass, mp.inertia, r.volume / sg.dyn.p.designVolume, dt, under, swirl, freeFall);
       sg.body.resetForces(false);
       sg.body.resetTorques(false);
       // (The added mass weighs nothing: hold it up.)
@@ -1387,12 +1391,19 @@ export class ShipPhysics {
         x0 = Math.min(x0, l.x); x1 = Math.max(x1, l.x);
       }
       const into = rotateInv(rot, up), depth = crushDepth(E, x1 - x0);
+      // A fast bow strike buckles the forefoot behind the local plating dents.
+      if (sg.name === 'bow' && mid.x > sg.xb - 35 && vDown > 6 && E > 1e7 && !this.buckled.has(sg)) {
+        this.buckled.add(sg);
+        this.damage.crush({ x: sg.xb - 18, y: 3, z: 0, dx: -0.35, dy: 1, dz: 0,
+          depth: Math.min(2.4, depth * 0.5, (vDown - 6) * 0.32), radius: 17, bend: true, xa: sg.xa, xb: sg.xb });
+      }
       if (depth > 0.1 && !ground) this.damage.crush({ x: mid.x, y: mid.y, z: mid.z, dx: into.x, dy: into.y, dz: into.z, depth: Math.min(depth, 12), radius: 5 + (x1 - x0) / 2, xa: sg.xa, xb: sg.xb });
       for (const f of this.onSeabedImpact) f(pts[0], E);
       // No double bottom holds two halves of a ship together through a blow like that.
       if (E > 5e8) for (const b of this.breaks) if (b.joint && (Math.abs(b.x - sg.xa) < 0.01 || Math.abs(b.x - sg.xb) < 0.01)) b.dbOverload = Infinity;
   }
   private lastDt = 0;
+  private buckled = new WeakSet<HullSegment>();
   /** Decks driven down onto each other so far, and owed to the drawing, for each piece (m). */
   private pancaked = new WeakMap<HullSegment, { done: number; owed: number; x: number; z: number; len: number; dir: Vec3 }>();
   /**
@@ -1793,6 +1804,7 @@ export class ShipPhysics {
     // the compartment the blade went through is open, and the bulkheads either side of it hold.
     const torn = BREAK_ZONE * Math.max(0, 1 - Math.max(cut / CLEAN_CUT, hb.sev >= SEVER_BREAK ? 1 : 0));
     if (torn > 1) this.tearOpenBreakZone(hb, torn, simTime);
+    if (this.steamCut()) this.lights = 0;
     for (const f of this.onBreak) f(hb, 'hinge');
   }
 
@@ -2046,6 +2058,22 @@ export class ShipPhysics {
     return null;
   }
 
+  /** Use the crack growth law to anticipate failure of the steam main. */
+  lampLevel(time: number, steady = false) {
+    if (steady || this.lights <= 0) return this.lights;
+    const c = this.crack;
+    if (this.breakable && !this.broken && c && c.x > this.plant.dynamoX && c.x < this.plant.boilersFwd) {
+      const over = Math.min(3, Math.max(0, (this.girder.utilisation - CRACK_GROW) / (1 - CRACK_GROW)));
+      const left = CRACK_BREAK * (this.hull.top(c.x) - this.hull.bottom(c.x)) - c.depth;
+      if (over > 0 && left < CRACK_RATE * over * over * 0.65) {
+        const seconds = left / (CRACK_RATE * over * over);
+        return this.lights * (seconds < 0.16 ? 0 : seconds < 0.37 ? 0.82 : 0.22);
+      }
+    }
+    return this.lights >= 0.98 ? this.lights :
+      this.lights * (0.78 + 0.22 * Math.sin(time * 16) * Math.sin(time * 7));
+  }
+
   private updateSteam(dt: number) {
     const cut = this.steamCut();
     const firing = cut ? 0 : this.steamAvailable();
@@ -2059,7 +2087,8 @@ export class ShipPhysics {
       dry = Math.max(0, Math.min(1, 1 - (depth - 1.5) / 1.0));
     }
     // Lights hold full brightness down to ≈ 25 % pressure, then dim and fail.
-    const want = cut && this.breaks.some((b) => b.separated) ? 0 : Math.min(dry, Math.max(0, Math.min(1, (this.boilerPressure - 0.08) / 0.17)));
+    if (cut) { this.lights = 0; return; }
+    const want = Math.min(dry, Math.max(0, Math.min(1, (this.boilerPressure - 0.08) / 0.17)));
     this.lights += (want - this.lights) * Math.min(1, dt / 2);
   }
 

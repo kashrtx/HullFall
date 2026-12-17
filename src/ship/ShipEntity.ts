@@ -200,7 +200,7 @@ export class ShipEntity {
     for (let i = 0; i < (player ? WARM_PIECES - 2 : 0); i++) this.addView();
     this.cutaway = new CutawayView(this.phys, this.group, () => this.pieceRefs(), () => this.views.map((v) => v.group), this.shader);
     this.snapshot(-1);
-    this.syncBreak();
+    this.syncVisual(-1);
     // Her hull made good again: so is everything on it.
     this.phys.damage.onVisual.push((v) => {
       if (v.type === 'reset') { this.funnels.reset(); this.fittings.restore(); this.crumple.reset(); }
@@ -337,7 +337,7 @@ export class ShipEntity {
     this.fittings.restore();
     this.history.length = 0;
     this.snapshot(-1);
-    this.syncBreak();
+    this.syncVisual(-1);
     for (const f of this.onReset) f();
   }
 
@@ -576,6 +576,8 @@ export class ShipEntity {
     });
     // Bending of the girder: elastic + permanent while whole; once broken, each piece keeps its permanent bend.
     const g = this.phys.girder;
+    const circuit = this.phys.poweredRange();
+    this.shader.powered.value.set(Math.max(-1e5, circuit.xa), Math.min(1e5, circuit.xb));
     this.shader.setBend(g.deflection, g.p.x0, g.p.x1, this.bendScale);
     this.shader.setCrumple(this.crumple);
   }
