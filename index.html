@@ -22,9 +22,9 @@
       /* Loading screen (ui/LoadingScreen.ts). Moved by the browser itself, so it keeps moving while shaders compile. */
       #loading { position: fixed; inset: 0; z-index: 100; overflow: hidden; background: #0b1722; color: #f0e6d2; transition: opacity .8s ease; }
       #loading.done { opacity: 0; pointer-events: none; }
-      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; animation: ld-pic 60s linear infinite; will-change: transform, opacity; }
-      #loading .pic:nth-child(2) { animation-delay: 6s; } #loading .pic:nth-child(3) { animation-delay: 12s; } #loading .pic:nth-child(4) { animation-delay: 18s; } #loading .pic:nth-child(5) { animation-delay: 24s; } #loading .pic:nth-child(6) { animation-delay: 30s; } #loading .pic:nth-child(7) { animation-delay: 36s; } #loading .pic:nth-child(8) { animation-delay: 42s; } #loading .pic:nth-child(9) { animation-delay: 48s; } #loading .pic:nth-child(10) { animation-delay: 54s; }
-      @keyframes ld-pic { 0% { opacity: 0; transform: scale(1) translateX(-2%); } 1.8% { opacity: 1; } 10% { opacity: 1; } 12% { opacity: 0; transform: scale(1.12) translateX(2%); } 100% { opacity: 0; } }
+      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; animation: ld-pic 114s linear infinite; will-change: transform, opacity; }
+      #loading .pic:nth-child(2) { animation-delay: 6s; } #loading .pic:nth-child(3) { animation-delay: 12s; } #loading .pic:nth-child(4) { animation-delay: 18s; } #loading .pic:nth-child(5) { animation-delay: 24s; } #loading .pic:nth-child(6) { animation-delay: 30s; } #loading .pic:nth-child(7) { animation-delay: 36s; } #loading .pic:nth-child(8) { animation-delay: 42s; } #loading .pic:nth-child(9) { animation-delay: 48s; } #loading .pic:nth-child(10) { animation-delay: 54s; } #loading .pic:nth-child(11) { animation-delay: 60s; } #loading .pic:nth-child(12) { animation-delay: 66s; } #loading .pic:nth-child(13) { animation-delay: 72s; } #loading .pic:nth-child(14) { animation-delay: 78s; } #loading .pic:nth-child(15) { animation-delay: 84s; } #loading .pic:nth-child(16) { animation-delay: 90s; } #loading .pic:nth-child(17) { animation-delay: 96s; } #loading .pic:nth-child(18) { animation-delay: 102s; } #loading .pic:nth-child(19) { animation-delay: 108s; }
+      @keyframes ld-pic { 0% { opacity: 0; transform: scale(1) translateX(-2%); } 0.947% { opacity: 1; } 5.26% { opacity: 1; } 6.32% { opacity: 0; transform: scale(1.12) translateX(2%); } 100% { opacity: 0; } }
       #loading .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(5,11,17,.9), rgba(5,11,17,.2) 22%, rgba(5,11,17,0) 36%), radial-gradient(ellipse 48% 36% at 0% 0%, rgba(5,11,17,.42), rgba(5,11,17,0)); }
       #loading .film { position: absolute; left: 0; right: 0; height: 7.5vh; background: #04090e; animation: ld-film 1.6s cubic-bezier(.2,.7,.2,1) both; }
       #loading .film.b { bottom: 0; --to: 100%; } #loading .film.t { top: 0; --to: -100%; }
@@ -80,6 +80,15 @@
       <div class="pic" style="background-image: url(/loading/8.webp)"></div>
       <div class="pic" style="background-image: url(/loading/9.webp)"></div>
       <div class="pic" style="background-image: url(/loading/10.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/11.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/12.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/13.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/14.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/15.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/16.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/17.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/18.webp)"></div>
+      <div class="pic" style="background-image: url(/loading/19.webp)"></div>
       <script>
         // A different order every time, never opening on the picture the last visit opened on.
         (function () {

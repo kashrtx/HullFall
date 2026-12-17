@@ -2,30 +2,41 @@
 
 **[▶ Play it in your browser](https://hullfall.netlify.app/)** (desktop Chrome or Edge, nothing to install)
 
-![Titanic in the last of the afternoon sun, her funnels mirrored in the sea](docs/images/hero.webp)
+![The three sisters, Britannic, Olympic and Titanic, at sea in the evening light](docs/images/golden-three-sisters.webp)
 
-A physics-driven sandbox in the browser where you sail, wreck and sink a full-size ship modelled on RMS Titanic. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
+A physics-driven sandbox in the browser where you sail, wreck and sink full-size ships modelled on the three Olympic-class sisters: **RMS Titanic**, **RMS Olympic** (as built in 1911) and **HMHS Britannic** (in her hospital-ship service). Sail any one of them, put the others on the sea beside her, and ram, slice or blow up whichever you like. Nothing is scripted. She floats on the waves, floods compartment by compartment, and bends, cracks and breaks under her own weight. When you take the tools to her, the same physics decides what happens.
 
 You can play out a version of the 1912 night, or take her apart: slice her into pieces, blow the funnels off, lift the bow with a winch and work it up and down until the hull snaps, then follow the pieces down to the seabed.
 
-> **Not a replica, and not a historical record.** Hullfall combines procedural geometry and water with sampled and synthesized audio. The ship is an approximation built from published dimensions and general reference drawings; many details are estimated or simplified, and some are missing. The physics uses simplified engineering models with tuned values, not a validated engineering or forensic analysis. How she floods, breaks and sinks here is a plausible outcome of those models, not a reconstruction of what happened in 1912. Treat it as a game.
+> **Not a replica, and not a historical record.** Hullfall combines procedural geometry and water with sampled and synthesized audio. The ships are approximations built from published dimensions and general reference drawings; many details are estimated or simplified, and some are missing. The physics uses simplified engineering models with tuned values, not a validated engineering or forensic analysis. How she floods, breaks and sinks here is a plausible outcome of those models, not a reconstruction of what happened in 1912. Treat it as a game.
+
+## The three sisters
 
 | | |
 |---|---|
-| ![Full ahead, the bow wave breaking white along her plating](docs/images/full-ahead.webp) | ![Low under the counter stern, the ensign flying, her funnels mirrored in the sea](docs/images/stern.webp) |
-| **Full ahead**: 22 knots, pushing up her own bow wave | **Full size**, from the ensign at her stern to the stem |
-| ![Lights along the promenade reflected in the moonlit Atlantic](docs/images/moon.webp) | ![Down by the bow at night, stern lifting, lights still burning](docs/images/sinking.webp) |
-| **Moonlight**, with the moon's real phases | **She sinks by the physics**, compartment by compartment |
-| ![The broken hull disappearing into the sea](docs/images/breakup.webp) | ![Close along her bow: plates, lap seams and rows of rivets](docs/images/riveted-hull.webp) |
-| **She breaks under her own weight**, and you can follow her down | **Riveted steel**: plates, laps and rivet rows |
-| ![Titanic passing a pinnacle iceberg](docs/images/iceberg.webp) | ![From the air at speed, trailing a white wake](docs/images/wake.webp) |
-| **Icebergs**, solid above the water and below it | **A simulated sea** that carries her wake |
-| ![View forward of the bridge and its recessed promenade](docs/images/bridge.webp) | ![Three bronze propellers under the counter stern](docs/images/propellers.webp) |
-| **A Deck** beneath the bridge wings | **Below the waterline** with the triple screws and rudder |
+| ![RMS Olympic at dusk, the low sun warm on her funnels and plating](docs/images/olympic-dusk-glow.webp) | ![HMHS Britannic against an ember sky, her hospital lamps lit](docs/images/britannic-ember.webp) |
+| **Olympic** as built in 1911, in the last of the sun | **Britannic** at dusk, hospital lamps and red crosses lit |
+| ![Olympic in silhouette against the afterglow](docs/images/olympic-ember.webp) | ![Britannic in the evening light, white hull and green band glowing](docs/images/britannic-dusk-glow.webp) |
+| **Afterglow**: a sky lit by the sun and moon from date, time and latitude | **Hospital ship**: white hull, green band, gantry davits |
+| ![Olympic in the morning, smoke trailing from her funnels](docs/images/olympic-morning.webp) | ![Britannic pitching into a hurricane sea under a grey sky](docs/images/storm-bow-down.webp) |
+| **Morning** with Olympic | **Heavy weather**: she rides a simulated sea, from glassy calm to hurricane |
+| ![Olympic's stern at dusk, ensign flying](docs/images/olympic-stern-dusk.webp) | ![Titanic, Olympic and Britannic together under the evening sky](docs/images/dusk-three-sisters.webp) |
+| **Olympic's counter stern** | **Together**: sail one, put the others on the sea beside her |
 
-![Her silhouette against the setting sun, mirrored in a calm sea](docs/images/sunset.webp)
+## Titanic
 
-*Captured in Hullfall at 1600 × 900 with High graphics, native resolution and drawn water. The sinking sequence uses enlarged breaches.*
+| | |
+|---|---|
+| ![Titanic at full ahead at dusk, her bow wave breaking white](docs/images/titanic-full-ahead-dusk.webp) | ![Along Titanic's plating at speed, portholes lit and foam streaming aft](docs/images/titanic-along-hull.webp) |
+| **Full ahead**: 22 knots, pushing up her own bow wave | **Riveted steel**, portholes lit, the sea streaming past |
+| ![Titanic bearing down on the iceberg on the night of 14 April 1912](docs/images/titanic-1912-iceberg.webp) | ![Titanic passing a pinnacle iceberg at dusk](docs/images/titanic-iceberg-dusk.webp) |
+| **The night of 1912**: the iceberg dead ahead | **Icebergs**, solid above the water and below it |
+| ![Titanic down by the head, stern lifting, lights still burning](docs/images/titanic-sinking.webp) | ![Titanic's stern standing up out of the sea, screws in the air, lifeboats nearby](docs/images/titanic-stern-plunge.webp) |
+| **She sinks by the physics**, compartment by compartment | **She breaks under her own weight**: the stern rises with her screws clear of the sea |
+| ![Under the counter stern at full ahead, tip vortices spiralling off the screws](docs/images/underwater-screws.webp) | ![Titanic silhouetted against the afterglow](docs/images/titanic-ember.webp) |
+| **Below the waterline**: the screws cavitating at full ahead | **Dusk** over the North Atlantic |
+
+*Captured in Hullfall with simulated water, most on Ultra graphics with the lens effects off, rendered at 3840 × 2160 and reduced to 1920 × 1080. The 1912 sinking was run at up to 60× time.*
 
 The full design, progress log and roadmap are in [PLAN.md](PLAN.md).
 
@@ -54,22 +65,25 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 
 ## What's in it
 
-### The ship
-- **A full-size approximation of Titanic**, generated in code from published dimensions and general reference drawings (simplified and partly estimated): hull from a table of offsets, well decks, counter stern, superstructure, open promenades, bridge and wheelhouse, four funnels (the fourth a dummy), masts and rigging, lifeboats, portholes and windows.
+### The ships
+- **Full-size approximations of Titanic, Olympic and Britannic**, generated in code from published dimensions and general reference drawings (simplified and partly estimated): hull from a table of offsets, well decks, counter stern, superstructure, open promenades, bridge and wheelhouse, four funnels (the fourth a dummy), masts and rigging, lifeboats, portholes and windows.
 - **Interior:** 16 watertight compartments laid out after the 1912 British inquiry figures, with decks, bulkheads and floodwater you can see in the cutaway (X-ray) view.
 - **Machinery** arranged like Titanic's: two reciprocating engines driving the wing screws (ahead and astern), and a low-pressure turbine driving the centre screw (ahead only). They are tuned to roughly match the published trial figures: 22 kn at 75 rpm. Boilers lose steam as they flood, and the lights dim and fail.
 
-### Ship traffic
+### The three sisters
 
-Choose **Command** on the main menu to sail RMS Titanic, RMS Olympic (1911) or HMHS Britannic. Changing command starts a fresh voyage with a loading transition. The 1912 scenario always uses Titanic.
+Choose **New voyage** on the main menu to sail RMS Titanic, RMS Olympic (1911) or HMHS Britannic, and pick the waters, the weather and the time of day; the ship on the menu changes to the one you choose. **Continue** picks up your last voyage where you left it, damage and all. Change ship at any time from the settings menu. The 1912 scenario always uses Titanic.
+
+- **Olympic** as built in 1911: her open forward A deck promenade, B deck windows in her own bays, and her own running gear.
+- **Britannic** in hospital service: white hull with the green band and red crosses, gantry davits with boats in tiers, and at night the green lamps along her promenade and her lit crosses.
 
 Britannic has a 94 ft beam, higher transverse bulkheads and an estimated 0.9 m of clearance before impact dents reach her inner machinery-space skin. The ward porthole option increases the effective open area on E and F decks when submerged. The six-forward-breach test uses still water, closed doors and secured ports. Other damage patterns can sink her.
 
-Open **World → Ship traffic** and choose either remaining sister. Set the approach, gap and engine order, then select **Spawn / reposition ship**. Try Head-on with Full engines for a collision, or Port with Stopped engines for a stationary target. Aim the same destruction tools at either liner. The tool readout names the selected hull.
+Put the other sisters on the sea with the **Place** tool: click the sea and drag the way her bow should point, drag a ship to move her, or click one to set her speed and course. Or open **World → Ship traffic**, choose a sister, the approach, gap and engine order, and **Spawn / reposition ship** (Head-on with Full engines makes a collision); **Keep on reload** remembers the lineup on this device. Aim the same destruction tools at any of them. Click any ship with no tool in hand for her condition at a glance: integrity, buoyancy left, plating open to the sea, hull girder load, flooding, screws and funnels.
 
-Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share the class hull lines, compartment layout and machinery model. The powered davits are visual fittings. Contacts between ships use a sampled hull envelope. The fleet runs up to one of each sister, with extra CPU and GPU cost per ship. The 1912 voyage keeps traffic out.
+**Ships against ships.** A bow driven into another ship's side crushes in like a knife and stays embedded; 45,000 tons does not bounce. Kept going, it shoves the other ship sideways through the water, pushing up a wave along her side. The riveted seams either side of the gash unzip fore and aft while the bow bears on them. Funnels can come down from the shock or a heavy list. Hulls close abeam draw together, as Olympic drew in HMS Hawke in 1911. Turning screws slice the plating they meet and lose their blade tips doing it, as they do against ice or the seabed; a mine touched by a blade goes off.
 
-**Keep on reload** remembers the lineup and spawn orders on this device. Resetting the sandbox or reloading restores fresh ships in formation. Damage and the progress of a voyage are temporary.
+Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share the class hull lines, compartment layout and machinery model. The powered davits are visual fittings. Contacts between ships use spheres along each hull and the other hull's real sections, with the crushing force growing as the bow goes deeper. Each extra sister runs her physics on her own worker thread and is drawn in less detail with distance. The 1912 voyage keeps traffic out.
 
 ### Anchoring and water on deck
 
@@ -104,7 +118,7 @@ Water can wash over the weather decks, run downhill as the ship heels and drain 
 | **Flood / Drain** | Add or pump out water in any compartment. |
 | **Pull** | Pliers on a winch. Lift the bow and the weight aft bends the whole hull. Wave it up and down and she snaps. Haul sliced-off pieces out and set them down elsewhere, or tear off funnels and masts. |
 | **Throw** | Throws a steel ball (10 t to 20,000 t) where you click. The bow or side crumples round it, a funnel is flattened and folds over, decks and houses are holed. Grab a ball with **Pull**, even one lodged in her, and swing it as a wrecking ball. |
-| **Place** | Puts an iceberg or a mine where you click, drags it elsewhere, or removes it. |
+| **Place** | Puts a sister ship, an iceberg or a mine where you click. Drag to aim a ship's bow or move anything placed; click a ship to set her speed and course. |
 
 The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip them, cut them in two, blow them up or tow them.
 
@@ -113,14 +127,14 @@ The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip 
 - **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
 - **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.
 - **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.
-- **Main menu** over the living scene: play, the night of 1912, or pick the graphics preset. All shaders are compiled behind the loading screen, so play doesn't stutter later.
+- **Main menu** over the living scene: continue, a new voyage, the night of 1912, a short tutorial, or the graphics preset. The loading screen shows the sisters in a different order each visit. All shaders are compiled behind the loading screen, so play doesn't stutter later.
 - **Ocean** with a wave spectrum shared by visuals and physics, a bow wave, wake and foam, and an underwater view with an ROV-style light, where the surface refracts the sky and the ship above it. On a moonless night the water is black, and her lights and the stars show through the surface.
 - **Sky and weather:** sun and moon from date, time and latitude, both casting shadows; the moon's phases; clouds lit by either; fog, rain and stars. *Brighten night* makes a moonless night easier to watch; all night its slider is in the bottom right corner while you are above the water (after a few seconds it folds into the ☾ button). Presets from glassy calm to hurricane, plus the night of 1912. Your environment and seabed settings are remembered between visits.
 - **Graphics presets:** Low, Medium, High and Ultra, with one suggested for your machine. Bloom, sun shafts, glare and contact shadows on the higher ones, and on High and Ultra a cinematic lens (focus, film colour, grain). AMD FSR 1 upscaling and dynamic resolution hold the frame rate.
 - **Cameras:** orbit, chase, bridge and free. Once she breaks, go to the bow or the stern, or fly freely: close to a piece on its way down the free camera falls along with it. Outlines and dashed paths show where each half is and where it will land.
 - **Simulated water (High and Ultra, WebGPU):** her hull pushes the sea aside into a real bow wave, Kelvin wake and stern waves, which wash back off her side and are dented by blasts and falling wreckage. Blade tips cavitate by their speed and depth. The sea's surface carries on through holes at the waterline and broken ends, over the lip and down to the water inside. Where it rushes in it is drawn down and foams, and the air driven out rises in bubbles and froth. Water jets in through the damage, pours over bulkheads and sloshes to the low side, in the cutaway and in the animated compartment diagram. Low and Medium keep the lighter effects.
 - **Screws:** each makes its own wash, wake and tip-vortex bubbles while it turns and has blades to do it with. The slicer takes them off blade by blade (across the boss, the whole screw). One torn and still driven fast shakes out of balance and throws its blades.
-- **Music** — Departure opens on the loading screen and swells into Grand Staircase as the main menu appears. Promenade accompanies the voyage. Adjust the score on the menu or in Settings → Audio.
+- **Music** — Departure opens on the loading screen and swells into Grand Staircase as the main menu appears. At sea the score moves through Headlands, Promenade and Westward; the night of 1912 has Night Watch, and Last Light takes over once the ship is badly flooded, broken or gone. Adjust the score on the menu or in Settings → Audio.
 - **Ambience:** the open sea swells and draws back even in a flat calm, waves wash along her side as you come near, and right by a funnel you can just hear its smoke breathe. Under water the sea is muffled overhead and fades as you go down.
 - **Sound:** engines, screws, bow wave, flooding, ice crunching and scraping, the whistle and telegraph gongs, all driven by the physics. Steel groans as the hull nears its limit and crashes as it parts; funnels and wreckage hit the sea with a splash. The whistle needs steam: it weakens as the boilers die and is silent once they are cold or it is under water. Recorded layers follow the ship’s motion and damage. The original piano and strings score “North Atlantic” fades in during play. The waves grow louder and brighter with the sea state and as you come down to the water, and fade as you dive.
 
@@ -233,7 +247,7 @@ src/
 
 ## License
 
-Hullfall is a fan-made game. It is not affiliated with or endorsed by any company or organisation connected with RMS Titanic, and it does not claim to be historically or technically exact.
+Hullfall is a fan-made game. It is not affiliated with or endorsed by any company or organisation connected with RMS Titanic, RMS Olympic or HMHS Britannic, and it does not claim to be historically or technically exact.
 
 Copyright 2026 KashRTX. Licensed under the [Apache License 2.0](LICENSE).
 
