@@ -131,6 +131,7 @@ export class MainMenu {
   onContinue: () => void = () => {};
   onNewVoyage: (o: NewVoyage) => void = () => {};
   /** Show a ship behind the menu (null: the one in command now). Called with the screen dipped to black. */
+  onConditions: (choice: NewVoyage | "1912" | "1916" | null) => void = () => {};
   onPreview: (ship: Liner | null) => void = () => {};
   /** The night of 1912, with the ship chosen (Titanic, as it happened, or one of her sisters in her place). */
   onNight1912: (ship: Liner) => void = () => {};
@@ -162,6 +163,7 @@ export class MainMenu {
   private choice: NewVoyage;
   /** The ship shown behind the menu now. */
   private shown: Liner;
+  private swapId = 0;
   private swapping: Promise<void> = Promise.resolve();
 
   constructor(private active: ShipParticulars) {
@@ -234,7 +236,7 @@ export class MainMenu {
         // (Before closing: the voyage is put back first, and the traffic then placed round her.)
         case 'continue': this.onContinue(); this.close(); break;
         case 'new': this.page('new'); break;
-        case 'sail': this.onNewVoyage({ ...this.choice }); this.close(); break;
+        case 'sail': this.onConditions(null); this.onNewVoyage({ ...this.choice }); this.close(); break;
         case '1912': this.era = '1912'; this.page('night'); break;
         case '1916': this.era = '1916'; this.page('night'); break;
         case 'steam': {
@@ -286,15 +288,18 @@ export class MainMenu {
     void this.el.offsetWidth;   // (so it fades in)
     this.el.classList.add('in');
     this.refreshList();
+    this.onChange(true);
     this.page(page);
     clearInterval(this.timer);
     this.waking();
     this.timer = window.setInterval(() => { this.rate(); this.waking(); }, 500);
-    this.onChange(true);
   }
 
   close() {
     if (!this.open_) return;
+    this.onConditions(null);
+    this.swapId++;
+    this.dip.classList.remove("on");
     this.open_ = false;
     clearInterval(this.timer);
     // (Closed, the ship in command is the one on show again: see onChange.)
@@ -326,6 +331,7 @@ export class MainMenu {
 
   private page(p: 'list' | 'gfx' | 'new' | 'night') {
     const was = !this.gfx.hidden ? 'gfx' : !this.fresh.hidden ? 'new' : !this.night.hidden ? 'night' : 'list';
+    if (p !== 'new' && p !== 'night') this.onConditions(null);
     this.gfx.hidden = p !== 'gfx';
     this.fresh.hidden = p !== 'new';
     this.night.hidden = p !== 'night';
@@ -334,8 +340,10 @@ export class MainMenu {
     else if (p === 'new') {
       this.choice = { ...this.choice, ship: this.active.name as Liner, portsOpen: !!this.active.portsOpen, waters: (settings.data.world.land as NewVoyage['waters']) ?? 'off' };
       this.syncNew();
+      this.onConditions(this.choice);
       this.fresh.querySelector<HTMLElement>('[data-g=ship] [aria-checked=true]')?.focus({ preventScroll: true });
     } else if (p === 'night') {
+      this.onConditions(this.era);
       const sc = SCENARIOS[this.era];
       this.night.querySelector('h2')!.textContent = sc.title;
       this.night.querySelector('.lede')!.textContent = sc.lede;
@@ -359,6 +367,7 @@ export class MainMenu {
     else if (group === 'waters') c.waters = v as NewVoyage['waters'];
     else if (group === 'weather') c.weather = v as NewVoyage['weather'];
     else if (group === 'time') c.time = Number(v);
+    if (group === 'weather' || group === 'time') this.onConditions(c);
     this.syncNew();
   }
 
@@ -387,16 +396,20 @@ export class MainMenu {
    */
   private preview(ship: Liner | null) {
     const want = ship ?? (this.active.name as Liner);
+    const id = ++this.swapId;
     this.swapping = this.swapping.then(async () => {
-      if (want === this.shown) return;
+      if (id !== this.swapId) return;
+      if (want === this.shown) { this.dip.classList.remove('on'); return; }
       const reduce = settings.data.accessibility.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
       this.caption.classList.remove('on');
       this.dip.classList.add('on');
       if (!reduce) await wait(400);
+      if (id !== this.swapId) return;
       this.onPreview(want === this.active.name ? null : want);
       this.shown = want;
       // (A frame or two to draw her before the picture comes back.)
       await wait(reduce ? 0 : 160);
+      if (id !== this.swapId) return;
       this.dip.classList.remove('on');
       this.caption.querySelector('b')!.textContent = want;
       this.caption.querySelector('span')!.textContent = `${SHIPS[want].year} · ${SHIPS[want].line}`;

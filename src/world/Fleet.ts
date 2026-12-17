@@ -155,16 +155,20 @@ export class Fleet {
   /**
    * Behind the main menu: one of the pooled sisters drawn exactly where the player's ship is (she is hidden meanwhile),
    * so choosing a ship shows her at once. Drawn only, never simulated: her pose is the player's, every frame (see
-   * posePreview). null puts her away. Returns false if she cannot be shown (she is out at sea as traffic).
+   * posePreview). null puts her away. An active NPC lends her view while the voyage is paused.
    */
   preview(name: Liner | null): boolean {
-    if (this.shownAs) { this.shownAs.root.removeFromParent(); this.shownAs.effects.group.visible = true; this.shownAs = null; }
+    if (this.shownAs) {
+      const e = this.shownAs;
+      if (!this.ships.includes(e.ship)) e.root.removeFromParent();
+      e.effects.group.visible = true;
+      this.shownAs = null;
+    }
     if (!name || name === this.player.p.name) return true;
     const e = this.pool.get(name) ?? this.build(name);
-    if (e.root.parent) return false;
     // (Her own smoke and wake would be made by a ship that is not moving: the player's, from the same funnels, show.)
     e.effects.group.visible = false;
-    this.group.add(e.root);
+    if (!e.root.parent) this.group.add(e.root);
     this.shownAs = e;
     return true;
   }
@@ -174,6 +178,8 @@ export class Fleet {
   posePreview(camera: THREE.PerspectiveCamera, clarity: number, lodPx: number) {
     const e = this.shownAs;
     if (!e) return;
+    e.ship.shader.flagWind.value.copy(this.player.shader.flagWind.value);
+    e.ship.shader.shipLights.value = 1;
     const from = this.player.group, to = e.ship.group;
     to.position.copy(from.position);
     to.quaternion.copy(from.quaternion);

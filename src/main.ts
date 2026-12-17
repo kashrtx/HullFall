@@ -9,7 +9,7 @@ import { AsyncShaders } from './render/SlicedDraw';
 import { clearVoyage, loadVoyage, saveVoyage, savedAgo, type SavedVoyage } from './world/Voyage';
 import { captureState, type ShipStateMsg } from './sim/ShipState';
 import { Fleet } from './world/Fleet';
-import { loadEnv } from './world/EnvPresets';
+import { ENV_PRESETS, loadEnv, seaToward } from './world/EnvPresets';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -383,6 +383,28 @@ async function main() {
   menu.onNight1912 = () => reenact();
   menu.onMorning1916 = () => reenact1916();
   const title = new MainMenu(selected), filmed = new MenuCamera();
+  // Preview without persisting conditions or changing a paused voyage.
+  const conditions = () => ({ sky: { ...env.settings }, sea: { ...waves.state }, clarity: ocean.clarity.value });
+  let previous: ReturnType<typeof conditions> | undefined;
+  title.onConditions = choice => {
+    if (!choice) {
+      if (previous) {
+        env.set(previous.sky);
+        waves.set(previous.sea);
+        ocean.clarity.value = previous.clarity;
+        previous = undefined;
+      }
+      return;
+    }
+    previous ??= conditions();
+    const preset = ENV_PRESETS[choice === '1912' ? 'night1912' : choice === '1916' ? 'calm' : choice.weather];
+    const sky = { ...previous.sky, ...preset.env };
+    if (choice === '1916') Object.assign(sky, { timeOfDay: MORNING.startHour, dayOfYear: MORNING.dayOfYear, latitude: MORNING.latitude, windSpeed: 2, cloudCover: 0.2 });
+    else if (choice !== '1912') sky.timeOfDay = choice.time;
+    env.set(sky);
+    waves.set({ ...previous.sea, ...preset.sea, directionDeg: seaToward(sky.windFromDeg) });
+    ocean.clarity.value = preset.clarity ?? previous.clarity;
+  };
   title.fps = () => stats.fps;
   title.onNight1912 = (name) => reenact(name);
   title.onMorning1916 = (name, ports) => reenact1916(name, ports);
@@ -965,7 +987,7 @@ async function main() {
     };
   };
   let savedVoyageAt = 0;
-  const keepVoyage = () => { if (afloat && !designing && !preparing) { saveVoyage(captureVoyage()); savedVoyageAt = performance.now(); } };
+  const keepVoyage = () => { if (afloat && !previous && !designing && !preparing) { saveVoyage(captureVoyage()); savedVoyageAt = performance.now(); } };
   window.addEventListener('pagehide', keepVoyage);
   /** A saved voyage put back: the world she was in, the hour, where she lay and every scar she had. */
   const resumeVoyage = (v: SavedVoyage) => {
@@ -1275,13 +1297,13 @@ async function main() {
     // (On the night of 1912 it is the ship's own: 23:40 as the ice strikes, and from then on the time since, so the clock and
     // the time since the damage always agree with each other and with the night as it was.)
     if (struck1912 !== null && phys.flooding.damageTime === null) struck1912 = null;
-    if (struck1912 !== null && sim.clockRuns) {
+    if (!previous && struck1912 !== null && sim.clockRuns) {
       const es = env.settings, h = 23 + 40 / 60 + Math.max(0, sim.simTime - struck1912) / 3600;
       es.dayOfYear = h >= 24 ? 105 : 104;
       es.timeOfDay = h % 24;
       const moved = Math.abs(es.timeOfDay - skyLitAt);
       if (Math.min(moved, 24 - moved) > SKY_RELIGHT_H) { env.set({}); skyLitAt = es.timeOfDay; }
-    } else if (sim.clockRuns && simAdvance > 0 && simAdvance < 3600) {
+    } else if (!previous && sim.clockRuns && simAdvance > 0 && simAdvance < 3600) {
       const es = env.settings;
       es.timeOfDay += simAdvance / 3600;
       if (es.timeOfDay >= 24) { es.timeOfDay -= 24; es.dayOfYear = (es.dayOfYear % 365) + 1; }
@@ -1437,7 +1459,7 @@ async function main() {
     guard('simulated water', () => dynWater.update(simAdvance, frameDt, renderT, camera, rig.underwater && clearView() ? Math.max(0.55, 1 - 0.85 * env.night) : 1 - 0.85 * env.night));
     sinkingFx.update(simAdvance, renderT);
     // Rain stops when paused, but never falls faster than real time (streaks at 60× would be noise).
-    if (simAdvance > 0) weatherClock += frameDt;
+    if (simAdvance > 0 || previous) weatherClock += frameDt;
     weather.update(camera, weatherClock);
     const t2 = performance.now();
     {
