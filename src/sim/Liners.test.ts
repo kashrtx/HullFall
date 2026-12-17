@@ -22,7 +22,9 @@ it('keeps the sister profiles separate and tests six forward breaches with doors
   ship.setWardPorts(false);
   expect(port.area).toBe(area);
   ship.flooding.setDoors(false);
-  ship.applyIcebergDamage1912(0);
+  // (Through her inner skin too: this tests the subdivision alone. The ice of 1912 itself leaves her machinery spaces
+  // dry; see sisters1912.scenario.ts.)
+  ship.applyIcebergDamage1912(0, undefined, true);
   world.timestep = 0.25;
   for (let t = 0; t < 3 * 3600; t += 0.25) {
     ship.preStep(0.25, stillWater, t);

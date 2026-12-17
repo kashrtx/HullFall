@@ -768,20 +768,36 @@ export class ShipPhysics {
     this.strengthDirty = true;
   }
 
-  /** Opens the 1912 iceberg damage on the starboard side. */
-  /** @param only that one of the six openings, counted from the bow (all of them otherwise). */
-  applyIcebergDamage1912(simTime: number, only?: number) {
+  /**
+   * Opens the 1912 iceberg damage on the starboard side. The same ice does the same to her sisters' outer plating:
+   * Olympic as built in 1911 was Titanic's twin below the waterline. Britannic, built after the disaster, had an inner
+   * skin some 0.9 m inboard of the shell along her boiler and engine rooms: sprung seams flood only the space between
+   * the two there, and the rooms themselves stay dry.
+   * @param only that one of the six openings, counted from the bow (all of them otherwise).
+   * @param pierce the same openings driven through any inner skin as well (a test of her subdivision alone).
+   */
+  applyIcebergDamage1912(simTime: number, only?: number, pierce = false) {
     for (const dmg of only === undefined ? DAMAGE_1912 : DAMAGE_1912.slice(only, only + 1)) {
       const c = this.compartments.find((cc) => cc.name === dmg.compartment);
       if (!c) continue;
       // Boiler room 5 was holed just aft of bulkhead E; elsewhere use the middle of the compartment.
       const x = dmg.compartment === 'Boiler room 5' ? c.xFwd - 0.8 : (c.xAft + c.xFwd) / 2;
       const z = this.hull.halfBreadth(x, dmg.height);
-      this.flooding.addBreach(c.index, v3(x, dmg.height, z), dmg.area, `Iceberg damage — ${c.name}`, simTime);
+      if (pierce || !this.innerSkinHolds1912(c.name)) this.flooding.addBreach(c.index, v3(x, dmg.height, z), dmg.area, `Iceberg damage — ${c.name}`, simTime);
       // Visual: the sprung seams along the starboard side (the breach areas themselves are calibrated).
       const x0 = dmg.compartment === 'Boiler room 5' ? c.xFwd - 2 : c.xAft + 1;
       this.damage.markSeam(x0, c.xFwd - 0.5, dmg.height, 1);
     }
+  }
+
+  /** The 1912 damage to a compartment is stopped by her inner skin (Britannic's machinery spaces). */
+  innerSkinHolds1912(compartment: string) {
+    return this.p.name === 'HMHS Britannic' && /boiler room|engine room/i.test(compartment);
+  }
+
+  /** Which compartments the 1912 iceberg damage opens to the sea in her. */
+  opened1912(): string[] {
+    return DAMAGE_1912.map((d) => d.compartment).filter((n) => !this.innerSkinHolds1912(n));
   }
 
   worldCom(sg: HullSegment = this.segments[0]): Vec3 {

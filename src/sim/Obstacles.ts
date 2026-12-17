@@ -321,6 +321,8 @@ export class Obstacles {
   screwIn(p: Vec3, radius: number, simTime: number): number {
     let most = 0;
     for (const b of this.bergs) {
+      // The berg of 1912, met as it was: what it did is set down (DAMAGE_1912), and her screws came by it unharmed.
+      if (b.spec.historic && !b.rammed) continue;
       const reach = b.shape.reach * b.size + radius;
       if (Math.abs(p.x - b.x) > reach || Math.abs(p.z - b.z) > reach) continue;
       // (The disc as its middle and the rim on the side nearest the berg's middle.)

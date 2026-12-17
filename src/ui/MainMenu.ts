@@ -26,6 +26,7 @@ const CSS = `
 #menu .list .rule { width: 210px; height: 1px; margin: 8px 0; background: linear-gradient(to right, rgba(224,184,90,.55), rgba(224,184,90,0)); }
 #menu h2 { margin: 0 0 10px; font-size: 25px; font-weight: normal; color: #fff6e0; }
 #menu h3 { margin: 14px 0 7px; font: 600 12px/1 system-ui, sans-serif; letter-spacing: .16em; text-transform: uppercase; color: #d9b56e; }
+#menu .lede { margin: 0 0 6px; font: 14px/1.5 system-ui, sans-serif; color: #d8cfbb; max-width: 520px; }
 #menu .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #menu .cards.three { grid-template-columns: repeat(3, 1fr); } #menu .cards.four { grid-template-columns: repeat(4, 1fr); }
 #menu .cards button { padding: 11px 14px 12px; border: 1px solid rgba(240,220,174,.28); border-radius: 4px; background: rgba(6,13,20,.62); transition: background .16s, border-color .16s, transform .16s; }
@@ -80,6 +81,12 @@ const SHIPS: Record<Liner, { year: number; line: string }> = {
   'RMS Olympic': { year: 1911, line: 'As built. Open A Deck and glazed B Deck.' },
   'HMHS Britannic': { year: 1915, line: 'Hospital ship. Double skin, raised bulkheads.' },
 };
+/** The night of 1912 with each of them: what she brings to that iceberg. */
+const NIGHT_SHIPS: Record<Liner, string> = {
+  'RMS Titanic': 'As it happened: six spaces opened along her starboard bow.',
+  'RMS Olympic': 'Her twin below the waterline. Would she fare any better?',
+  'HMHS Britannic': 'Built after the disaster: double skin, higher bulkheads.',
+};
 export const WATERS = [
   ['off', 'Open ocean', 'Nothing but sea'],
   ['islands', 'Islands', 'Isles and shoals'],
@@ -115,7 +122,8 @@ export class MainMenu {
   onNewVoyage: (o: NewVoyage) => void = () => {};
   /** Show a ship behind the menu (null: the one in command now). Called with the screen dipped to black. */
   onPreview: (ship: Liner | null) => void = () => {};
-  onNight1912: () => void = () => {};
+  /** The night of 1912, with the ship chosen (Titanic, as it happened, or one of her sisters in her place). */
+  onNight1912: (ship: Liner) => void = () => {};
   onTutorial: () => void = () => {};
   onSettings: (tab?: 'graphics') => void = () => {};
   onChange: (open: boolean) => void = () => {};
@@ -128,6 +136,9 @@ export class MainMenu {
   private list: HTMLElement;
   private gfx: HTMLElement;
   private fresh: HTMLElement;
+  private night: HTMLElement;
+  /** The ship picked for the night of 1912. */
+  private nightShip: Liner = 'RMS Titanic';
   private veil: HTMLElement;
   private dip: HTMLElement;
   private caption: HTMLElement;
@@ -173,6 +184,11 @@ export class MainMenu {
         <h3>Time of day</h3>${radio('time', TIMES.map(([h, l]) => [h, l] as const), 'four compact')}
         <p class="note" hidden></p>
         <div class="back"><button class="go" data-a="sail">Set sail</button><button data-a="back">Back</button></div></section>
+      <section class="night" hidden aria-labelledby="menu-night"><h2 id="menu-night">The night of 1912</h2>
+        <p class="lede">14 April 1912, 23:39. Flat calm, no moon, 22½ knots, and an iceberg right ahead. Take her, or put one of her sisters in her place on the same course, against the same ice.</p>
+        <h3>Ship</h3>
+        <div class="cards three" role="radiogroup" data-g="night">${liners.map((n) => `<button role="radio" data-v="${n}"><em>${SHIPS[n].year}</em><b>${n.replace(/^(RMS|HMHS) /, '')}</b><span>${NIGHT_SHIPS[n]}</span></button>`).join('')}</div>
+        <div class="back"><button class="go" data-a="steam">Steam on</button><button data-a="back">Back</button></div></section>
       <section class="gfx" hidden aria-labelledby="menu-gfx"><h2 id="menu-gfx">Graphics</h2>
         <div class="cards" role="radiogroup" aria-labelledby="menu-gfx">${CARDS.map(([k, l, t]) => `<button role="radio" data-p="${k}">${k === best ? '<i>Suggested</i>' : ''}<b>${l}</b><span>${t}</span></button>`).join('')}</div>
         <label class="opt"><span>Brighten the night</span><small>See her on a moonless night. 0 is as dark as it was.</small><input type="range" data-k="night" min="0" max="1" step="0.01"></label>
@@ -185,6 +201,7 @@ export class MainMenu {
     this.list = el.querySelector('nav')!;
     this.gfx = el.querySelector('section.gfx')!;
     this.fresh = el.querySelector('section.new')!;
+    this.night = el.querySelector('section.night')!;
     this.veil = el.querySelector('.veil')!;
     this.dip = el.querySelector('.dip')!;
     this.caption = el.querySelector('.caption')!;
@@ -202,7 +219,8 @@ export class MainMenu {
         case 'continue': this.onContinue(); this.close(); break;
         case 'new': this.page('new'); break;
         case 'sail': this.onNewVoyage({ ...this.choice }); this.close(); break;
-        case '1912': this.close(); this.onNight1912(); break;
+        case '1912': this.page('night'); break;
+        case 'steam': this.close(); this.onNight1912(this.nightShip); break;
         case 'tutorial': this.close(); this.onTutorial(); break;
         case 'gfx': this.page('gfx'); break;
         case 'back': this.page('list'); break;
@@ -270,7 +288,7 @@ export class MainMenu {
 
   /** Esc: from a page back to the list; from there back to the voyage, if there is one. */
   back() {
-    if (!this.gfx.hidden || !this.fresh.hidden) this.page('list');
+    if (!this.gfx.hidden || !this.fresh.hidden || !this.night.hidden) this.page('list');
     else if (this.continuing()) { this.onContinue(); this.close(); }
   }
 
@@ -284,30 +302,40 @@ export class MainMenu {
     fresh.classList.toggle('primary', !c);
   }
 
-  private page(p: 'list' | 'gfx' | 'new') {
-    const was = !this.gfx.hidden ? 'gfx' : !this.fresh.hidden ? 'new' : 'list';
+  private page(p: 'list' | 'gfx' | 'new' | 'night') {
+    const was = !this.gfx.hidden ? 'gfx' : !this.fresh.hidden ? 'new' : !this.night.hidden ? 'night' : 'list';
     this.gfx.hidden = p !== 'gfx';
     this.fresh.hidden = p !== 'new';
+    this.night.hidden = p !== 'night';
     this.list.hidden = p !== 'list';
     if (p === 'gfx') { this.sync(); this.rate(); this.gfx.querySelector<HTMLElement>('[aria-checked=true]')?.focus({ preventScroll: true }); }
     else if (p === 'new') {
       this.choice = { ...this.choice, ship: this.active.name as Liner, portsOpen: !!this.active.portsOpen, waters: (settings.data.world.land as NewVoyage['waters']) ?? 'off' };
       this.syncNew();
       this.fresh.querySelector<HTMLElement>('[data-g=ship] [aria-checked=true]')?.focus({ preventScroll: true });
+    } else if (p === 'night') {
+      this.nightShip = this.active.name as Liner;
+      this.syncNight();
+      this.night.querySelector<HTMLElement>('[aria-checked=true]')?.focus({ preventScroll: true });
     } else {
       this.refreshList();
-      if (was === 'new') this.preview(null);
-      (this.list.querySelector<HTMLElement>(was === 'gfx' ? '[data-a=gfx]' : was === 'new' ? '[data-a=new]' : 'button:not([hidden])'))?.focus({ preventScroll: true });
+      if (was === 'new' || was === 'night') this.preview(null);
+      (this.list.querySelector<HTMLElement>(was === 'gfx' ? '[data-a=gfx]' : was === 'new' ? '[data-a=new]' : was === 'night' ? '[data-a="1912"]' : 'button:not([hidden])'))?.focus({ preventScroll: true });
     }
   }
 
   private pick(group: string, v: string) {
+    if (group === 'night') { this.nightShip = v as Liner; this.preview(this.nightShip); this.syncNight(); return; }
     const c = this.choice;
     if (group === 'ship') { c.ship = v as Liner; if (c.ship !== 'HMHS Britannic') c.portsOpen = false; this.preview(c.ship); }
     else if (group === 'waters') c.waters = v as NewVoyage['waters'];
     else if (group === 'weather') c.weather = v as NewVoyage['weather'];
     else if (group === 'time') c.time = Number(v);
     this.syncNew();
+  }
+
+  private syncNight() {
+    for (const b of this.night.querySelectorAll<HTMLElement>('[data-g=night] button')) b.setAttribute('aria-checked', String(b.dataset.v === this.nightShip));
   }
 
   private syncNew() {

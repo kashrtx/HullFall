@@ -58,7 +58,7 @@ Then open http://localhost:5173.
 |---|---|
 | `npm run dev` | Dev server with hot reload |
 | `npm test` | Physics tests: hydrostatics against analytic results, flooding, damage, breakup, pull bending, the tuning against published Titanic figures |
-| `npm run scenario` | Headless trials: the model's 1912 sinking timeline, speed trials and turning circle (about 2 min) |
+| `npm run scenario` | Headless trials: the model's 1912 sinking timeline, the same damage on each sister, speed trials and turning circle (about 3 min) |
 | `npm run build` | Typecheck and production build into `dist/` |
 
 The ship physics runs in a Web Worker on its own CPU core, so high time scales don't slow the frame rate (the panel's "Achieved ×" shows the real speed). To run the physics on the main thread for comparison, open http://localhost:5173/?physics=main. The app also falls back to the main thread by itself if a worker can't be created.
@@ -72,7 +72,7 @@ The ship physics runs in a Web Worker on its own CPU core, so high time scales d
 
 ### The three sisters
 
-Choose **New voyage** on the main menu to sail RMS Titanic, RMS Olympic (1911) or HMHS Britannic, and pick the waters, the weather and the time of day; the ship on the menu changes to the one you choose. **Continue** picks up your last voyage where you left it, damage and all. Change ship at any time from the settings menu. The 1912 scenario always uses Titanic.
+Choose **New voyage** on the main menu to sail RMS Titanic, RMS Olympic (1911) or HMHS Britannic, and pick the waters, the weather and the time of day; the ship on the menu changes to the one you choose. **Continue** picks up your last voyage where you left it, damage and all. Change ship at any time from the settings menu.
 
 - **Olympic** as built in 1911: her open forward A deck promenade, B deck windows in her own bays, and her own running gear.
 - **Britannic** in hospital service: white hull with the green band and red crosses, gantry davits with boats in tiers, and at night the green lamps along her promenade and her lit crosses.
@@ -107,6 +107,7 @@ Water can wash over the weather decks, run downhill as the ship heels and drain 
   - **Head-on at full speed** her bow folds up by some 20 m, the first three to five compartments flood, and the ice is gouged and breaks. Small bergs she smashes.
 - **Running aground:** she ploughs into the shore, her bottom is scraped and torn, and she stays there.
 - **The 1912 scenario:** an approximation of the iceberg damage floods the bow; in the current model she breaks near the after expansion joint and founders at about 02:24 (the real ship sank at about 02:20). The outcome comes from the simplified models and can differ from run to run and from history.
+- **What if her sisters had met that iceberg?** Choose the ship for the night of 1912 and put a sister on the same course against the same ice, with the same damage to her outer plating. Olympic as built in 1911 was Titanic's twin below the waterline: she floods the same six spaces and founders the same way. Britannic, built after the disaster, has an inner skin along her boiler and engine rooms and higher bulkheads: the ice floods only her forepeak and first three holds, and she stays afloat, down by the head. (`npm run scenario` runs all three.) A ship that lives through the night, by missing the ice or by staying afloat, is seen in to New York on the day she would have arrived.
 
 ### Destruction tools
 | Tool | What it does |
@@ -123,7 +124,7 @@ Water can wash over the weather decks, run downhill as the ship heels and drain 
 The hammer, slicer, explosion, pull and throw tools also work on icebergs: chip them, cut them in two, blow them up or tow them.
 
 ### World and presentation
-- **The night of 14 April 1912, 23:40** (button in the panel and in Settings → World), a loose re-creation of the approach: she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
+- **The night of 14 April 1912, 23:40** (on the main menu, with Titanic or either sister in her place; also in the panel and in Settings → World), a loose re-creation of the approach: she steams towards the iceberg at 22½ knots, the lookout rings, the bridge turns her away, and the ice opens six compartments along her starboard bow. Then the sinking takes its course. Take the wheel and you can try to miss it.
 - **Seabed:** flat, or hills, ridges and canyons, from smooth to rugged, with rocks and sediment. Wrecks settle on the slopes.
 - **Land:** islands, a coast or a strait, with cliffs, beaches and forest, or none at all. New islands appear for as long as you keep sailing.
 - **Icebergs and mines** are up to you: ahead of her, by hand, scattered at random, or turning up as she sails. What you place is still there at your next visit, if you want it to be.

@@ -1,4 +1,5 @@
 import { ShipCard } from './ui/ShipCard';
+import { Arrival } from './ui/Arrival';
 import { MudRidges } from './render/MudRidges';
 import { LAYER } from './render/Layers';
 import { displayHz, measureDisplay, sawRate } from './render/DisplayRate';
@@ -281,8 +282,10 @@ async function main() {
     phys.seabedDepth = 3800;
     settings.commit();
   };
-  const reenact = () => {
-    if (selected.name !== titanic.name) return changeShip(titanic.name, false, '1912');
+  /** The night of 1912, with her or (to see how they would have fared) one of her sisters in her place. */
+  const reenact = (name: Liner = selected.name as Liner) => {
+    // (Britannic as she would have been: ward ports shut, as on any night at sea.)
+    if (name !== selected.name || selected.portsOpen) return changeShip(name, false, '1912');
     struck1912 = null;
     world1912();
     sim.follow = 'auto';
@@ -294,12 +297,33 @@ async function main() {
     night.start(host.simTime);
     devView([40, 62, -95], [300, 4, 10]);
     panel.pane.refresh();
-    hud.toast('14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots');
+    voyage1912 = { cleared: null, steady: null, done: false };
+    hud.toast(`${selected.name === titanic.name ? '' : `${selected.name} in Titanic's place. `}14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots`);
   };
-  menu.onNight1912 = reenact;
+  /**
+   * The night of 1912 under way: when she cleared the ice (if she did), since when the sea has stopped gaining on her
+   * (if it has), and whether she has been seen in to New York. Null outside that night.
+   */
+  let voyage1912: { cleared: number | null; steady: number | null; done: boolean } | null = null;
+  const arrival = new Arrival();
+  arrival.onMenu = () => title.open();
+  /** She has lived through it: in to New York, by the morning she would have got there. */
+  const arrive = () => {
+    if (!voyage1912 || voyage1912.done) return;
+    voyage1912.done = true;
+    const struck = voyage1912.cleared === null;
+    arrival.show({ ship: selected.name, damage: struck ? { opened: phys.opened1912().length, held: 6 - phys.opened1912().length } : null }, (hour) => {
+      night.stop();
+      struck1912 = null;
+      sim.timeScale = 1;
+      env.settings.timeOfDay = hour; env.set({});
+      panel.pane.refresh();
+    });
+  };
+  menu.onNight1912 = () => reenact();
   const title = new MainMenu(selected), filmed = new MenuCamera();
   title.fps = () => stats.fps;
-  title.onNight1912 = reenact;
+  title.onNight1912 = (name) => reenact(name);
   title.onSettings = (tab) => menu.toggle(true, tab);
   menu.onMainMenu = () => title.open();
   menu.onChangeShip = () => title.open('new');
@@ -311,15 +335,20 @@ async function main() {
   };
   night.onEvent = (e) => {
     if (e === 'struck') struck1912 = sim.simTime;
+    if (e === 'missed' && voyage1912) voyage1912.cleared = sim.simTime;
     if (e === 'sighted') { shipSounds.gong(3, 1.1); hud.toast('23:39 · Crow\'s nest: three bells. “Iceberg, right ahead!”'); }
     else if (e === 'order') { shipSounds.gong(2, 0.92); hud.toast('Bridge: “Hard a-starboard!” (her head goes to port)'); }
     else if (e === 'port') hud.toast('“Hard a-port!” to swing her stern clear of it');
     else if (e === 'struck') { shipSounds.gong(3, 1.6); audio.caption('[Alarm bell — watertight doors closing]', 2.5); hud.toast('23:40 · The ice takes her along the starboard bow. Watertight doors closing'); }
     else if (e === 'missed') hud.toast('She has cleared it. Well steered: no sinking tonight');
-    else hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
+    else if (selected.name === titanic.name) hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
+    else {
+      const open = phys.opened1912().length, held = 6 - open;
+      hud.toast(`${['None', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'][open]} of her compartments ${open === 1 ? 'is' : 'are'} open to the sea${held ? `; her inner skin keeps ${held === 1 ? 'one more' : `${held} more`} dry` : ', as in her sister'}. Speed up time under Simulation to see if she stays afloat`);
+    }
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: reenact, onReset: () => { night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onReset: () => { voyage1912 = null; night.stop(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
@@ -918,6 +947,7 @@ async function main() {
     resumeVoyage(v);
   };
   title.onNewVoyage = (o) => {
+    voyage1912 = null;
     clearVoyage();
     night.stop();
     restoreWorld();
@@ -1458,6 +1488,15 @@ async function main() {
     stats.renderScale = dynRes.scale;
     const tel = phys.telemetry(sim.simTime);
     music.update(night.running, tel.floodT, tel.foundered, phys.broken);
+    // The night of 1912 lived through: a minute after she clears the ice, or once the sea has stopped gaining on her
+    // (half an hour or more after it struck, the water steady for five minutes), she is seen in to New York.
+    if (voyage1912 && !voyage1912.done && !tel.foundered && !phys.broken) {
+      if (voyage1912.cleared !== null) { if (sim.simTime - voyage1912.cleared > 60) arrive(); }
+      else if (tel.sinceDamage !== null && tel.sinceDamage > 1800 && tel.inflowTps < 0.05) {
+        voyage1912.steady ??= sim.simTime;
+        if (sim.simTime - voyage1912.steady > 300) arrive();
+      } else voyage1912.steady = null;
+    }
     bridge.poll();
     if (bridge.visible) bridge.update(tel.speedKn, tel.headingDeg, tel.heelDeg);
     if (uiTimer > 0.2) {
