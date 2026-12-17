@@ -63,3 +63,26 @@ export function bladeCount(name: string, key: keyof typeof machinery.propellers)
   if (key === 'centre' && (name === 'RMS Olympic' || name === 'HMHS Britannic')) return 4;
   return machinery.propellers[key].blades;
 }
+
+// Halpern, Speed and Revolutions. Olympic's later 1912 pitch increase
+// does not apply to the 1911 sailing configuration used here.
+export function propellersFor(name: string) {
+  const p = machinery.propellers;
+  const pitch = name === 'RMS Olympic' ? 33 * FT : p.port.pitch;
+  return {
+    port: { ...p.port, pitch },
+    starboard: { ...p.starboard, pitch },
+    centre: { ...p.centre, diameter: name === 'RMS Olympic' ? 16.5 * FT : p.centre.diameter, blades: bladeCount(name, 'centre') },
+  };
+}
+
+// Render and strike locations use the measured stern elevation. The
+// hydrodynamic model retains its separately calibrated force positions.
+export function mountsFor(name: string) {
+  const p = propellersFor(name);
+  return {
+    port: { ...p.port, x: 9.1, y: 4.15 },
+    starboard: { ...p.starboard, x: 9.1, y: 4.15 },
+    centre: p.centre,
+  };
+}

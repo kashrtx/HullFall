@@ -1,5 +1,5 @@
 import { RHO_SEA, clamp } from '../core/math';
-import { machinery, type OrderKey } from '../ship/titanic/machinery';
+import { machinery, propellersFor, type OrderKey } from '../ship/titanic/machinery';
 
 export type EngineSide = 'port' | 'starboard';
 
@@ -68,7 +68,10 @@ export class Propulsion {
   readonly intact = { port: 1, starboard: 1, centre: 1, rudder: 1 };
   wreck(what: 'port' | 'starboard' | 'centre' | 'rudder', share: number) { this.intact[what] = clamp(share, 0, 1); }
 
-  constructor() {
+  readonly screws: ReturnType<typeof propellersFor>;
+
+  constructor(name = 'RMS Titanic') {
+    this.screws = propellersFor(name);
     const e = (): EngineState => ({ order: 'STOP', answered: 'STOP', rungAt: 0, rpm: 0, reversalTimer: 0, lastDir: 0 });
     this.engines = { port: e(), starboard: e() };
   }
@@ -165,7 +168,7 @@ export class Propulsion {
     // A screw running down with nothing driving it pushes nothing.
     const on = this.fault() ? 0 : 1, driven = (w: keyof typeof covered) => on * Math.min(sub, covered[w]);
     const va = u * (1 - m.wakeFraction);
-    const P = m.propellers;
+    const P = this.screws;
     this.thrust.port = this.propThrust(this.engines.port.rpm, P.port.diameter, P.port.pitch, va) * driven('port') * this.intact.port;
     this.thrust.starboard = this.propThrust(this.engines.starboard.rpm, P.starboard.diameter, P.starboard.pitch, va) * driven('starboard') * this.intact.starboard;
     this.thrust.centre = this.propThrust(this.turbineRpm, P.centre.diameter, P.centre.pitch, va) * driven('centre') * this.intact.centre;

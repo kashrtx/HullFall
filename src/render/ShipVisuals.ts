@@ -1,5 +1,5 @@
 import { playerShader } from './ship/ShipBend';
-import { machinery, bladeCount } from '../ship/titanic/machinery';
+import { mountsFor } from '../ship/titanic/machinery';
 import * as THREE from 'three/webgpu';
 import { color, positionLocal, select } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -15,13 +15,7 @@ import type { BulkheadGeom, CompartmentGeom } from '../sim/Compartments';
 
 export type { DamageMap };
 
-// Hubs read off the supplied broadside. Preserve the calibrated propulsion
-// force and immersion sample points in machinery, independent of the artwork.
-export const screwMounts = {
-  port: { ...machinery.propellers.port, x: 9.1, y: 4.15 },
-  starboard: { ...machinery.propellers.starboard, x: 9.1, y: 4.15 },
-  centre: machinery.propellers.centre,
-};
+export const screwMounts = mountsFor('RMS Titanic');
 
 /**
  * Visual model of the ship, in the ship frame (metres, origin AP/keel/centreline):
@@ -78,16 +72,16 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     group.add(m);
     return m;
   });
-  // Screws from the machinery data [SR]: wings 3 blades Ø23.5 ft, pitch 35 ft; centre 3 or 4 blades Ø17 ft, pitch 14.5 ft.
+  // The wing blades bolt to their boss. The centre screw is cast in one piece.
   const makeProp = (spec: { x: number; y: number; z: number; diameter: number; pitch: number; blades: number }) => {
     const g = new THREE.Group();
     const R = spec.diameter / 2;
-    const bladeGeo = propBladeGeometry(R, spec.pitch, spec.z > 0 ? 1 : -1);
+    const bladeGeo = propBladeGeometry(R, spec.pitch, spec.z >= 0 ? 1 : -1);
     const parts: THREE.BufferGeometry[] = [];   // one mesh a screw
     for (let i = 0; i < spec.blades; i++) parts.push(bladeGeo.clone().rotateX((i / spec.blades) * Math.PI * 2));
     // Boss: a barrel faired into the shaft forward, a long cone aft (as photographed in dry dock).
     const Rh = R * 0.21;
-    for (let i = 0; i < spec.blades; i++) {
+    if (spec.z !== 0) for (let i = 0; i < spec.blades; i++) {
       const angle = i * 2 * Math.PI / spec.blades;
       parts.push(new THREE.CylinderGeometry(Rh * 0.84, Rh * 0.92, Rh * 0.36, 32)
         .translate(0, Rh * 0.83, 0).rotateX(angle));
@@ -111,8 +105,8 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     group.add(g);
     return g;
   };
-  const P = screwMounts;
-  const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp({ ...P.centre, blades: bladeCount(p.name, 'centre') }) };
+  const P = mountsFor(p.name);
+  const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp(P.centre) };
   // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 2.77 m) into the screw's
   // boss, the post swelling round it, and the opening it turns in plated all round.
   {

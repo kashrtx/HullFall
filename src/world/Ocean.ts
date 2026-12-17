@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { machinery } from '../ship/titanic/machinery';
+import { propellersFor } from '../ship/titanic/machinery';
 import * as TSL from 'three/tsl';
 import { G, rng, type Vec3 } from '../core/math';
 import { WaveField } from './Waves';
@@ -198,7 +198,9 @@ export class Ocean {
     old.dispose();
   }
 
-  constructor(private waves: WaveField, opts: { resolution?: number; radius?: number; fineSpacing?: number } = {}) {
+  private readonly screws: ReturnType<typeof propellersFor>;
+  constructor(private waves: WaveField, opts: { liner?: string; resolution?: number; radius?: number; fineSpacing?: number } = {}) {
+    this.screws = propellersFor(opts.liner ?? 'RMS Titanic');
     const n = opts.resolution ?? 256;
     const R = opts.radius ?? 16000;
     const fine = (this.fineSpacing = opts.fineSpacing ?? 2.5);
@@ -414,7 +416,7 @@ export class Ocean {
       if (fwd) {
         // Wake: a widening, fading lane of broken water from each screw that turns and has blades. All three
         // run together well astern.
-        const xa = this.sternX.sub(p.x), S = machinery.propellers;
+        const xa = this.sternX.sub(p.x), S = this.screws;
         const raceOf = (at: { z: number; diameter: number }, on: any): any => {
           const width = max(xa, -10).mul(0.075).add(at.diameter * 0.8);
           return smoothstep(width, width.mul(0.35), abs(p.z.sub(at.z))).mul(on);
@@ -435,7 +437,7 @@ export class Ocean {
       const band = exp(max(off, 0).negate().div(0.85)).mul(inX);
       const bowBoost = smoothstep(0.75, 0.97, u).mul(1.5).add(1);
       let f: any = smoothstep(0.5, 0.88, fnoise.add(band.mul(0.22))).mul(band).mul(min(this.otherFoam[j].mul(bowBoost).mul(1.1), 0.85));
-      const xa = this.sternX.sub(p.x), P = machinery.propellers;
+      const xa = this.sternX.sub(p.x), P = this.screws;
       const raceOf = (at: { z: number; diameter: number }, on: any): any => {
         const width = max(xa, -10).mul(0.075).add(at.diameter * 0.8);
         return smoothstep(width, width.mul(0.35), abs(p.z.sub(at.z))).mul(on);

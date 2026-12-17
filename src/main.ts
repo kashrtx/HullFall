@@ -1,4 +1,3 @@
-import { screwMounts } from './render/ShipVisuals';
 import { ShipCard } from './ui/ShipCard';
 import { MudRidges } from './render/MudRidges';
 import { LAYER } from './render/Layers';
@@ -135,7 +134,10 @@ async function main() {
   const env = new Environment(scene, renderer, storedEnv.env);
   const weather = new Weather(scene, env);
   await loading.step(0.11, 'Filling the sea');
-  const ocean = new Ocean(waves);
+  const voyage = new URL(location.href);
+  const embark = voyage.searchParams.get('embark');
+  const selected = linerSpec(voyage.searchParams.get('ship'), voyage.searchParams.get('ports') === 'open');
+  const ocean = new Ocean(waves, { liner: selected.name });
   if (storedEnv.clarity !== undefined) ocean.clarity.value = storedEnv.clarity;
   scene.add(ocean.mesh);
   // The mirror's camera is a copy of this one, made once: it draws the main layer only (see Layers).
@@ -154,9 +156,6 @@ async function main() {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   world.timestep = FIXED_DT;
   await loading.step(0.14, 'Laying her keel, plating and decks');
-  const voyage = new URL(location.href);
-  const embark = voyage.searchParams.get('embark');
-  const selected = linerSpec(voyage.searchParams.get('ship'), voyage.searchParams.get('ports') === 'open');
   const ship = new ShipEntity(selected, world);
   /** Another ship takes command: the page loads again with her (and goes on to the night of 1912, a saved voyage or a fresh one). */
   const changeShip = (name: Liner, open: boolean, embarkAs: 'sail' | '1912' | 'continue' = 'sail') => {
@@ -681,7 +680,7 @@ async function main() {
   const shipCard = new ShipCard(camera, renderer.domElement, () => [ship, ...fleet.ships], () => toolsUi.tool === 'none', () => sim.simTime);
   function listenForBlades(vessel: ShipEntity) {
     vessel.onScrewStrike = (key, material, depth) => {
-      const { x, y, z } = screwMounts[key];
+      const { x, y, z } = vessel.phys.mounts[key];
       worldSounds.blade(vessel.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), material, depth, camera.position);
       if (vessel === ship) audio.caption(`[${key} screw strikes ${material} and loses metal]`, 2.5);
     };

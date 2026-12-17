@@ -1,5 +1,5 @@
 import { Quaternion, Vector3 } from 'three/webgpu';
-import { SCREW_KEYS, SCREWS, type HullSegment, type ShipPhysics } from '../ship/ShipPhysics';
+import { SCREW_KEYS, type HullSegment, type ShipPhysics } from '../ship/ShipPhysics';
 import { DEFAULT_ICE_ENERGY_PER_M } from './HullDamage';
 
 // Each physics host owns its own world. Exchange impulses at a common world
@@ -250,24 +250,24 @@ export function screwsAgainst(a: ShipPhysics, b: ShipPhysics, time: number) {
   for (const key of SCREW_KEYS) {
     const rpm = key === 'centre' ? pr.turbineRpm : pr.engines[key].rpm;
     if (Math.abs(rpm) < 5 || pr.intact[key] <= 0 || time - (last[key] ?? -Infinity) < 0.3) continue;
-    const s = SCREWS[key], sg = a.segmentAt(s.x);
+    const s = a.mounts[key], radius = s.diameter / 2, sg = a.segmentAt(s.x);
     const w = new Vector3(s.x, s.y, s.z).applyQuaternion(new Quaternion().copy(sg.body.rotation())).add(sg.body.translation() as Vector3);
     for (const sb of b.segments) {
       const q = local(sb, w), x = q.x;
       if (x < Math.max(sb.xa, -b.hull.counterLength) || x > Math.min(sb.xb, b.p.lengthBP)) continue;
       const bot = b.hull.bottom(x), top = b.hull.top(x);
-      if (q.y < bot - s.r || q.y > top) continue;
+      if (q.y < bot - radius || q.y > top) continue;
       const y = Math.max(bot + 0.3, Math.min(top - 0.3, q.y)), hb = b.hull.halfBreadth(x, y);
-      const into = Math.min(s.r, hb + s.r - Math.abs(q.z), q.y - (bot - s.r));
+      const into = Math.min(radius, hb + radius - Math.abs(q.z), q.y - (bot - radius));
       if (into < 0.1) continue;
       last[key] = time;
-      const side = Math.sign(q.z) || 1, reach = Math.min(s.r, Math.sqrt(Math.max(0, s.r * s.r - Math.max(0, Math.abs(q.z) - hb) ** 2)));
+      const side = Math.sign(q.z) || 1, reach = Math.min(radius, Math.sqrt(Math.max(0, radius * radius - Math.max(0, Math.abs(q.z) - hb) ** 2)));
       const y0 = Math.max(bot + 0.2, y - reach), y1 = Math.min(top - 0.2, y + reach);
       const at = (yy: number) => new Vector3(x, yy, side * b.hull.halfBreadth(x, yy));
       // Each blade through the plating in turn: a gash across the sweep, and the blows of it.
       if (y1 - y0 > 0.3) b.damage.cut(at(y0), at(y1), 0.06 + 0.05 * Math.min(1, into / 1.5), time);
       b.damage.impact(at(y), 4e6 * Math.min(1, Math.abs(rpm) / 77), 1.2, time);
-      a.damage.screwStrike(key, Math.min(s.r, 0.3 + 0.5 * into));
+      a.damage.screwStrike(key, Math.min(radius, 0.3 + 0.5 * into));
       break;
     }
   }

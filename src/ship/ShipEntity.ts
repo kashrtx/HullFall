@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { ShipParticulars } from './titanic/particulars';
 import { ShipPhysics } from './ShipPhysics';
-import { buildShipVisuals, screwMounts, toGeometry } from '../render/ShipVisuals';
+import { buildShipVisuals, toGeometry } from '../render/ShipVisuals';
 import { CutawayView } from '../render/CutawayView';
 import { HullDamageView } from '../render/HullDamageView';
 import { createShipShader, playerShader } from '../render/ship/ShipBend';
@@ -51,8 +51,8 @@ const pose = (): Pose => ({ pos: new THREE.Vector3(), rot: new THREE.Quaternion(
 const HISTORY = 5;
 /** Piece copies made and warmed at load (more are made if she breaks further, at ≈ 0.1 s each). */
 const WARM_PIECES = 12;
-/** Which way each screw turns going ahead (about +x): the wings outward, the centre with the port one. */
-const HAND = { starboard: 1, port: -1, centre: -1 } as const;
+/** Which way each screw turns going ahead (about +x): the wings outward, the centre with the starboard one. */
+const HAND = { starboard: 1, port: -1, centre: 1 } as const;
 const FULL_AHEAD = machinery.orders.find((o) => o.key === 'FULL_AHEAD')!.rpm;
 /** Meshes longer than this are drawn by range (see PieceGeometry). */
 const LONG_MESH = 20;
@@ -217,7 +217,7 @@ export class ShipEntity {
     return (['starboard', 'port', 'centre'] as const).map((w) => {
       const g = this.props[w], s = this.fittings.screwState(g.children[0])!, rpm = this.screwRpm(w);
       return {
-        key: w, rpm, at: screwMounts[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
+        key: w, rpm, at: this.phys.mounts[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
         torn: s.left.some((f) => f > 0.02 && f < 0.985), load: Math.min(1.2, Math.abs(s.spec.omega()) / s.spec.full),
       };
     });

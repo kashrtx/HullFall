@@ -277,7 +277,8 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     B.end();
     // Promenade: open after part with stanchions at their measured places; the forward part enclosed
     // by Titanic's screen, a white wall with windows on an even pitch [D].
-    const xs = e.aDeck.enclosedTo;
+    // British Wreck Commissioner's report, Decks and Accommodation, A Deck.
+    const xs = name === 'RMS Titanic' ? e.aDeck.screenTo - 192 * 0.3048 : e.aDeck.enclosedTo;
     const bays = Math.round((e.aDeck.screenTo - xs) / e.aDeck.windowPitch);
     const pitch = (e.aDeck.screenTo - xs) / bays;
     for (const side of [-1, 1]) {
@@ -292,8 +293,8 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         };
         if (olympic) {
           // Olympic as built had a continuous open promenade forward.
-          frame('whitePlain', pitch + 0.01, yA, yA + 0.88, 0.14, 0);
-          frame('varnish', pitch, yA + 0.88, yA + 0.94, 0.16, 0);
+          frame('whitePlain', pitch + 0.01, yA, yA + 0.95, 0.14, 0);
+          frame('varnish', pitch, yA + 0.95, yA + 1.01, 0.16, 0);
           if (i % 2 === 0) B.box('white', a - 0.09, a + 0.09, yA, yb - 0.3, edge(a) - 0.09, edge(a) + 0.09);
           continue;
         }
@@ -313,7 +314,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         B.box('white', x - 0.11, x + 0.11, yA, yb - 0.3, z - 0.11, z + 0.11);
       }
       // The screen sweeps into the last open bay in a quarter ellipse.
-      B.pierced('white', xs - 2.6, xs, () => yA + 0.95, () => yb - 0.35,
+      if (!olympic) B.pierced('white', xs - 2.6, xs, () => yA + 0.95, () => yb - 0.35,
         x => side * (prof.hb(x, e.deck.A) - 0.18),
         { x0: xs - 3, x1: xs, y0: yA + 0.95, y1: yb - 0.35, r: [0, 0, 0, [2.6, yb - yA - 1.3]] });
       for (let i = 0; i < 32; i++) {
@@ -611,7 +612,35 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const { x, rx, rz } = h.dome;
       const curb = y1 + 0.36;
       B.box('white', x - rx, x + rx, y1, curb, -rz, rz);
-      for (const side of [-1, 1]) {
+      if (x > 150 && !hospital) {
+        // The forward entrance roof on both plans has five rows of nine
+        // lights with a round fitting in the middle of the centre row.
+        const rise = 0.78, radius = (rz * rz + rise * rise) / (2 * rise);
+        const height = (z: number) => curb + rise - radius + Math.sqrt(radius * radius - z * z);
+        for (let row = -2; row <= 2; row++) {
+          const z = row * 2 * rz / 5, dz = rz / 5;
+          const lo = height(z - dz), hi = height(z + dz);
+          const pitch = -Math.atan2(hi - lo, 2 * dz), span = Math.hypot(2 * dz, hi - lo);
+          const y = (lo + hi) / 2;
+          B.add('whitePlain', new THREE.BoxGeometry(2 * rx, 0.085, span).rotateX(pitch).translate(x, y, z));
+          for (let col = -4; col <= 4; col++) {
+            if (!row && !col) {
+              B.cylinder('white', x, 0, y, y + 0.18, 0.29);
+              B.cylinder('brass', x, 0, y + 0.18, y + 0.22, 0.21);
+              continue;
+            }
+            const pane = new THREE.BoxGeometry(2 * rx / 9 * 0.68, 0.05, span * 0.69);
+            B.add('glass', pane.rotateX(pitch).translate(x + col * 2 * rx / 9, y + 0.061, z));
+          }
+          for (const end of [x-rx, x+rx]) {
+            const g = new THREE.BufferGeometry();
+            g.setAttribute('position', new THREE.Float32BufferAttribute([
+              end,curb,z-dz, end,lo,z-dz, end,hi,z+dz,
+              end,curb,z-dz, end,hi,z+dz, end,curb,z+dz], 3));
+            B.add('whitePlain', g);
+          }
+        }
+      } else for (const side of [-1, 1]) {
         const ridge = curb + 0.64;
         const pitch = Math.atan2(0.64, rz);
         const pane = new THREE.BoxGeometry(2 * rx, 0.06, Math.hypot(rz, 0.64));

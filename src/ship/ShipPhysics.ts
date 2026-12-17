@@ -20,17 +20,12 @@ import { Obstacles, type ObstacleSpec } from '../sim/Obstacles';
 import { applyState, type ShipStateMsg } from '../sim/ShipState';
 import { GroundContact, type Touch } from './GroundContact';
 import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Terrain';
-import { machinery } from './titanic/machinery';
+import { mountsFor } from './titanic/machinery';
 import { surfaceLoss } from '../sim/Cavitation';
 
 
-/** Her screws where they turn (ship frame, m) and their radius: the wing screws on their bossings, the centre one in the aperture (as drawn). */
 export const SCREW_KEYS = ['port', 'starboard', 'centre'] as const;
-export const SCREWS = {
-  port: { x: 9.1, y: 4.15, z: machinery.propellers.port.z, r: machinery.propellers.port.diameter / 2 },
-  starboard: { x: 9.1, y: 4.15, z: machinery.propellers.starboard.z, r: machinery.propellers.starboard.diameter / 2 },
-  centre: { x: machinery.propellers.centre.x, y: machinery.propellers.centre.y, z: 0, r: machinery.propellers.centre.diameter / 2 },
-};
+
 /** A rope/crane pull on a hull point (the Pull tool). */
 export interface Pull {
   id: number;
@@ -366,6 +361,7 @@ export class ShipPhysics {
   founderedAt: number | null = null;
   private gmCache = { key: '', gm: 0 };
 
+  readonly mounts: ReturnType<typeof mountsFor>;
   constructor(readonly p: ShipParticulars, private world: RAPIER.World, opts: { renderMeshes?: boolean } = {}) {
     this.hull = ParametricHull.fitted(p);
     this.design = this.hull.hydrostatics(p.designDraft);
@@ -440,7 +436,8 @@ export class ShipPhysics {
       swayAddedMass: 0,
       lateralForceY: T / 2,
     };
-    this.propulsion = new Propulsion();
+    this.mounts = mountsFor(p.name);
+    this.propulsion = new Propulsion(p.name);
     this.propulsion.fault = () => this.engineFault();
 
     const desc = RAPIER.RigidBodyDesc.dynamic()
@@ -1092,7 +1089,7 @@ export class ShipPhysics {
       const sternImmersion = Math.max(0, Math.min(1, (-(rotate(sr, v3(0, 6, 0)).y + sp.y)) / 6 + 0.5));
       // Each screw draws air and races as it nears the surface.
       const covered = (p: { x: number; y: number; z: number; diameter: number }) => surfaceLoss(-(rotate(sr, v3(p.x, p.y, p.z)).y + sp.y), p.diameter / 2);
-      const P3 = machinery.propellers;
+      const P3 = pr.screws;
       const loads = pr.loads(lv.x, lv.z, av.y, sg.massProps.com.x, sternImmersion, { port: covered(P3.port), starboard: covered(P3.starboard), centre: covered(P3.centre) });
       for (const L of loads.forces) {
         const F = rotate(sr, v3(L.fx, L.fy, L.fz));
@@ -2036,10 +2033,10 @@ export class ShipPhysics {
     for (const key of SCREW_KEYS) {
       const rpm = key === 'centre' ? pr.turbineRpm : pr.engines[key].rpm;
       if (Math.abs(rpm) < 5 || pr.intact[key] <= 0 || simTime - this.screwHit[key] < 0.4) continue;
-      const s = SCREWS[key], w = rotate(r, v3(s.x, s.y, s.z));
+      const s = this.mounts[key], w = rotate(r, v3(s.x, s.y, s.z));
       w.x += t.x; w.y += t.y; w.z += t.z;
-      const ground = Math.min(s.r, this.groundY(w.x, w.z) - (w.y - s.r));
-      const ice = this.obstacles.screwIn(w, s.r, simTime);
+      const ground = Math.min(s.diameter / 2, this.groundY(w.x, w.z) - (w.y - s.diameter / 2));
+      const ice = this.obstacles.screwIn(w, s.diameter / 2, simTime);
       const depth = Math.max(ground, ice);
       if (depth < 0.05) continue;
       this.screwHit[key] = simTime;

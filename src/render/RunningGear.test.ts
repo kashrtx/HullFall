@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ParametricHull } from '../ship/HullForm';
 import { HullProfile } from '../ship/HullProfile';
+import { FT } from '../core/math';
+import { mountsFor } from '../ship/titanic/machinery';
+import { Propulsion } from '../sim/Propulsion';
 import { titanic } from '../ship/titanic/particulars';
 import { inAperture, propBladeGeometry, screwMounts } from './ShipVisuals';
 
@@ -19,9 +22,21 @@ describe('Titanic running gear', () => {
     expect(beam).toBeCloseTo(titanic.beam, 3);
   });
 
-  it('clears the aperture or wing shell throughout the blade sweep', () => {
-    for (const spec of Object.values(screwMounts)) {
-      const blade = propBladeGeometry(spec.diameter / 2, spec.pitch, spec.z > 0 ? 1 : -1);
+  it.each([
+    ['RMS Titanic', 3, 17, 35],
+    ['RMS Olympic', 4, 16.5, 33],
+  ] as const)('%s uses its own running gear and clears the shell', (name, blades, diameter, pitch) => {
+    const mounts = mountsFor(name), drive = new Propulsion(name);
+    expect(mounts.centre.blades).toBe(blades);
+    expect(mounts.centre.diameter).toBeCloseTo(diameter * FT);
+    expect(drive.screws.centre).toEqual(mounts.centre);
+    for (const side of ['port', 'starboard'] as const) {
+      expect(mounts[side].blades).toBe(3);
+      expect(mounts[side].pitch).toBeCloseTo(pitch * FT);
+      expect(drive.screws[side].pitch).toBe(mounts[side].pitch);
+    }
+    for (const spec of Object.values(mounts)) {
+      const blade = propBladeGeometry(spec.diameter / 2, spec.pitch, spec.z >= 0 ? 1 : -1);
       const points = blade.getAttribute('position');
       let radius = 0, contacts = 0;
       for (let i = 0; i < points.count; i++) {

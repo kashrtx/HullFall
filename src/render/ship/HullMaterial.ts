@@ -93,7 +93,9 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const isWhite = smoothstep(blackTop.sub(aaY), blackTop.add(aaY), y);
   c = mix(c, white, isWhite);
   const gw = float(ex.livery.giltWidth * 0.5);
-  const gy = blackTop.sub(gw).sub(name === 'RMS Olympic' ? 0.95 : 0);                    // the gilt band runs right under the white
+  // Olympic's name sits in the black strip between the white paint and the gold line.
+  const goldDrop = name === 'RMS Olympic' ? 0.95 : 0;
+  const gy = blackTop.sub(gw).sub(goldDrop);
   const gilt = smoothstep(gw.add(aaY), gw.sub(aaY).max(0), abs(y.sub(gy)));
   let emblem: any = float(0);
   let hospitalLight: any = color(0x000000);
@@ -227,7 +229,8 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   const L = prof.hull.LBP, xS = -prof.hull.counterLength;
   const nameTex = letteringTexture(name.split(' ')[1].toUpperCase()), portTex = letteringTexture('LIVERPOOL');
   const bowX = L - 14, bowW = 6.4, bowH = 0.5;
-  const bowY = blackTop.sub(0.78);
+  const bowOffset = goldDrop ? goldDrop / 2 : 0.78;
+  const bowY = blackTop.sub(bowOffset);
   // Read left to right from outside: bow to the right on the starboard side, to the left on port.
   const bu = select(z.greaterThan(0), x.sub(bowX - bowW / 2), float(bowX + bowW / 2).sub(x)).div(bowW);
   const bv = y.sub(bowY).div(bowH).add(0.5);
@@ -235,7 +238,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   let letters: any = texture(nameTex, vec2(bu, bv)).r.mul(inBow);
   const aft = n0.x.lessThan(-0.3).and(x.lessThan(xS + 8));
   // In the black just under the gilt line, LIVERPOOL below it (photographs of the counter).
-  const sTop = float(prof.blackTopY(xS) - ex.livery.giltWidth - 0.58);
+  const sTop = float(prof.blackTopY(xS) - goldDrop - ex.livery.giltWidth - 0.58);
   const su = z.add(5.2).div(10.4), sv = y.sub(sTop).div(0.75).add(0.5);
   const inStern = step(0, su).mul(step(su, 1)).mul(step(0, sv)).mul(step(sv, 1)).mul(select(aft, float(1), float(0)));
   letters = max(letters, texture(nameTex, vec2(su, sv)).r.mul(inStern));
@@ -273,7 +276,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
         const o = at[j];
         if (!o || Math.abs(o[0] - xb) > 1.5) continue;
         const k = (sIdx * NB + i) * 4;
-        od[k] = o[0]; od[k + 1] = heightOf(o); const round = name === 'RMS Olympic' && row.name === 'B' && o[0] > 177;
+        od[k] = o[0]; od[k + 1] = goldDrop && row.name === 'FC' && o[0] > ex.forecastle.xAft ? -bowOffset : heightOf(o); const round = name === 'RMS Olympic' && row.name === 'B' && o[0] > 177;
         od[k + 2] = round ? 0.21 : row.hw; od[k + 3] = round ? 0 : row.hh;
       }
     });
@@ -319,7 +322,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     if (hullOpenings[sIdx].name === 'B') {
       const fan = smoothstep(o.z.add(aaO), o.z.sub(aaO), abs(dxo))
         .mul(smoothstep(aaO.add(0.076), float(0.076).sub(aaO), abs(dyo.sub(0.52))));
-      glass = max(glass, fan.mul(has));
+      glass = max(glass, fan.mul(has).mul(isRect));
     }
   }
   // Round the counter: placed in 3D on the shell, so they stay round where it turns aft.
