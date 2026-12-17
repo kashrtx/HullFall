@@ -1,4 +1,4 @@
-"""Render the four voyage cues with pyFluidSynth, TimGM6mb and ffmpeg."""
+"""Render the Headlands and Westward cues with pyFluidSynth, TimGM6mb and ffmpeg."""
 import random
 import subprocess
 import fluidsynth
@@ -9,12 +9,10 @@ scores = [
      [[7,9,11,12,11,9],[11,14,13,11,9,8],[9,8,7,6,7,9],[12,11,9,8,7,7]]),
     ('westward', 72, 53, [0,3,1,4,2,5,3,4,0,6,5,2,3,4,0,0],
      [[11,9,7,8,10,9],[8,11,12,13,11,8],[9,10,11,14,12,11],[10,9,8,6,7,7]]),
-    ('night-watch', 62, 50, [0,5,2,6,3,0,1,4,0,2,5,3,1,4,0,0],
-     [[9,8,7,4,6,7],[11,10,9,8,6,4],[7,9,12,11,10,8],[8,7,6,4,5,7]]),
 ]
 for index,(title,bpm,root,bass,cells) in enumerate(scores):
     rng = random.Random(1912 + index)
-    scale = [0,2,4,5,7,9,11] if index < 2 else [0,2,3,5,7,8,10]
+    scale = [0,2,4,5,7,9,11]
     synth = fluidsynth.Synth(gain=0.5, samplerate=44100.)
     sf = synth.sfload('/usr/share/sounds/sf2/TimGM6mb.sf2')
     for ch,(program,pan) in enumerate([(43,62),(48,38),(49,87),(60,48),(68,74),(46,31),(73,92),(42,82)]):

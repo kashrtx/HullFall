@@ -43,6 +43,7 @@ import { Effects } from './render/Effects';
 import { AudioEngine } from './audio/AudioEngine';
 import { ShipSounds } from './audio/ShipSounds';
 import { WorldSounds } from './audio/WorldSounds';
+import { closingHazard } from './audio/Approach';
 import { MenuMusic } from './audio/MenuMusic';
 import { ShipAmbience } from './audio/ShipAmbience';
 import { DynamicWater } from './render/water/DynamicWater';
@@ -1580,7 +1581,9 @@ async function main() {
     }
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
-    music.update(night.running || morning.running, evacuation.evacuationOrdered || tel.foundered || phys.broken);
+    music.update(night.running || morning.running, evacuation.evacuationOrdered || tel.foundered || phys.broken,
+      env.settings.rain, env.settings.visibilityKm, env.settings.windSpeed, waves.state.significantHeight, tel.inflowTps,
+      !phys.broken && !tel.foundered && closingHazard(phys, tel.draftMean));
     // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.
     if (voyage1916 && !voyage1916.done && !tel.foundered && !phys.broken) {
       if (!morning.running && morning.blast === null && phys.flooding.damageTime === null && !phys.obstacles.mines.some((m) => m.spec.historic)) arrive1916();

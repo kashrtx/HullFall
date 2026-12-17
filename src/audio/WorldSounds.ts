@@ -63,12 +63,25 @@ export class WorldSounds {
       audio.recordings.bed('gust', gain, 0.19);
       this.wind = { gain, bp };
     }
-    // Rain: bright hiss.
-    {
-      const src = audio.noiseSource(false, 1);
-      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3000;
-      this.rain = ctx.createGain(); this.rain.gain.value = 0;
-      src.connect(hp).connect(this.rain).connect(audio.groups.ambience);
+    // Offset patter on either side of the deck, with a denser bed in showers.
+    this.rain = ctx.createGain();
+    this.rain.gain.value = 0;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 2600;
+    low.Q.value = -3;
+    const high = ctx.createBiquadFilter();
+    high.type = 'highpass';
+    high.frequency.value = 250;
+    this.rain.connect(high).connect(low).connect(audio.groups.ambience);
+    for (const side of [-1, 1]) {
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = side * 0.62;
+      pan.connect(this.rain);
+      audio.loop(audio.sparse(19, 14), 0.81 + side * 0.09).connect(pan);
+      const shower = ctx.createGain();
+      shower.gain.value = 0.44;
+      audio.loop(audio.sparse(155, 21), 0.67 - side * 0.06).connect(shower).connect(pan);
     }
   }
 
@@ -113,7 +126,7 @@ export class WorldSounds {
     const w = clamp(env.windSpeed / 25, 0, 1.3) * gust;
     this.wind.gain.gain.setTargetAtTime(w * w * 0.9, t, 0.3);
     this.wind.bp.frequency.setTargetAtTime(250 + env.windSpeed * 30 * gust, t, 0.3);
-    this.rain.gain.setTargetAtTime(env.rain * 0.35, t, 0.5);
+    this.rain.gain.setTargetAtTime(Math.sqrt(env.rain) * 0.095 * above * (onMenu ? 0.35 : 1) * (0.7 + gust * 0.3), t, 0.5);
   }
 
   /**

@@ -12,15 +12,40 @@ export class MenuMusic {
   private readonly sailing: Cue[];
   private readonly watch: Cue;
   private readonly emergency: Cue;
+  private readonly approach: Cue;
+  private approaching = false;
+  private clearAt = 0;
+  private readonly mist: Cue;
+  private readonly squall: Cue;
+  private weather?: Cue;
+  private holdUntil = 0;
   private track = 0;
   private danger = false;
   private historical = false;
   private get voyage() {
-    return this.danger ? this.emergency : this.historical ? this.watch : this.sailing[this.track];
+    return this.danger ? this.emergency : this.approaching ? this.approach : this.weather ?? (this.historical ? this.watch : this.sailing[this.track]);
   }
 
-  update(historical:boolean, danger:boolean) {
-    if (danger === this.danger && historical === this.historical) return;
+  update(historical: boolean, danger: boolean, rain: number, visibilityKm: number,
+         wind: number, waves: number, inflow: number, closing: boolean) {
+    const now = this.audio.ctx.currentTime;
+    if (closing) this.clearAt = now + 3;
+    const approaching = !danger && inflow < 12 && now < this.clearAt;
+    const severe = wind >= 17 || waves >= 4 || inflow >= 12;
+    const dim = rain >= 0.12 || visibilityKm <= 2;
+    let weather = this.weather;
+    if (severe) {
+      weather = this.squall;
+      this.holdUntil = now + 18;
+    } else if (now >= this.holdUntil || weather !== this.squall) {
+      if (dim) {
+        weather = this.mist;
+        this.holdUntil = now + 10;
+      } else if (now >= this.holdUntil) weather = undefined;
+    }
+    if (approaching === this.approaching && weather === this.weather && danger === this.danger && historical === this.historical) return;
+    this.approaching = approaching;
+    this.weather = weather;
     this.danger = danger;
     this.historical = historical;
     this.sync();
@@ -40,10 +65,13 @@ export class MenuMusic {
       audio.ctx.createMediaElementSource(el).connect(gain).connect(audio.music);
       return { el, gain, level, timer: 0 };
     };
-    this.intro = stream('departure', 0.65);
-    this.title = stream('grand-staircase', 0.78);
-    this.sailing = [stream('headlands', 0.34), stream('promenade', 0.26), stream('westward', 0.34)];
-    this.watch = stream('night-watch', 0.29);
+    this.intro = stream('departure', 0.40);
+    this.title = stream('grand-staircase', 0.43);
+    this.approach = stream('narrow-passage', 0.245);
+    this.mist = stream('mist', 0.23);
+    this.squall = stream('squall', 0.27);
+    this.sailing = [stream('horizon', 0.30), stream('headlands', 0.30), stream('promenade', 0.20), stream('westward', 0.30)];
+    this.watch = stream('night-watch', 0.26);
     this.emergency = stream('last-light', 0.32);
     for (const cue of this.sailing) {
       cue.el.loop = false;
@@ -94,7 +122,7 @@ export class MenuMusic {
     const request = ++this.request;
     this.pending = next;
     clearTimeout(next.timer);
-    if (next.el.duration - next.el.currentTime < 6) next.el.currentTime = 0;
+    if ((next === this.approach && next.el.paused) || next.el.duration - next.el.currentTime < 6) next.el.currentTime = 0;
     next.el.play().then(() => {
       if (request !== this.request) return;
       this.pending = undefined;
@@ -112,15 +140,17 @@ export class MenuMusic {
     const swell = old === this.intro && next === this.title;
     // A quick Play click can interrupt the title swell. Retire both menu
     // streams then, including the still-fading overture.
-    for (const cue of [this.intro, this.title, ...this.sailing, this.watch, this.emergency]) {
+    for (const cue of [this.intro, this.title, ...this.sailing, this.watch, this.approach, this.mist, this.squall, this.emergency]) {
       if (cue === next || cue.el.paused) continue;
       clearTimeout(cue.timer);
-      const long = (swell && cue === this.intro) || (!!next && next === this.voyage && cue === old && cue !== this.title && cue !== this.intro);
-      cue.gain.gain.setTargetAtTime(0, now, long ? 0.95 : 0.16);
-      cue.timer = window.setTimeout(() => cue.el.pause(), long ? 5500 : 1000);
+      // Match the incoming swell, including the handoff from title to sea.
+      // Older tails retire quickly if another change interrupts a crossfade.
+      const fade = next && cue === old ? (next === this.voyage ? 1.25 : swell ? 1.05 : 0.6) : 0.25;
+      cue.gain.gain.setTargetAtTime(0, now, fade);
+      cue.timer = window.setTimeout(() => cue.el.pause(), fade * 6000);
     }
     this.current = next;
-    next?.gain.gain.setTargetAtTime(next.level, now, swell ? 1.05 : next === this.voyage ? 1.6 : 0.55);
+    next?.gain.gain.setTargetAtTime(next.level, now, swell ? 1.05 : next === this.voyage ? 1.15 : 0.55);
     this.audio.setDuck(next && next !== this.voyage ? 0.45 : 1);
   }
 }
