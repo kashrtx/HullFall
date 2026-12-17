@@ -102,16 +102,19 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
     const h = abs(y.sub(sheer).sub(15.4));
     const band = smoothstep(float(1.12).add(aaY), float(1.12).sub(aaY), h);
     let paint = mix(white, color(0x156442), band);
-    hospitalLight = color(0x16ff72).mul(band.mul(0.26).add(smoothstep(3, 0, h).mul(0.11)));
+    // A warm floodlight shines down on the centre emblem. All three crosses
+    // and the green band are ordinary paint, including after the dynamos stop.
+    const pool = length(vec2(x.sub(128).div(6.3), y.sub(sheer).sub(18.2).div(6.5)));
+    hospitalLight = color(0xffcf74).mul(smoothstep(1, 0, pool).mul(2.2));
     for (const station of [31, 128, 222]) {
       const dx = abs(x.sub(station));
       const rect = (w: number, r: number) => smoothstep(float(w).add(aaX), float(w).sub(aaX), dx)
         .mul(smoothstep(float(r).add(aaY), float(r).sub(aaY), h));
       const cross = max(rect(3.3, 1.1), rect(1.1, 3.3));
+      if (station === 128) hospitalLight = hospitalLight.mul(float(1).sub(cross.mul(0.92)));
       emblem = max(emblem, rect(4, 4));
-      hospitalLight = mix(hospitalLight, mix(color(0xfff5db).mul(smoothstep(4, 1, max(dx, h))).mul(0.38), color(0xff1210).mul(3), cross), rect(4, 4));
       paint = mix(paint, white, rect(4, 4));
-      paint = mix(paint, color(0xb41c22), max(rect(3.3, 1.1), rect(1.1, 3.3)));
+      paint = mix(paint, color(0xb41c22), cross);
     }
     c = mix(paint, red, isRed);
   } else c = mix(c, gold, gilt.mul(0.9));
@@ -408,7 +411,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // No two cabins are lit alike, and here and there someone has turned in.
   const cabin = hash(floor(x.div(2.1)).add(floor(y.div(2.4)).mul(71))), lamp = cabin.mul(0.7).add(0.65).mul(mix(1, step(0.14, cabin), 0.85));
   const bounced = shown.mul(waterLight(normalize(modelWorldMatrix.mul(vec4(n0, 0)).xyz))).mul(select(frontFacing, float(1), float(0)));
-  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced).add(hospitalLight.mul(darkness).mul(shader.shipLights).mul(float(1).sub(glass)).mul(float(1).sub(worn)));
+  hullMat.emissiveNode = color(0xffd9a0).mul(glass.mul(shader.shipLights).mul(darkness).mul(lamp).mul(select(frontFacing, float(1.4), float(0)))).add(bounced).add(hospitalLight.mul(shown).mul(select(frontFacing, float(1), float(0))).mul(darkness).mul(shader.shipLights).mul(float(1).sub(glass)).mul(float(1).sub(worn)));
   // Enamel reflects the sky, but a black hull should still read black, not grey.
   hullMat.envMapIntensity = 0.6;
   hullMat.side = THREE.DoubleSide;

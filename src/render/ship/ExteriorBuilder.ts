@@ -110,7 +110,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     B.prism('white', outline, yC, yB, [5.2, 0.9, yC + 0.05, 1.95], true, 'deck');
     B.box('buff', t.x - 0.02, t.x, yC, yC + 0.9, -t.half + 0.05, t.half - 0.05);
     // Rail round its open edge.
-    for (const i of [0, 2, 3]) {
+    if (!hospital) for (const i of [0, 2, 3]) {
       const [ax, az] = outline[i], [bx, bz] = outline[(i + 1) % 4], g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute([ax, yB, az, bx, yB, bz, bx, yB + 1.07, bz, ax, yB, az, bx, yB + 1.07, bz, ax, yB + 1.07, az], 3));
       g.computeVertexNormals();
@@ -148,7 +148,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   railRun(e.forecastle.xAft, L + 2, (x) => e.deck.B + s(x));
   railRun(xStern - 2, e.poop.xFwd, (x) => e.deck.B + s(x));
   // The forward well has a plain plated bulwark (no rail on top); the after well keeps its rail.
-  railRun(e.poop.xFwd + 0.3, e.bridgeDeck.xAft - 0.3, (x) => e.deck.C + e.bulwark + s(x));
+  if (!hospital) railRun(e.poop.xFwd + 0.3, e.bridgeDeck.xAft - 0.3, (x) => e.deck.C + e.bulwark + s(x));
   // Forecastle / poop front rails across the ship (break of the forecastle, break of the poop).
   // Leave a gate at each ladder landing.
   const landingRail = (x: number, inset: number) => {
@@ -160,7 +160,38 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     B.end();
   };
   landingRail(e.forecastle.xAft, 1.4);
-  landingRail(e.poop.xFwd, 2.2);
+  if (!hospital) landingRail(e.poop.xFwd, 2.2);
+  else {
+    // Britannic carried B deck across the after well. Keep the C-deck walk
+    // behind the rounded openings, with a deep reveal under the deck edge.
+    const from = e.poop.xFwd, to = e.bridgeDeck.xAft;
+    const roof = (x: number) => e.deck.B + s(x);
+    const sill = (x: number) => e.deck.C + e.bulwark + s(x);
+    deckStrip(from, to, roof, 0.02, 24);
+    railRun(from, to, roof);
+    for (const side of [-1, 1]) {
+      const edge = (x: number) => side * (prof.hb(x, roof(x)) - 0.07);
+      B.begin('Covered C deck promenade');
+      B.pierced('white', from, to, sill, roof, (x,y) => side * prof.hb(x,y),
+        { x0: from + 0.3, x1: to - 0.3, y0: sill, y1: x => roof(x) - 0.32,
+          r: [[1.85,1.17], 0.13, 0.13, [1.85,1.17]] });
+      for (let i = 1; i < 6; i++) {
+        const x = from + i * (to - from) / 6, z = edge(x);
+        B.cylinder('white', x, z, sill(x), roof(x) - 0.1, 0.072);
+        bar('white', [x,roof(x)-0.16,z], [x,roof(x)-0.16,side*5], 0.19);
+      }
+      B.lift = s;
+      // Underside of the shelter, stopping just inside the curved shell.
+      for (let i = 0; i < 12; i++) {
+        const x = from + i * (to - from) / 12, end = from + (i + 1) * (to - from) / 12;
+        const z = side * (Math.min(prof.hb(x, roof(x)), prof.hb(end, roof(end))) - 0.04);
+        B.box('whiteShade', x, end, e.deck.B - 0.12, e.deck.B - 0.02, Math.min(side*6.6,z), Math.max(side*6.6,z));
+      }
+      B.panel('whiteShade', from, side*6.6, to, side*6.6, e.deck.C, e.deck.B, [2.5,0.75,e.deck.C+0.88,0.9]);
+      B.lift = null;
+      B.end();
+    }
+  }
   // The open A deck over the after end of the B-deck house, railed along the sides and across its end.
   B.lift = s;
   for (const side of [-1, 1]) {
@@ -764,7 +795,27 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     }
     // Open docking bridge. The side elevation puts the walkway roughly
     // 2.25 m above the poop. The wheel stands between the two telegraphs.
-    const w = prof.hb(xd, yP) + 0.25, walk = yP + 2.25;
+    const gallery = yP + 2.6;
+    const w = prof.hb(xd, yP) + 0.25, walk = (hospital ? gallery : yP) + 2.25;
+    if (hospital) {
+      const a = xd - 5.8, b = xd + 3.1, half = prof.hb(a, yP) - 0.2;
+      B.begin('After shelter deck');
+      B.box('white', a, b, gallery - 0.28, gallery, -half, half);
+      B.box('deck', a, b, gallery, gallery + 0.025, -half, half);
+      guard(a, -half, a, 2.75, gallery);
+      guard(a, 3.65, a, half, gallery);
+      guard(b, -half, b, half, gallery);
+      for (const side of [-1, 1]) {
+        guard(a, side*half, b, side*half, gallery);
+        for (const x of [a+0.1,xd-2,xd+0.3,b-0.1]) {
+          for (const z of [half-0.15,half*0.54])
+            B.cylinder('white', x, side*z, e.deck.B+s(x), gallery-0.25, 0.085);
+        }
+        B.panel('white', a, side*2.1, xd, side*2.1, yP, gallery-0.28, [1.8,0.7,yP+1,0.84]);
+      }
+      B.panel('white', a, -2.1, a, 2.1, yP, gallery-0.28, [1.1,0.75,yP+1,0.84]);
+      B.end();
+    }
     const aft = xd - 1.25, fore = xd + 1.25;
     B.begin('Docking bridge');
     B.box('white', aft, fore, walk - 0.16, walk, -w, w);
@@ -777,8 +828,8 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       for (const dz of [2, 7, w - 1.4]) {
         const z = side * dz;
         for (const x of [aft + 0.15, fore - 0.15]) {
-          B.cylinder('white', x, z, e.deck.B + s(x) - 0.04, walk - 0.14, 0.085);
-          bar('white', [x, walk - 0.16, z], [2 * xd - x, yP, z], 0.075);
+          B.cylinder('white', x, z, hospital && dz <= 7 ? gallery : e.deck.B + s(x) - 0.04, walk - 0.14, 0.085);
+          bar('white', [x, walk - 0.16, z], [2 * xd - x, hospital ? gallery : yP, z], 0.075);
         }
       }
       for (const dz of [5.8, 9.5]) {
@@ -928,7 +979,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   const mainX = mastAt(MB[1], e.masts.main.x, e.masts.main.top, 0.45, 0.2);
 
   ensign(MB[1], mainX(e.masts.main.top - 0.26), e.masts.main.top - 0.26, Math.tan(e.masts.rakeDeg * D2R), 'star');
-  ensign(MB[0], foreX(e.masts.fore.top - 0.26), e.masts.fore.top - 0.26, Math.tan(e.masts.rakeDeg * D2R), 'stripes');
+  ensign(MB[0], foreX(e.masts.fore.top - 0.26), e.masts.fore.top - 0.26, Math.tan(e.masts.rakeDeg * D2R), hospital ? 'hospital' : 'stripes');
 
   // ---------- Rigging: one line batch (funnel guys, shrouds, stays, wireless aerial) ----------
 
@@ -1004,13 +1055,17 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       const y = e.deck.A + s(xMidBoat) + 0.36, z = side * (prof.hb(x, y) + 0.06);
       B.add('lampGreen', new THREE.SphereGeometry(0.155, 8, 6).translate(x, y, z));
     }
-    for (const x of [82, 177]) {
+    for (const x of [82, 168]) {
       const y = yBoat + 0.45, z = side * (prof.hb(x, e.deck.A) + 0.12);
       B.begin('Hospital cross');
-      B.box('white', x - 1.6, x + 1.6, y - 1.6, y + 1.6, z - 0.08, z + 0.08);
-      B.box('lampRed', x - 0.49, x + 0.49, y - 1.48, y + 1.48, z - 0.11, z + 0.11);
-      for (const dx of [-0.985, 0.985])
-        B.box('lampRed', x + dx - 0.495, x + dx + 0.495, y - 0.49, y + 0.49, z - 0.11, z + 0.11);
+      // Narrow enamel rim follows the whole silhouette. The red lenses stand proud.
+      for (const [key, arm, half, depth] of [['white', 1.6, 0.57, 0.08], ['lampRed', 1.49, 0.46, 0.115]] as const) {
+        B.box(key, x - half, x + half, y - arm, y + arm, z - depth, z + depth);
+        for (const d of [-1, 1]) {
+          const from = x + d * half, to = x + d * arm;
+          B.box(key, Math.min(from, to), Math.max(from, to), y - half, y + half, z - depth, z + depth);
+        }
+      }
       B.end();
     }
   }
@@ -1147,8 +1202,9 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   // crutch post or, for the poop pair, on a trestle on the centreline where the two meet.
   {
     for (const c of e.cranes) {
-      const y0 = prof.deckY(c.x);
-      const yPed = c.tall ? e.deck.B + s(c.x) + 0.3 : y0 + 1.6;    // top of the pedestal
+      const covered = hospital && c.tall;
+      const y0 = covered ? e.deck.B + s(c.x) : prof.deckY(c.x);
+      const yPed = c.tall && !covered ? e.deck.B + s(c.x) + 0.3 : y0 + 1.6;    // top of the pedestal
       const trestle = Math.abs(c.tip[1]) < 1;
       for (const side of [1, -1]) {
         const z = side * c.z, tx = c.tip[0], tz = side * c.tip[1];
@@ -1182,7 +1238,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
         B.cylinder('ironwork', tx, tz, yTip - 0.05, yTip + 0.35, 0.22, 0.22, 10);     // jib-head sheave
         // Rest: a crutch post from the deck (the poop pair share a trestle, built once below).
         if (!trestle) {
-          const yd = prof.deckY(tx);
+          const yd = covered ? e.deck.B + s(tx) : prof.deckY(tx);
           B.box('white', tx - 0.09, tx + 0.09, yd, yTip - 0.07, tz - 0.09, tz + 0.09);
           B.box('white', tx - 0.25, tx + 0.25, yTip - 0.12, yTip - 0.06, tz - 0.4, tz + 0.4);
           B.box('ironwork', tx - 0.3, tx + 0.3, yd, yd + 0.05, tz - 0.3, tz + 0.3);
@@ -1353,14 +1409,16 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
       };
       const xp = e.poop.xFwd, yW = e.deck.C + s(xp + 2), yP = e.deck.B + s(xp);
       // Poop front: a ladder each side from the after well up to the poop.
-      for (const side of [1, -1]) ladder(xp + 3.0, yW, xp + 0.05, yP, side * (prof.hb(xp, yP) - 2.2));
+      if (!hospital) for (const side of [1, -1]) ladder(xp + 3.0, yW, xp + 0.05, yP, side * (prof.hb(xp, yP) - 2.2));
       // House end: a ladder each side from the after well up to the open B-deck promenade.
       const xh = e.bridgeDeck.xAft, yB = e.deck.B + s(xh);
-      for (const side of [1, -1]) ladder(xh - 3.0, e.deck.C + s(xh - 3), xh + 0.05, yB, side * (prof.hb(xh, yB) - e.bridgeDeck.aftProm.width / 2));
+      if (!hospital) for (const side of [1, -1]) ladder(xh - 3.0, e.deck.C + s(xh - 3), xh + 0.05, yB, side * (prof.hb(xh, yB) - e.bridgeDeck.aftProm.width / 2));
       // Up to the docking bridge from the poop, from aft (Brady's stern elevation).
       {
         const xd = e.dockingBridge.x, yPd = e.deck.B + s(xd);
-        ladder(xd - 3.15, e.deck.B + s(xd - 3.15), xd - 1.25, yPd + 2.25, 4.4, 0.8);
+        const base = hospital ? yPd + 2.6 : yPd;
+        if (hospital) ladder(xd - 8.5, e.deck.B + s(xd - 8.5), xd - 5.8, base, 3.2, 0.8);
+        ladder(xd - 3.15, hospital ? base : e.deck.B + s(xd - 3.15), xd - 1.25, base + 2.25, 4.4, 0.8);
       }
       for (const side of [-1, 1]) {
         const xf = e.forecastle.xAft;
@@ -1555,7 +1613,7 @@ function rounded(g: THREE.BufferGeometry) {
 
 // Small, double-sided flags in the same moving part as their staff. All
 // colours share the same folds so the design stays on the cloth from aft.
-function ensign(builder: GeoBuilder, x: number, y: number, rake: number, kind: 'star' | 'stripes' | 'blue') {
+function ensign(builder: GeoBuilder, x: number, y: number, rake: number, kind: 'star' | 'stripes' | 'blue' | 'hospital') {
   const length = kind === 'blue' ? 3.45 : 2.25, height = length / 2;
   const point = (u: number, v: number) => {
     const notch = kind === 'star' ? 0.43 * (1 - Math.abs(v * 2 - 1)) : 0;
@@ -1575,6 +1633,9 @@ function ensign(builder: GeoBuilder, x: number, y: number, rake: number, kind: '
         if (Math.min(Math.abs(du - dv), Math.abs(du + dv - 0.5)) < 0.045 || cross < 0.09) key = 'whitePlain';
         if (cross < 0.052) key = 'buntingRed';
       }
+    } else if (kind === 'hospital') {
+      const dx = Math.abs(du - 0.5) * 2, dy = Math.abs(dv - 0.5);
+      key = Math.max(dx, dy) < 0.33 && Math.min(dx, dy) < 0.11 ? 'buntingRed' : 'whitePlain';
     } else if (kind === 'stripes') {
       key = du < 0.4 && j < 7 ? 'buntingBlue' : j % 2 ? 'whitePlain' : 'buntingRed';
     } else {
