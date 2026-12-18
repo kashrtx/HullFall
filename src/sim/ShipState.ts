@@ -27,6 +27,7 @@ export interface Controls {
   waterTempC: number;
   source: number[];
   drain: number[];
+  pumpPick: number[] | null;
   pulls: { id: number; local: Vec3; target: Vec3; maxForce: number; clamp?: boolean }[];
   sea: SeaState;
   origin: { x: number; z: number };
@@ -76,7 +77,7 @@ export interface ShipStateMsg {
   totalEnergy: number;
   girder: Record<string, number | boolean | Float64Array>;
   prop: { engines: Record<string, EngineState>; turbineRpm: number; rudderAngle: number; steamAvailable: number; fires: number[]; thrust: { port: number; starboard: number; centre: number } };
-  ship: { anchors?: ReturnType<ShipPhysics['anchor']['snapshot']>[]; bowStrike1916?: boolean; groundDrag: ShipPhysics['groundDrag']; deckWater?: Float32Array; rode: number; anchorStatus: string; boilerPressure: number; lights: number; founderedAt: number | null; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
+  ship: { anchors?: ReturnType<ShipPhysics['anchor']['snapshot']>[]; bowStrike1916?: boolean; groundDrag: ShipPhysics['groundDrag']; deckWater?: Float32Array; rode: number; anchorStatus: string; boilerPressure: number; lights: number; founderedAt: number | null; beachedAt?: number | null; verdict?: ShipPhysics['verdict']; pumps?: number; pumped?: number[]; beaten?: boolean; dbPull: number; seabedY: number; crack: ShipPhysics['crack'] };
   pullForces: [number, number][];
   /** Icebergs and mines (null: there are none). */
   obstacles: ObstacleState | null;
@@ -148,7 +149,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     totalEnergy: phys.damage.totalEnergy,
     girder,
     prop: { engines: pr.engines, turbineRpm: pr.turbineRpm, rudderAngle: pr.rudderAngle, steamAvailable: pr.steamAvailable, fires: [...pr.fires], thrust: pr.thrust },
-    ship: { anchors: [phys.anchor.snapshot(),phys.starboardAnchor.snapshot()], bowStrike1916: phys.bowStrike1916, groundDrag: phys.groundDrag, deckWater: phys.wash.volume.some(v => v > 0) ? phys.wash.volume.slice() : undefined, rode: phys.anchor.length, anchorStatus: phys.anchor.status, boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
+    ship: { anchors: [phys.anchor.snapshot(),phys.starboardAnchor.snapshot()], bowStrike1916: phys.bowStrike1916, groundDrag: phys.groundDrag, deckWater: phys.wash.volume.some(v => v > 0) ? phys.wash.volume.slice() : undefined, rode: phys.anchor.length, anchorStatus: phys.anchor.status, boilerPressure: phys.boilerPressure, lights: phys.lights, founderedAt: phys.founderedAt, beachedAt: phys.beachedAt, verdict: phys.verdict, pumps: phys.flooding.pumps, pumped: phys.flooding.state.map((c) => c.pumped), beaten: phys.flooding.beaten, dbPull: phys.dbPull, seabedY: phys.seabedY, crack: phys.crack && { ...phys.crack } },
     pullForces: phys.pulls.map((p) => [p.id, p.force]),
     obstacles: phys.obstacles.state(),
   };
@@ -261,6 +262,11 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   phys.anchor.length = s.ship.rode;
   phys.anchor.status = s.ship.anchorStatus;
   phys.founderedAt = s.ship.founderedAt;
+  phys.beachedAt = s.ship.beachedAt ?? null;
+  phys.verdict = s.ship.verdict ?? null;
+  f.pumps = s.ship.pumps ?? 0;
+  f.beaten = s.ship.beaten ?? false;
+  f.state.forEach((c, i) => { c.pumped = s.ship.pumped?.[i] ?? 0; });
   phys.dbPull = s.ship.dbPull;
   phys.groundDrag = s.ship.groundDrag;
   phys.bowStrike1916 = s.ship.bowStrike1916 ?? false;
@@ -285,6 +291,7 @@ export function readControls(phys: ShipPhysics, timeScale: number, paused: boole
     waterTempC: phys.damage.waterTempC,
     source: phys.flooding.state.map((s) => s.source),
     drain: phys.flooding.state.map((s) => s.drain),
+    pumpPick: phys.flooding.pumpPick && [...phys.flooding.pumpPick],
     pulls: phys.pulls.map((p) => ({ id: p.id, local: p.local, target: p.target, maxForce: p.maxForce, clamp: p.clamp })),
     sea: { ...sea },
     origin: { ...origin },
@@ -300,6 +307,7 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
   phys.anchor.deployed = c.anchorDown; phys.starboardAnchor.deployed = c.starboardDown;
   phys.propulsion.helmCommand = c.helmCommand;
   phys.damage.waterTempC = c.waterTempC;
+  phys.flooding.pumpPick = c.pumpPick ?? null;
   phys.flooding.state.forEach((s, i) => { s.source = c.source[i] ?? 0; s.drain = c.drain[i] ?? 0; });
   const have = new Map(phys.pulls.map((p) => [p.id, p]));
   phys.pulls = c.pulls.filter((p) => !torn.has(p.id)).map((p) => {
@@ -313,13 +321,13 @@ export function applyControls(phys: ShipPhysics, c: Controls, torn: Set<number>)
 export const COMMAND_PATHS = [
   'reset', 'restoreVoyage', 'placeAt', 'setWardPorts', 'repairHull', 'breakHull', 'addWeight', 'clearWeights', 'applyImpulseAt', 'applyIcebergDamage1912', 'applyMineDamage1916', 'shiftOrigin', 'setForwardSpeed',
   'damage.impact', 'damage.rub', 'damage.cut', 'damage.explode', 'damage.explodeTop', 'damage.cutDeck', 'damage.tear', 'damage.reset', 'damage.markSeam', 'damage.crush',
-  'setTerrain', 'obstacles.set', 'obstacles.add', 'obstacles.remove', 'obstacles.move', 'obstacles.push', 'obstacles.detonate', 'obstacles.blast', 'obstacles.chip', 'obstacles.split',
+  'setTerrain', 'jumpAhead', 'obstacles.set', 'obstacles.add', 'obstacles.remove', 'obstacles.move', 'obstacles.push', 'obstacles.detonate', 'obstacles.blast', 'obstacles.chip', 'obstacles.split',
   'flooding.setDoors', 'flooding.reset', 'flooding.addBreach',
   'propulsion.ring', 'propulsion.setImmediate', 'propulsion.wreck',
 ] as const;
 
 /** Commands that move or rebuild the ship: no state from before them may be shown after them. */
-export const BARRIERS: ReadonlySet<string> = new Set(['setTerrain', 'reset', 'restoreVoyage', 'placeAt', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
+export const BARRIERS: ReadonlySet<string> = new Set(['setTerrain', 'jumpAhead', 'reset', 'restoreVoyage', 'placeAt', 'repairHull', 'breakHull', 'shiftOrigin', 'setForwardSpeed', 'clearWeights', 'damage.reset', 'flooding.reset']);
 
 /** Resolve "a.b" to [object, method name] on the physics. */
 export function resolvePath(phys: ShipPhysics, path: string): [Record<string, unknown>, string] {

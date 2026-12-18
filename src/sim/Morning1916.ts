@@ -27,11 +27,15 @@ export const MORNING = {
 
 /**
  * The mine (map; she starts at the origin heading +x): a moored contact mine some 6 m down, off her starboard bow's
- * track so that it goes off against the plating forward, between holds 2 and 3.
+ * track so that it goes off against the plating forward, between holds 2 and 3. It goes off when it is touched (its
+ * horns stand out 0.4 m): set off from 3.6 m, it took a ship that had steered clear of it.
  */
-export const MINE_1916: MineSpec = { id: 'm1916', kind: 'mine', x: 460, z: 12, depth: 6, charge: 120, trigger: 3, historic: true, auto: true };
+export const MINE_1916: MineSpec = { id: 'm1916', kind: 'mine', x: 460, z: 9.5, depth: 6, charge: 120, trigger: 0.4, historic: true, auto: true };
 
 export type MorningEvent = 'mine' | 'turn' | 'boats' | 'stop' | 'missed' | 'sunk';
+
+/** The bridge as saved: seconds since the mine, what comes next, the helm it ordered, the turn for Kea it is in. */
+export interface Watch1916 { since: number | null; next: MorningEvent; helm: number; turnFrom: number | null; ports: boolean }
 
 /** Runs the bridge that morning. */
 export class Morning1916 {
@@ -59,6 +63,16 @@ export class Morning1916 {
     this.steer(0);
   }
   stop() { this.running = false; }
+  /** Where the bridge had got to, for a saved voyage; and taken up again from there. */
+  save(simTime: number): Watch1916 | null {
+    return this.running ? { since: this.blastAt === null ? null : simTime - this.blastAt, next: this.next, helm: this.helm, turnFrom: this.turnFrom, ports: this.historicalPorts } : null;
+  }
+  resume(w: Watch1916, simTime: number) {
+    this.blastAt = w.since === null ? null : simTime - w.since;
+    this.next = w.next; this.helm = w.helm; this.turnFrom = w.turnFrom; this.historicalPorts = w.ports;
+    this.running = true;
+    this.phys.propulsion.helmCommand = w.helm;
+  }
   /** When the mine went off (sim time), or null. */
   get blast() { return this.blastAt; }
 
@@ -77,7 +91,8 @@ export class Morning1916 {
     if (!this.running) return;
     const pr = this.phys.propulsion, mine = Math.abs(pr.helmCommand - this.helm) < 0.5;
     if (this.next === 'mine') {
-      if (this.phys.flooding.damageTime !== null) {
+      // (Hit is the mine gone and she holed: not holed by whatever else while it still lies there.)
+      if (this.phys.flooding.damageTime !== null && this.mineAhead() === null) {
         this.blastAt = simTime;
         // The watertight doors are closed from the bridge at once (all but the one the blast had jammed).
         this.phys.flooding.setDoors(false);

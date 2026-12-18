@@ -22,6 +22,8 @@ import { GroundContact, type Touch } from './GroundContact';
 import { FLAT_TERRAIN, Ground, Terrain, type TerrainSettings } from '../world/Terrain';
 import { mountsFor } from './titanic/machinery';
 import { surfaceLoss } from '../sim/Cavitation';
+import { Prognosis, type Ahead, type Verdict } from '../sim/Prognosis';
+import { mulQ } from '../core/math';
 
 
 export const SCREW_KEYS = ['port', 'starboard', 'centre'] as const;
@@ -167,6 +169,23 @@ const BOW_TRIM = [72, 33] as const, STERN_TRIM = [60, 9] as const, DIVE_EASES = 
  * it takes it up (s), and how many times its decks and sides tear on the way down.
  */
 const STERN_SPIN = 0.0085, STERN_SPIN_TIME = 25, STERN_TEARS = 14;
+/** Ground less deep than this (m) is a shore to run up on, not the sea floor. */
+export const SHORE_DEPTH = 40;
+/**
+ * Wrecked ashore: a piece lying on a shore, its fastest point slower than BEACH_STILL (m/s; up to BEACH_STILL_MOST the
+ * longer it has lain, BEACH_LAIN s), is planted there for good once it has been so for BEACH_TIME (s) if she is broken,
+ * for BEACH_HARD_TIME if she is whole and the ground bears BEACH_BORNE of her weight or more. (Only touching, she can
+ * still back off, and has that long to try.) [E]
+ */
+const BEACH_STILL = 0.5, BEACH_STILL_MOST = 1.2, BEACH_DRY = 0.9, BEACH_LAIN = 120, BEACH_TIME = 20, BEACH_HARD_TIME = 60, BEACH_BORNE = 0.1;
+/** Torn ends this near each other (m) are still one wreck: a piece afloat off one planted ashore is hung up on it. */
+const HUNG_GAP = 30;
+/** A mine this near (m, along her) where that of 1916 went off does to her what that did. */
+const MINE_1916_REACH = 28;
+/** Her eight bilge and ballast pumps, all going: 1,700 tons an hour (m³/s). They want steam. */
+const PUMPS = 1700e3 / 3600 / RHO_SEA;
+/** The builder's sum (sim/Prognosis): how long after the blow it begins, how often it is done again (s), steps of it to one of physics. */
+const SOUND_AFTER = 15, SOUND_AGAIN = 300, SOUND_STEPS = 2;
 /** Shortest piece (m) that falls as one of the two halves of her do, not as a fragment. */
 const MAIN_HALF = 50;
 /** Arm (m) by which a wreck standing on end topples, as the torn or crumpled end under it gives way (estimate). */
@@ -261,6 +280,8 @@ export interface ShipTelemetry {
   gm: number;          // intact upright GM for the current weights (floodwater excluded)
   sinceDamage: number | null;
   foundered: boolean;
+  /** Wrecked ashore. */
+  beached: boolean;
   founderedAt: number | null;
   /** Hull girder: peak bending moment / strength (1 = failure), stresses at that section. */
   girderUtil: number;
@@ -365,6 +386,14 @@ export class ShipPhysics {
   /** True wind: speed m/s, direction it blows FROM (degrees, 0 = north = +x, 90 = east = +z). */
   wind = { speed: 0, fromDeg: 0 };
   founderedAt: number | null = null;
+  /** Whether she will float, worked out ahead of the clock (see sim/Prognosis); null: not holed, or still being worked out. */
+  verdict: Verdict | null = null;
+  private sounding: Prognosis | null = null;
+  private sounded = { holes: -1, at: -Infinity };
+  /** The pumps as they were set when the sum was begun. */
+  private soundedPumps = '';
+  /** When she was wrecked ashore (see BEACH_STILL), or null. */
+  beachedAt: number | null = null;
   private gmCache = { key: '', gm: 0 };
 
   readonly mounts: ReturnType<typeof mountsFor>;
@@ -583,9 +612,19 @@ export class ShipPhysics {
    * dent, the water in her, the strain in her girder, her engines; and the ice and mines about her. Runs here and, as a
    * command, in the physics worker, which takes the same state onto the real simulation.
    */
-  restoreVoyage(s: ShipStateMsg, obstacles: ObstacleSpec[] | null) {
+  restoreVoyage(s: ShipStateMsg, obstacles: ObstacleSpec[] | null, crush?: { at: number[]; by: number[] }) {
+    this.release();
+    if (crush) { this.damage.field.load(crush); this.strengthDirty = true; }
+    const saved = s.flood.openings ?? [], fitted = (label: string) => label.startsWith('Iceberg damage') || label.startsWith('Mine damage —');
+    for (const o of saved) if (fitted(o.label)) o.calibrated = true;
+    this.sounding = null;
+    this.sounded = { holes: -1, at: -Infinity };
     if (obstacles) this.obstacles.set(obstacles);
     applyState(this, s, true);
+    if (!s.obstacles?.met) this.obstacles.remember(this.flooding.openings.some((o) => o.label.startsWith('Iceberg damage')), s.flood.damageTime !== null, s.simTime);
+    // She is not where she was: how long the ground could safely go unchecked was measured there. (Kept, it let a ship
+    // put back ashore sink into the land, which then drove her up the hill and broke her in two.)
+    this.contact = null;
     this.anchor.deployed = s.ship.anchors?.[0].deployed ?? false;
     this.starboardAnchor.deployed = s.ship.anchors?.[1].deployed ?? false;
   }
@@ -656,6 +695,7 @@ export class ShipPhysics {
   /** Set the ship moving ahead at this speed along her heading (sandbox shortcut; only while her engines could drive her). */
   setForwardSpeed(knots: number) {
     if (this.engineFault()) return;
+    this.release(this.main);
     const body = this.main.body, r = body.rotation();
     const fx = 1 - 2 * (r.y * r.y + r.z * r.z), fz = 2 * (r.x * r.z - r.w * r.y);
     const l = Math.hypot(fx, fz) || 1, v = knots * 0.514444;
@@ -670,6 +710,8 @@ export class ShipPhysics {
 
   /** Put her, whole and at rest, at a pose (a ship sent out by Fleet: a command, so her physics worker does it too). */
   placeAt(pos: Vec3, rot: Quat) {
+    this.release();
+    this.beachedAt = null;
     this.body.setTranslation(pos, true);
     this.body.setRotation(rot, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -690,7 +732,8 @@ export class ShipPhysics {
   /** Change the shape of the sea floor and the land. Whatever the new ground would bury is set down on top of it. */
   setTerrain(s: TerrainSettings) {
     this.terrain = { ...s };
-    this.ground.set(this.terrain, -this.bedY);
+    // (Held where the old ground was, she would hang over the new.)
+    if (this.ground.set(this.terrain, -this.bedY)) this.release();
     for (const b of this.obstacles.bergs) b.aground = false;
     let lift = 0;
     for (const sg of this.segments) lift = Math.max(lift, this.buried(sg));
@@ -746,6 +789,10 @@ export class ShipPhysics {
     this.obstacles.reset();
     this.contact = null;
     this.pancaked = new WeakMap();
+    this.verdict = this.sounding = null;
+    this.sounded = { holes: -1, at: -Infinity };
+    this.release();
+    this.beachedAt = null;
     this.fittedAt = -Infinity;
     this.borne = 0;
     this.body.setTranslation({ x: -this.p.lengthBP / 2, y: -T, z: 0 }, true);
@@ -762,6 +809,10 @@ export class ShipPhysics {
    * A broken hull stays broken (its fracture can't be repaired): the pieces flood again.
    */
   repairHull() {
+    this.verdict = this.sounding = null;
+    this.sounded = { holes: -1, at: -Infinity };
+    this.release();
+    this.beachedAt = null;
     this.flooding.reset(this.hullBreak?.openings ?? []);
     this.damage.reset();
     this.obstacles.mend();
@@ -796,7 +847,7 @@ export class ShipPhysics {
       // Boiler room 5 was holed just aft of bulkhead E; elsewhere use the middle of the compartment.
       const x = dmg.compartment === 'Boiler room 5' ? c.xFwd - 0.8 : (c.xAft + c.xFwd) / 2;
       const z = this.hull.halfBreadth(x, dmg.height);
-      if (pierce || !this.innerSkinHolds1912(c.name)) this.flooding.addBreach(c.index, v3(x, dmg.height, z), dmg.area, `Iceberg damage — ${c.name}`, simTime);
+      if (pierce || !this.innerSkinHolds1912(c.name)) this.flooding.addBreach(c.index, v3(x, dmg.height, z), dmg.area, `Iceberg damage — ${c.name}`, simTime).calibrated = true;
       // Visual: the sprung seams along the starboard side (the breach areas themselves are calibrated).
       const x0 = dmg.compartment === 'Boiler room 5' ? c.xFwd - 2 : c.xAft + 1;
       this.damage.markSeam(x0, c.xFwd - 0.5, dmg.height, 1);
@@ -808,6 +859,11 @@ export class ShipPhysics {
    * door, and water held to starboard. Her ports are as they are (open them for 1916 as her nurses had them). From
    * now on her stem striking the bottom while she is still afloat aft bends her bow, as Britannic's was.
    */
+  /** Whether a mine against her at p (ship frame) has her where that of 1916 did: starboard, about holds 2 and 3. */
+  takesMineAsIn1916(p: Vec3): boolean {
+    const at = (name: string) => this.compartments.find((c) => c.name === name), h2 = at('No. 2 hold'), h3 = at('No. 3 hold');
+    return !!h2 && !!h3 && p.z > 0 && Math.abs(p.x - (h2.xAft + h3.xFwd) / 2) < MINE_1916_REACH;
+  }
   applyMineDamage1916(simTime: number) {
     const d = DAMAGE_1916, at = (name: string) => this.compartments.find((c) => c.name === name);
     const h2 = at('No. 2 hold'), h3 = at('No. 3 hold');
@@ -827,7 +883,7 @@ export class ShipPhysics {
       const c = at(b.compartment);
       if (!c) continue;
       const x = b.at === 'aft' ? c.xAft + 1 : b.at === 'fwd' ? c.xFwd - 1 : (c.xAft + c.xFwd) / 2;
-      this.flooding.addBreach(c.index, v3(x, b.height, this.hull.halfBreadth(x, b.height)), b.area, `Mine damage — ${c.name}`, simTime);
+      this.flooding.addBreach(c.index, v3(x, b.height, this.hull.halfBreadth(x, b.height)), b.area, `Mine damage — ${c.name}`, simTime).calibrated = true;
     }
     for (const door of this.flooding.doors) if (door.bulkhead === d.jammedDoor) { door.open = true; door.jammed = true; }
     for (const [name, z] of d.wing) { const c = at(name); if (c) this.flooding.wing[c.index] = z; }
@@ -1013,7 +1069,11 @@ export class ShipPhysics {
     const poses = this.segments.map((sg) => this.poseOf(sg));
     if (this.flooding.damageTime !== null && this.tick % 10 === 0) this.stoveIn(simTime);
     this.wash.step(this, field, dt);
+    // (The wounds of 1912 and 1916 were fitted to what happened with them running: those are not pumped again.)
+    this.flooding.pumps = this.flooding.damageTime !== null && !this.broken && this.beachedAt === null
+      && this.steamAvailable() >= 0.02 && !this.flooding.openings.some((o) => o.calibrated) ? PUMPS : 0;
     this.flooding.step(dt, poses[0], field, simTime, poses);
+    this.sound(poses[0], simTime);
     for (const sg of this.segments) {
       if (!sg.ends) continue;
       // Open-ended: it fills as fast as it is under, and drains when lifted clear.
@@ -1052,7 +1112,8 @@ export class ShipPhysics {
 
     // Longitudinal strength: shear, bending and stress along the hull; failure forms a hinge.
     if (this.tick % 30 === 0 || this.strengthDirty) { this.strengthDirty = false; this.updateStrengthFromDamage(); }
-    if (whole) {
+    // (Planted ashore she is borne all along by what she lies in: it bends her no further.)
+    if (whole && !this.held.size) {
       const up = rotate(poses[0].rot, v3(0, 1, 0));
       // Ropes bend her like any other load (the inertia relief is in the girder's own balance).
       const rot0 = poses[0].rot;
@@ -1082,7 +1143,7 @@ export class ShipPhysics {
       }
       if (ks >= 0) this.breakHull(simTime, xs, whole ? g.moment[ks] >= 0 : true, this.toolSev[ks]);
     }
-    if (whole && !this.broken) {
+    if (whole && !this.broken && !this.held.size) {
       // Overload bends the hull for good, then a crack starts where the load peaks and runs through
       // the section, tearing plating (and letting the sea in) as it goes; it decides where she breaks.
       this.girder.yieldStep(dt);
@@ -1225,7 +1286,16 @@ export class ShipPhysics {
     this.aground.clear();
     this.contact ??= new GroundContact(this.hull, this.ground, this.p.lengthBP, this.damage.field,
       (x) => (x > 40 && x < 205 ? Math.max(this.profile.topY(x), UPPER_TOP) : 0), (c) => this.damage.crush(c));
-    for (const sg of this.segments) { const t = this.contact.solve(sg, dt); if (t) this.aground.set(sg, t); }
+    for (const sg of this.segments) {
+      if (this.held.has(sg.body.handle)) {
+        sg.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        sg.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        continue;
+      }
+      const t = this.contact.solve(sg, dt);
+      if (t) this.aground.set(sg, t);
+    }
+    if (this.ground.terrain.s.land !== 'off') this.settleAshore(dt, simTime);
     this.bendBowOnBottom();
   }
 
@@ -1329,6 +1399,140 @@ export class ShipPhysics {
       if (over > most && Math.hypot(d.x, d.y, d.z) < SAG_MOST) { most = over; at = x; y = q.y; }
     }
     if (most > SAG_GAP) this.damage.crush({ x: at, y, z: 0, dx: down.x, dy: down.y, dz: down.z, depth: Math.min(SAG_STEP, most / 2), radius: 22, bend: true, xa: sg.xa, xb: sg.xb });
+  }
+
+  /** Work out, a little each step, whether she will float. */
+  private sound(pose: { pos: Vec3; rot: Quat }, simTime: number) {
+    const fl = this.flooding, since = fl.damageTime;
+    if (since === null) { this.verdict = this.sounding = null; this.sounded.holes = -1; return; }
+    if (this.foundered() || this.broken) {
+      this.sounding = null;
+      this.verdict = this.beachedAt === null ? (this.verdict?.floats === false ? this.verdict : { floats: false, secs: 0, at: simTime }) : null;
+      return;
+    }
+    if (this.beachedAt !== null || simTime - since < SOUND_AFTER) return;
+    let holes = 0;
+    for (const o of fl.openings) if (o.kind === 'breach') holes++;
+    const set = this.flooding.pumpPick?.join() ?? 'auto', reset = set !== this.soundedPumps;
+    const fresh = holes !== this.sounded.holes || reset;
+    // (Pumps put elsewhere: the sum begun is not hers any more.)
+    if (reset) { this.sounding = null; this.soundedPumps = set; }
+    // (A new hole: the last answer is no longer one.)
+    if (fresh && this.verdict?.floats) this.verdict = null;
+    if (!this.sounding && (fresh || simTime - this.sounded.at >= SOUND_AGAIN || simTime < this.sounded.at)) {
+      this.sounded = { holes, at: simTime };
+      const sg = this.main;
+      this.sounding = new Prognosis({ flooding: fl, solver: sg.solver, base: sg.mass.base, items: this.items, length: this.p.lengthBP, beam: this.p.beam,
+        top: (x) => this.hull.top(x), pos: v3(pose.pos.x, pose.pos.y, pose.pos.z), rot: pose.rot }, simTime);
+    }
+    const v = this.sounding?.advance(SOUND_STEPS);
+    if (v) { this.verdict = v; this.sounding = null; }
+  }
+  private foundered() { return this.founderedAt !== null; }
+  /** The sum run on from now, for skipping ahead (see jumpAhead). */
+  lookAhead(simTime: number): Prognosis {
+    const sg = this.main, t = sg.body.translation();
+    return new Prognosis({ flooding: this.flooding, solver: sg.solver, base: sg.mass.base, items: this.items, length: this.p.lengthBP, beam: this.p.beam,
+      top: (x) => this.hull.top(x), pos: v3(t.x, t.y, t.z), rot: sg.body.rotation() as Quat }, simTime);
+  }
+  /**
+   * The time between skipped: she is as the sum has her then, where she was and heading as she was, stopped. (A
+   * command. The clock does not jump: what happened is that much longer ago instead.)
+   */
+  jumpAhead(a: Ahead) {
+    this.release();
+    const fl = this.flooding, b = this.main.body, r = b.rotation() as Quat, f = rotate(r, v3(1, 0, 0)), h = -Math.atan2(f.z, f.x) / 2;
+    fl.state.forEach((c, i) => { c.volume = a.water[i]; c.netRate = 0; });
+    if (fl.damageTime !== null) fl.damageTime -= a.secs;
+    if (this.obstacles.struck1912 !== null) this.obstacles.struck1912 -= a.secs;
+    if (this.verdict) this.verdict = { ...this.verdict, at: this.verdict.at - a.secs };
+    this.sounding = null;
+    this.sounded = { holes: -1, at: -Infinity };
+    const cz = Math.cos(a.trim / 2), sz = Math.sin(a.trim / 2), cx = Math.cos(a.heel / 2), sx = Math.sin(a.heel / 2);
+    b.setRotation(mulQ({ x: 0, y: Math.sin(h), z: 0, w: Math.cos(h) }, { x: cz * sx, y: sz * sx, z: sz * cx, w: cz * cx }), true);
+    const t = b.translation();
+    b.setTranslation({ x: t.x, y: a.y, z: t.z }, true);
+    b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  /** Bodies planted ashore. */
+  private held = new Set<number>();
+  /** Afloat, but hung up on a piece planted ashore: she may settle, pitch and roll, not travel. */
+  private hung = new Set<number>();
+  private lain = new WeakMap<HullSegment, { still: number; lain: number }>();
+  private release(sg?: HullSegment) {
+    for (const s of sg ? [sg] : this.segments) {
+      this.lain.delete(s);
+      const was = this.held.delete(s.body.handle);
+      if (!this.hung.delete(s.body.handle) && !was) continue;
+      s.body.lockTranslations(false, true);
+      s.body.lockRotations(false, true);
+    }
+  }
+  private hangsOn(sg: HullSegment): boolean {
+    for (const hb of this.breaks) {
+      if (Math.abs(hb.x - sg.xa) > 0.01 && Math.abs(hb.x - sg.xb) > 0.01) continue;
+      const other = this.segmentAt(Math.abs(hb.x - sg.xa) < 0.01 ? hb.x - 0.02 : hb.x + 0.02);
+      if (other === sg || !this.held.has(other.body.handle)) continue;
+      const end = (s: HullSegment) => { const p = rotate(s.body.rotation() as Quat, v3(hb.x, 8, 0)), t = s.body.translation(); return v3(p.x + t.x, p.y + t.y, p.z + t.z); };
+      const a = end(sg), b = end(other);
+      if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < HUNG_GAP) return true;
+    }
+    return false;
+  }
+  /**
+   * Run up on a shore and come to rest, she is a wreck and stays where she lies. (Left to the solver she never quite
+   * rested: its impulses go in at the start of a step and the loads through it, and at 60× time, in quarter-second
+   * steps, the difference walked a broken ship a hundred metres over the land.)
+   */
+  private settleAshore(dt: number, simTime: number) {
+    for (const sg of this.segments) {
+      if (this.pulls.some((p) => this.segmentAt(p.local.x) === sg)) { this.release(sg); continue; }
+      if (this.held.has(sg.body.handle)) continue;
+      if (this.beachedAt !== null && !this.hung.has(sg.body.handle) && this.hangsOn(sg)) {
+        const v = this.preStepVel.get(sg)!.lin;
+        if (Math.hypot(v.x, v.y, v.z) < BEACH_STILL) {
+          const b = sg.body, l = b.linvel(), w = b.angvel();
+          b.setEnabledTranslations(false, true, false, true);
+          b.setEnabledRotations(true, false, true, true);
+          b.setLinvel({ x: 0, y: l.y, z: 0 }, true);
+          b.setAngvel({ x: w.x, y: 0, z: w.z }, true);
+          this.hung.add(b.handle);
+        }
+      }
+      if (this.hung.has(sg.body.handle)) {
+        // (Locked that way, what was left of its speed would still carry it.)
+        const b = sg.body, l = b.linvel(), w = b.angvel();
+        b.setLinvel({ x: 0, y: l.y, z: 0 }, true);
+        b.setAngvel({ x: w.x, y: 0, z: w.z }, true);
+      }
+      const t = this.aground.get(sg);
+      let k = this.lain.get(sg);
+      // (Rocking, she is off it for a step now and then: that is not having left it.)
+      // (Sunk is not beached, however near the land: foundered, or this piece of her all under with none of her yet ashore.)
+      const sunk = this.beachedAt === null && (this.founderedAt !== null || this.underSince !== null || this.immersion(sg) > BEACH_DRY);
+      if (sunk || !t || !t.pts.some((p) => p.y > -SHORE_DEPTH)) {
+        if (k) k.still = Math.max(0, k.still - dt);
+        continue;
+      }
+      if (!k) this.lain.set(sg, (k = { still: 0, lain: 0 }));
+      k.lain += dt;
+      // (As she came out of the last step. The solver's impulses are in her velocity by now, ahead of the loads they
+      // answer: at 60× time that alone looked like a metre a second.)
+      const b = sg.body, { lin: v, ang: w } = this.preStepVel.get(sg)!;
+      const fastest = Math.hypot(v.x, v.y, v.z) + Math.hypot(w.x, w.y, w.z) * ((sg.xb - sg.xa) / 2);
+      const fast = fastest > Math.min(BEACH_STILL_MOST, BEACH_STILL * (1 + k.lain / BEACH_LAIN));
+      const hard = this.broken || t.J / dt >= BEACH_BORNE * sg.massProps.mass * G;
+      k.still = !fast && hard ? k.still + dt : Math.max(0, k.still - 2 * dt);
+      if (k.still < (this.broken ? BEACH_TIME : BEACH_HARD_TIME)) continue;
+      this.held.add(b.handle);
+      b.lockTranslations(true, true);
+      b.lockRotations(true, true);
+      b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      this.beachedAt ??= simTime;
+    }
   }
 
   /** Pieces touching hilly ground this step. */
@@ -1737,6 +1941,7 @@ export class ShipPhysics {
     const hog = hogging ?? (atX !== undefined ? true : this.crack?.hog ?? g.hogging);
     const whole = !this.broken;
 
+    this.release(S);
     const body = S.body;
     const comOld = this.worldCom(S);
     const v0 = body.linvel(), w0 = body.angvel();
@@ -2010,6 +2215,7 @@ export class ShipPhysics {
   /** Put the ship back together (reset). */
   mend() {
     if (!this.broken) return;
+    this.release();
     for (const hb of this.breaks) if (hb.joint) this.world.removeImpulseJoint(hb.joint, true);
     for (const sg of this.segments.slice(1)) this.world.removeRigidBody(sg.body);
     const bow = this.segments[0];
@@ -2046,6 +2252,7 @@ export class ShipPhysics {
    * the fires are out (updateSteam); it doesn't drive 46,000 tons.
    */
   engineFault(): string | null {
+    if (this.beachedAt !== null) return 'She lies wrecked ashore';
     const { engineX } = this.plant, sg = this.segmentAt(engineX);
     if (this.steamCut()) return 'The steam pipes parted when she broke';
     if (this.segmentAt(0) !== sg) return 'The propeller shafts have parted';
@@ -2194,6 +2401,7 @@ export class ShipPhysics {
       gm: this.intactGM(),
       sinceDamage: f.damageTime === null ? null : simTime - f.damageTime,
       foundered: this.founderedAt !== null,
+      beached: this.beachedAt !== null && this.founderedAt === null,
       founderedAt: this.founderedAt === null || f.damageTime === null ? null : this.founderedAt - f.damageTime,
       girderUtil: this.broken ? 1 : this.girder.utilisation,
       girderX: this.hullBreak?.x ?? this.girder.criticalX,

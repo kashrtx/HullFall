@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { portMaterial, portTown } from './PortTown';
 import { rng } from '../core/math';
-import { CELL, TILE, type Ground } from '../world/Terrain';
+import { CELL, TILE, type Ground, type Terrain } from '../world/Terrain';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const { abs, cameraPosition, clamp, float, length, mix, normalLocal, normalize, positionWorld, smoothstep, texture, transformNormalToView, uniform, vec2, vec3, pow, max } = TSL as any;
@@ -13,6 +13,8 @@ const N = TILE + 1, SIDE = CELL * TILE;
 /** Seen from above the water, ground deeper than this does not show (m). */
 const SEEN_DEPTH = 70;
 const KEEP = 420;
+/** The tallest fir (m). */
+const TREE_TOP = 16;
 const TREES = 14000, ROCKS = 900, TREE_RANGE = 3600, ROCK_RANGE = 300;
 
 interface Tile { level: number; i: number; j: number; mesh: THREE.Mesh; used: number; lo: number; hi: number }
@@ -26,20 +28,22 @@ interface Tile { level: number; i: number; j: number; mesh: THREE.Mesh; used: nu
  */
 export class TerrainView {
   readonly group = new THREE.Group();
-  readonly material = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+  readonly material: THREE.MeshStandardNodeMaterial;
   private tiles = new Map<string, Tile>();
   private want: { level: number; i: number; j: number; d: number }[] = [];
   private version = -1;
   private readonly towns = new Map<number, THREE.Mesh>();
-  private readonly masonry = portMaterial();
+  private readonly masonry: ReturnType<typeof portMaterial>;
   /** Frames left in which more time goes into making ground: it is new. */
   private hurry = 0;
   private tick = 0;
   private readonly index: THREE.BufferAttribute;
-  private readonly uOrigin = uniform(new THREE.Vector2());
-  private readonly uTime = uniform(0);
-  private readonly uSun = uniform(0);
-  private readonly uSnow = uniform(200);
+  private readonly uOrigin: any;
+  private readonly uTime: any;
+  private readonly uSun: any;
+  private readonly uSnow: any;
+  /** As far as ground is drawn (m): what stands on it is drawn no further. */
+  private readonly uReach: any;
   private readonly rocks: THREE.InstancedMesh;
   private readonly trees: THREE.InstancedMesh;
   private rockAt = new THREE.Vector2(1e9, 0);
@@ -47,7 +51,23 @@ export class TerrainView {
   private planting: Generator<void> | null = null;
   private readonly m = new THREE.Matrix4(); private readonly q = new THREE.Quaternion(); private readonly p = new THREE.Vector3(); private readonly s = new THREE.Vector3(); private readonly e = new THREE.Euler();
 
-  constructor(private ground: Ground) {
+  /** The shape its tiles were made of. */
+  private made: Terrain | null = null;
+  /** A town in sight is still to be made. */
+  private townDue = false;
+
+  /** @param like a view to share materials with: what is compiled for the one then serves for both */
+  constructor(private ground: Ground, like?: TerrainView) {
+    this.material = like?.material ?? new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+    this.masonry = like?.masonry ?? portMaterial();
+    this.uOrigin = like?.uOrigin ?? uniform(new THREE.Vector2());
+    this.uTime = like?.uTime ?? uniform(0);
+    this.uSun = like?.uSun ?? uniform(0);
+    this.uSnow = like?.uSnow ?? uniform(200);
+    this.uReach = like?.uReach ?? uniform(1e9);
+    // (The sky takes no fog: a tree or a town beyond the last of the ground stood out against it, pale, on nothing.)
+    const onGround = length(cameraPosition.sub(positionWorld)).lessThan(this.uReach);
+    if (!like) this.masonry.maskNode = onGround;
     this.group.name = 'terrain';
     // Every tile has the same triangles: the grid, and a skirt hanging from its edge over the steps between levels.
     const idx: number[] = [];
@@ -66,7 +86,7 @@ export class TerrainView {
     });
     this.ring = ring;
     this.index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
-    this.paint();
+    if (!like) this.paint();
 
     const rock = new THREE.IcosahedronGeometry(1, 1), rp = rock.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < rp.count; i++) {
@@ -82,8 +102,12 @@ export class TerrainView {
     }
     tree.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
     tree.computeVertexNormals();
-    const fir = new THREE.MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
-    fir.colorNode = mix(vec3(0.018, 0.035, 0.014), vec3(0.05, 0.075, 0.03), (TSL as any).positionGeometry.y);
+    let fir = like?.trees.material as THREE.MeshStandardNodeMaterial | undefined;
+    if (!fir) {
+      fir = new THREE.MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
+      fir.maskNode = onGround;
+      fir.colorNode = mix(vec3(0.018, 0.035, 0.014), vec3(0.05, 0.075, 0.03), (TSL as any).positionGeometry.y);
+    }
     this.trees = new THREE.InstancedMesh(tree, fir, TREES);
     const none = new THREE.Matrix4().makeScale(0, 0, 0);
     for (const i of [this.rocks, this.trees]) { i.frustumCulled = false; i.receiveShadow = true; i.setMatrixAt(0, none); i.count = 1; this.group.add(i); }
@@ -124,6 +148,31 @@ export class TerrainView {
     const bump = d2(mid, float(1.9).mul(k)).add(d2(fine, near.mul(1.9))).mul(clamp(rockiness.add(0.35), 0, 1));
     m.normalNode = transformNormalToView(normalize(vec3(n.x.sub(bump.x), n.y, n.z.sub(bump.y))));
     m.roughnessNode = mix(float(0.97), float(0.5), smoothstep(1.2, 0.2, abs(y.sub(0.2))).mul(max(this.uSun, 0.2)));
+  }
+
+  /** Whether its tiles are those of this ground as it now is, where it now is. */
+  draws(g: Ground): boolean {
+    if (!this.made) return false;
+    if (g === this.ground && this.version === g.version) return true;
+    const a = this.made, b = g.terrain, o = this.ground.origin;
+    return a.depth === b.depth && Math.abs(o.x - g.origin.x) < 1 && Math.abs(o.z - g.origin.z) < 1 && JSON.stringify(a.s) === JSON.stringify(b.s);
+  }
+  /** Go on with the tiles there are, as those of `g` (see draws). */
+  take(g: Ground) { this.ground = g; this.version = g.version; }
+  /** Start on other ground. */
+  begin(g: Ground) {
+    this.ground = g;
+    this.version = -1;
+    this.trees.count = this.rocks.count = 0;
+  }
+  /** Nothing that shows from where it was last updated is still to be made. */
+  get ready(): boolean { return !!this.made && !this.want.length && !this.planting && !this.townDue; }
+  /** Its snow line: the uniform is both views'. */
+  lead() { if (this.made) this.uSnow.value = Math.max(95, 0.85 * this.made.s.landHeight); }
+  /** Left as it stands, but where the floating origin now puts it. */
+  hold() {
+    this.group.position.set(-this.ground.origin.x, 0, -this.ground.origin.z);
+    this.group.updateMatrixWorld();
   }
 
   shiftOrigin() { this.rockAt.set(1e9, 0); this.treeAt.set(1e9, 0); this.planting = null; }
@@ -200,6 +249,7 @@ export class TerrainView {
     this.group.updateMatrixWorld();
     if (this.version !== g.version) {
       this.version = g.version;
+      this.made = g.terrain;
       for (const town of this.towns.values()) {
         town.removeFromParent();
         town.geometry.dispose();
@@ -219,9 +269,11 @@ export class TerrainView {
     this.shown.length = 0;
     this.want.length = 0;
     const range = Math.min(FAR, below ? fog : Math.min(fog, FAR));
+    this.uReach.value = range - TREE_TOP;
     // Stream at most one batch per frame. Origin shifts move the parent
     // exactly as they do for the terrain. Never rebuild on camera motion.
     let built = false;
+    this.townDue = false;
     for (const port of g.terrain.ports) {
       const visible = Math.hypot(x-port.x,z-port.z) < Math.min(range, 7000)+420;
       let town = this.towns.get(port.seed);
@@ -232,6 +284,7 @@ export class TerrainView {
         town.updateMatrixWorld();
         built = true;
       }
+      if (visible && !town) this.townDue = true;
       if (town) town.visible = visible;
     }
     if (below || land) {
@@ -345,4 +398,75 @@ function noiseMap(S = 256) {
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
   return t;
+}
+
+/** Milliseconds a frame that may go into ground still out of sight. */
+const STAGE_BUDGET = 9;
+/** Frames a new voyage's ground is waited for from the physics, at most (settings changed meanwhile, it never comes). */
+const ARRIVE_FRAMES = 240;
+
+/**
+ * The ground on show, and the one to follow it. The old stays until all that shows of the new has been made, then the
+ * two change places. (Cleared first, the land was gone meanwhile from under its town and trees, and the shader it was
+ * drawn with went with it, to be built again.)
+ */
+export class TerrainStage {
+  readonly group = new THREE.Group();
+  private front: TerrainView;
+  private back: TerrainView;
+  /** The ground the back view is being made of, at which count of its changes. */
+  private making: { ground: Ground; version: number } | null = null;
+  private previewed: Ground | null = null;
+  private arriving = 0;
+
+  constructor(private home: Ground) {
+    this.front = new TerrainView(home);
+    this.back = new TerrainView(home, this.front);
+    this.back.group.visible = false;
+    this.group.name = 'terrain stage';
+    this.group.add(this.front.group, this.back.group);
+  }
+
+  /** Draw other ground (the menu's look at the waters of a new voyage), or null for hers again. Only drawn: the physics keeps hers. */
+  preview(ground: Ground | null) { this.previewed = ground; this.arriving = 0; }
+  /** A new voyage begun: draw its ground until the physics has laid the same, a moment later. */
+  arrive(ground: Ground) { this.previewed = ground; this.arriving = ARRIVE_FRAMES; }
+  /** The ground that is to be on show. */
+  get showing(): Ground { return this.previewed ?? this.home; }
+
+  shiftOrigin() { this.front.shiftOrigin(); this.back.shiftOrigin(); }
+
+  update(cam: THREE.Vector3, below: boolean, fog: number, t: number, sun: number, budget = 2.5) {
+    if (this.arriving && this.previewed && (--this.arriving === 0 || JSON.stringify(this.previewed.terrain.s) === JSON.stringify(this.home.terrain.s))) {
+      this.previewed = null;
+      this.arriving = 0;
+    }
+    const g = this.showing;
+    if (this.front.draws(g)) {
+      this.making = null;
+      this.front.take(g);
+      this.front.update(cam, below, fog, t, sun, budget);
+      return;
+    }
+    if (this.making?.ground !== g || this.making.version !== g.version) {
+      this.making = { ground: g, version: g.version };
+      this.back.begin(g);
+    }
+    this.back.update(cam, below, fog, t, sun, Math.max(budget, STAGE_BUDGET));
+    if (this.back.ready) {
+      [this.front, this.back] = [this.back, this.front];
+      this.front.group.visible = true;
+      this.back.group.visible = false;
+      this.making = null;
+    } else this.front.hold();
+    this.front.lead();
+  }
+
+  /** Make all that shows from here now (behind the loading screen). */
+  settle(cam: THREE.Vector3, below: boolean, fog: number) {
+    for (let i = 0; i < 80; i++) {
+      this.update(cam, below, fog, 0, 1, 40);
+      if (!this.making && this.front.ready) break;
+    }
+  }
 }

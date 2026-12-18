@@ -54,6 +54,22 @@ export class CrumpleField {
   get crumpled() { return this.any; }
   private any = false;
 
+  /** The nodes that have moved, to the centimetre: which, and their four values (for a saved voyage). */
+  save(): { at: number[]; by: number[] } {
+    const at: number[] = [], by: number[] = [], d = this.data;
+    if (this.any) for (let o = 0; o < d.length; o += 4) {
+      if (Math.abs(d[o]) + Math.abs(d[o + 1]) + Math.abs(d[o + 2]) + d[o + 3] < 0.005) continue;
+      at.push(o);
+      for (let k = 0; k < 4; k++) by.push(Math.round(d[o + k] * 100) / 100);
+    }
+    return { at, by };
+  }
+  load(s: { at: number[]; by: number[] }) {
+    this.data.fill(0);
+    s.at.forEach((o, i) => { for (let k = 0; k < 4; k++) this.data[o + k] = s.by[i * 4 + k]; });
+    this.any = s.at.length > 0;
+    this.version++;
+  }
   reset() { if (!this.any) return; this.data.fill(0); this.any = false; this.version++; }
 
   /**

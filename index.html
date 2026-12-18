@@ -22,9 +22,15 @@
       /* Loading screen (ui/LoadingScreen.ts). Moved by the browser itself, so it keeps moving while shaders compile. */
       #loading { position: fixed; inset: 0; z-index: 100; overflow: hidden; background: #0b1722; color: #f0e6d2; transition: opacity .8s ease; }
       #loading.done { opacity: 0; pointer-events: none; }
-      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; animation: ld-pic 114s linear infinite; will-change: transform, opacity; }
-      #loading .pic:nth-child(2) { animation-delay: 6s; } #loading .pic:nth-child(3) { animation-delay: 12s; } #loading .pic:nth-child(4) { animation-delay: 18s; } #loading .pic:nth-child(5) { animation-delay: 24s; } #loading .pic:nth-child(6) { animation-delay: 30s; } #loading .pic:nth-child(7) { animation-delay: 36s; } #loading .pic:nth-child(8) { animation-delay: 42s; } #loading .pic:nth-child(9) { animation-delay: 48s; } #loading .pic:nth-child(10) { animation-delay: 54s; } #loading .pic:nth-child(11) { animation-delay: 60s; } #loading .pic:nth-child(12) { animation-delay: 66s; } #loading .pic:nth-child(13) { animation-delay: 72s; } #loading .pic:nth-child(14) { animation-delay: 78s; } #loading .pic:nth-child(15) { animation-delay: 84s; } #loading .pic:nth-child(16) { animation-delay: 90s; } #loading .pic:nth-child(17) { animation-delay: 96s; } #loading .pic:nth-child(18) { animation-delay: 102s; } #loading .pic:nth-child(19) { animation-delay: 108s; }
-      @keyframes ld-pic { 0% { opacity: 0; transform: scale(1) translateX(-2%); } 0.947% { opacity: 1; } 5.26% { opacity: 1; } 6.32% { opacity: 0; transform: scale(1.12) translateX(2%); } 100% { opacity: 0; } }
+      /*
+       * Two pictures, the one on show and the one before it going out. All nineteen were layers of their own, each the
+       * size of the screen and each kept whether seen or not (414 MB at 1440p, 2 GB at 4K): past what the browser allows
+       * for tiles, and it is the layers over them, the name, the wheel and the text, that it then leaves out.
+       */
+      #loading .pic { position: absolute; inset: -5%; background-size: cover; background-position: center; opacity: 0; transition: opacity 1.1s ease; }
+      #loading .pic.on { opacity: 1; }
+      #loading .pic.drift { animation: ld-pic 7.2s linear both; }
+      @keyframes ld-pic { from { transform: scale(1) translateX(-2%); } to { transform: scale(1.12) translateX(2%); } }
       #loading .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(5,11,17,.9), rgba(5,11,17,.2) 22%, rgba(5,11,17,0) 36%), radial-gradient(ellipse 48% 36% at 0% 0%, rgba(5,11,17,.42), rgba(5,11,17,0)); }
       #loading .film { position: absolute; left: 0; right: 0; height: 7.5vh; background: #04090e; animation: ld-film 1.6s cubic-bezier(.2,.7,.2,1) both; }
       #loading .film.b { bottom: 0; --to: 100%; } #loading .film.t { top: 0; --to: -100%; }
@@ -33,7 +39,8 @@
       #loading .wheel svg { display: block; width: 100%; height: 100%; animation: ld-turn 9s linear infinite; will-change: transform; }
       @keyframes ld-turn { to { transform: rotate(360deg); } }
       #loading .wheel .pct { position: absolute; inset: 0; display: grid; place-items: center; font: 600 clamp(12px, 2vmin, 20px)/1 Georgia, serif; color: #2a1608; }
-      #loading h1, #loading .txt, #loading .wheel { z-index: 2; }
+      /* Each a small layer of its own, above the pictures: not painted again while the page is busy with shaders. */
+      #loading h1, #loading .txt, #loading .wheel { z-index: 2; will-change: transform; backface-visibility: hidden; }
       #loading .txt { position: absolute; left: clamp(18px, 5vw, 76px); right: clamp(18px, 5vw, 76px); bottom: calc(7.5vh + clamp(14px, 3vh, 34px)); }
       #loading h1 { position: absolute; left: clamp(18px, 5vw, 76px); top: calc(7.5vh + clamp(12px, 2.6vh, 30px)); width: clamp(230px, 29vw, 520px); margin: 0; filter: drop-shadow(0 6px 20px rgba(0,0,0,.6)); animation: ld-name 3.2s cubic-bezier(.15,.7,.2,1) both; }
       #loading h1 svg { display: block; width: 100%; height: auto; }
@@ -44,7 +51,7 @@
       #loading .row { display: flex; justify-content: space-between; gap: 20px; font-size: 13px; color: #c9bd9f; font-variant-numeric: tabular-nums; }
       #loading .bar { height: 3px; margin-top: 8px; background: rgba(240,220,174,.2); }
       #loading .bar i { display: block; height: 100%; background: #f0dcae; transform: scaleX(0); transform-origin: left; transition: transform .25s ease-out; }
-      @media (prefers-reduced-motion: reduce) { #loading .pic, #loading .wheel svg, #loading h1, #loading .film { animation: none; } #loading .pic:first-child { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { #loading .pic.drift, #loading .wheel svg, #loading h1, #loading .film { animation: none; } #loading .pic { transition: none; } }
       #sound-hint { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 40; padding: 10px 18px; border-radius: 8px; background: rgba(10,20,30,.78); color: #f0dcae; font: 15px Georgia, serif; pointer-events: none; animation: sh-fade 1s ease-out 6s forwards; }
       @keyframes sh-fade { to { opacity: .45; } }
       /* Key guide: a compact card that folds down to a "Keys" chip. */
@@ -71,36 +78,39 @@
   <body>
     <div id="app"></div>
     <div id="loading" role="status">
-      <div class="pic" style="background-image: url(/loading/1.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/2.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/3.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/4.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/5.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/6.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/7.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/8.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/9.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/10.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/11.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/12.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/13.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/14.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/15.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/16.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/17.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/18.webp)"></div>
-      <div class="pic" style="background-image: url(/loading/19.webp)"></div>
+      <div class="pic"></div>
+      <div class="pic"></div>
       <script>
         // A different order every time, never opening on the picture the last visit opened on.
         (function () {
-          var pics = [].slice.call(document.querySelectorAll('#loading .pic')), urls = pics.map(function (e) { return e.style.backgroundImage; });
+          var screen = document.getElementById('loading'), pics = screen.querySelectorAll('.pic'), urls = [];
+          for (var n = 1; n <= 19; n++) urls.push('/loading/' + n + '.webp');
           for (var i = urls.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = urls[i]; urls[i] = urls[j]; urls[j] = t; }
           try {
             var last = localStorage.getItem('hullfall.firstPic');
             if (urls[0] === last) urls.push(urls.shift());
             localStorage.setItem('hullfall.firstPic', urls[0]);
           } catch (e) { /* storage unavailable */ }
-          pics.forEach(function (e, i) { e.style.backgroundImage = urls[i]; });
+          var at = 0, front = 0;
+          function show(el, url) {
+            el.style.backgroundImage = 'url(' + url + ')';
+            el.classList.remove('drift'); void el.offsetWidth;
+            el.classList.add('drift', 'on');
+          }
+          show(pics[0], urls[0]);
+          var still = matchMedia('(prefers-reduced-motion: reduce)');   // then the one picture stays
+          // (The next is put up only once it has been decoded: never a gap between two.)
+          setInterval(function () {
+            if (still.matches || screen.classList.contains('done') || document.hidden) return;
+            var url = urls[(at + 1) % urls.length], img = new Image();
+            img.src = url;
+            img.decode().then(function () {
+              at++;
+              show(pics[1 - front], url);
+              pics[front].classList.remove('on');
+              front = 1 - front;
+            }, function () { at++; });
+          }, 6000);
         })();
       </script>
       <div class="shade"></div>

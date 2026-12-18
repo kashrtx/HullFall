@@ -57,7 +57,9 @@ const RAMMED = [2.5, 4] as const;
 /** One spell of contact between a piece of her and a berg. */
 interface Contact { E: number; into: number; far: number; J: number; t: number; at: Vec3; from: Vec3; d: Vec3; r: number; told: number; seen: number; harmless: boolean; inAll: number; work: number; calved: number; open: Set<number> }
 
-export interface ObstacleState { ids: string[]; pose: Float64Array; kids: BergSpec[]; mines: string[]; cut: { id: string; n: number; r: Float32Array }[] }
+export interface ObstacleState { ids: string[]; pose: Float64Array; kids: BergSpec[]; mines: string[]; cut: { id: string; n: number; r: Float32Array }[];
+  /** How the berg of 1912 was met: the glancing blow of that night (since when, and how much of its wound is open), or run into. */
+  met?: { struck: number | null; opened: number; rammed: string[] } }
 
 /**
  * Icebergs and mines. They live with the ship's physics (in the worker): the ice is driven against her plating point
@@ -135,6 +137,14 @@ export class Obstacles {
     if (b) { b.x = x - this.origin.x; b.z = z - this.origin.z; b.vx = b.vz = b.w = 0; b.aground = this.touchesGround(b); }
     if (m) { m.x = x - this.origin.x; m.z = z - this.origin.z; }
   }
+  /**
+   * A voyage saved before it was kept how the berg of 1912 was met: that night's wound is all open if any of it is.
+   * Holed otherwise she ran into it. (Forgotten, the next touch gave a ship that had rammed it that night's wound too.)
+   */
+  remember(grazed: boolean, holed: boolean, simTime: number) {
+    if (grazed) { this.struck1912 = simTime; this.opened1912 = OPENED_1912.length; }
+    else if (holed) for (const b of this.bergs) if (b.spec.historic) b.rammed = true;
+  }
   /** Everything back as it was placed: bergs whole, mines armed. */
   reset() {
     this.bergs = []; this.mines = [];
@@ -172,7 +182,8 @@ export class Obstacles {
     this.mines = this.mines.filter((o) => o !== m);
     this.version++;
     const near = this.nearest(m);
-    if (near && m.spec.historic && near.d < 3 * Math.cbrt(kg)) this.ship.applyMineDamage1916(simTime);
+    // (What that of 1916 did is set down for where it struck her. Anywhere else it is a mine like any other.)
+    if (near && m.spec.historic && near.d < 3 * Math.cbrt(kg) && this.ship.takesMineAsIn1916(near.p)) this.ship.applyMineDamage1916(simTime);
     else if (near && near.d < 3 * Math.cbrt(kg)) {
       const { sg, p, d, n } = near, hit = this.ship.damage.explode(p, kg, Math.max(0, d - MINE_R), true, simTime);
       this.ship.applyImpulseAt(v3(clamp(p.x, sg.xa + 0.1, sg.xb - 0.1), p.y, p.z), n, hit.impulse);
@@ -268,7 +279,8 @@ export class Obstacles {
     if (!this.specs.length && !this.bergs.length) return null;
     const pose = new Float64Array(this.bergs.length * 4);
     this.bergs.forEach((b, i) => { pose[i * 4] = b.x; pose[i * 4 + 1] = b.z; pose[i * 4 + 2] = b.yaw; pose[i * 4 + 3] = b.aground ? 1 : 0; });
-    return { ids: this.bergs.map((b) => b.spec.id), pose, kids: this.bergs.filter((b) => b.spec.id.includes('/')).map((b) => b.spec), mines: this.mines.map((m) => m.spec.id), cut: this.freshCuts() };
+    return { ids: this.bergs.map((b) => b.spec.id), pose, kids: this.bergs.filter((b) => b.spec.id.includes('/')).map((b) => b.spec), mines: this.mines.map((m) => m.spec.id), cut: this.freshCuts(),
+      met: { struck: this.struck1912, opened: this.opened1912, rammed: this.bergs.filter((b) => b.rammed).map((b) => b.spec.id) } };
   }
   /** Shapes that have changed, each a few times a second at most. */
   private told = new WeakMap<Berg, { n: number; at: number }>();
@@ -302,6 +314,11 @@ export class Obstacles {
     for (const c of s.cut) {
       const b = this.bergs.find((o) => o.spec.id === c.id);
       if (b) { this.own(b); b.shape.r.set(c.r); b.cuts = Math.max(b.cuts + 1, c.n); }
+    }
+    if (s.met && settled) {
+      this.struck1912 = s.met.struck;
+      this.opened1912 = s.met.opened;
+      for (const b of this.bergs) b.rammed = s.met.rammed.includes(b.spec.id);
     }
     const at = new Map(s.ids.map((id, i) => [id, i * 4]));
     for (const b of this.bergs) {

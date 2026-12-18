@@ -69,6 +69,8 @@ export interface SettingsData {
     lens: boolean;
     /** FSR 1: the share of the resolution drawn and scaled up from. 'auto': all of it, less only as dynamic resolution needs. */
     upscale: 'off' | 'auto' | 'quality' | 'balanced' | 'performance';
+    /** Not a setting: saved since Ultra's dynamic resolution became off by default (older saves are given that once). */
+    ultraFixedRes: boolean;
     /** How much lighter than true the night is shown, 0…1. */
     nightBrightness: number };
   physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
@@ -82,7 +84,7 @@ export interface SettingsData {
 
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', nightBrightness: 0 },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
@@ -98,11 +100,11 @@ export const DEFAULT_SETTINGS: SettingsData = {
 };
 
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, Partial<SettingsData['graphics']>> = {
-  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off', ao: false, lens: false, upscale: 'off', water: 'drawn' },
-  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast', ao: false, lens: false, upscale: 'auto', water: 'drawn' },
-  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', ao: true, lens: true, upscale: 'quality', water: 'simulated' },
-  // Dedicated GPUs (e.g. RTX 3060): full-resolution rendering, 8k shadows, densest ocean mesh.
-  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full', ao: true, lens: true, upscale: 'auto', water: 'simulated' },
+  low: { pixelRatio: 1, shadows: false, particles: 0.35, shadowRes: 1024, oceanDetail: 192, reflections: 0, postFx: 'off', ao: false, lens: false, upscale: 'off', adaptiveRes: true, water: 'drawn' },
+  medium: { pixelRatio: 1.5, shadows: true, particles: 0.65, shadowRes: 2048, oceanDetail: 256, reflections: 0.35, postFx: 'fast', ao: false, lens: false, upscale: 'auto', adaptiveRes: true, water: 'drawn' },
+  high: { pixelRatio: 2, shadows: true, particles: 1, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', ao: true, lens: true, upscale: 'quality', adaptiveRes: true, water: 'simulated' },
+  // Dedicated GPUs (e.g. RTX 3060): full-resolution rendering, never lowered unless asked, 8k shadows, densest ocean mesh.
+  ultra: { pixelRatio: 2, shadows: true, particles: 1.5, shadowRes: 8192, oceanDetail: 512, reflections: 0.75, postFx: 'full', ao: true, lens: true, upscale: 'auto', adaptiveRes: false, water: 'simulated' },
 };
 
 /** Set everything a preset decides (commit() afterwards). */
@@ -195,6 +197,7 @@ class SettingsStore {
     if (g && g.lens === undefined) this.data.graphics.lens = GRAPHICS_PRESETS[this.data.graphics.preset].lens ?? false;
     if (g && g.upscale === undefined) this.data.graphics.upscale = GRAPHICS_PRESETS[this.data.graphics.preset].upscale ?? 'off';
     if (g && g.ao === undefined) this.data.graphics.ao = GRAPHICS_PRESETS[this.data.graphics.preset].ao ?? false;
+    if (g && g.ultraFixedRes === undefined && this.data.graphics.preset === 'ultra') this.data.graphics.adaptiveRes = false;
   }
 
   onChange(fn: (d: SettingsData) => void, fireNow = true) {

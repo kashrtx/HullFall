@@ -166,7 +166,7 @@ export class WreckGuide {
   update(frameDt: number, pieces: PieceRef[], camera: THREE.PerspectiveCamera, ground: (x: number, z: number) => number, shown: boolean, below: boolean, watch: Watch) {
     let first = -1, last = -1;
     pieces.forEach((pc, i) => { if (pc.xb - pc.xa >= MAIN_PIECE) { if (first < 0) first = i; last = i; } });
-    const two = last > first, any = two || (first >= 0 && this.phys.founderedAt !== null);
+    const two = last > first, any = two || (first >= 0 && (this.phys.founderedAt !== null || this.phys.beachedAt !== null));
     const marks = shown && any && settings.data.interface.wreckGuide;
     this.group.visible = marks && below;
     this.root.style.display = marks ? '' : 'none';

@@ -32,6 +32,9 @@ export const BERG_1912: BergSpec = { id: 'b1912', kind: 'berg', ice: 'pinnacle',
 
 export type NightEvent = 'sighted' | 'order' | 'port' | 'struck' | 'passed' | 'missed';
 
+/** The watch as saved: seconds into it, what comes next, the helm it ordered, whether it rang Stop. */
+export interface Watch1912 { since: number; next: NightEvent; helm: number; stopped: boolean }
+
 /** Runs the watch on the bridge. Take the wheel or the telegraphs yourself, and it leaves them to you. */
 export class Night1912 {
   running = false;
@@ -57,6 +60,15 @@ export class Night1912 {
     this.steer(0);
   }
   stop() { this.running = false; }
+  /** Where the watch had got to, for a saved voyage; and taken up again from there. */
+  save(simTime: number): Watch1912 | null {
+    return this.running ? { since: simTime - this.t0, next: this.next, helm: this.helm, stopped: this.stopped } : null;
+  }
+  resume(w: Watch1912, simTime: number) {
+    this.t0 = simTime - w.since; this.next = w.next; this.helm = w.helm; this.stopped = w.stopped;
+    this.running = true;
+    this.phys.propulsion.helmCommand = w.helm;
+  }
 
   private steer(deg: number) { this.helm = deg; this.phys.propulsion.helmCommand = deg; }
   private tell(e: NightEvent, next: NightEvent) { this.next = next; this.onEvent?.(e); }
@@ -87,6 +99,13 @@ export class Night1912 {
       for (const side of ['port', 'starboard'] as const) if (pr.engines[side].order === 'FULL_AHEAD') pr.ring(side, 'STOP', simTime);
     }
     const struck = this.phys.obstacles.struck1912 !== null || this.phys.flooding.damageTime !== null;
+    if (this.next === 'port' && !struck && ice && ice.ahead < -ice.size) {
+      // Steered wide of it: astern of her without ever having been near.
+      if (mine) this.steer(0);
+      this.running = false;
+      this.onEvent?.('missed');
+      return;
+    }
     if (this.next === 'port' && ((ice && ice.range < portRange) || struck)) {
       if (mine) this.steer(40);   // "Hard a-port", to swing her stern clear of it
       this.tell('port', 'struck');
@@ -95,7 +114,8 @@ export class Night1912 {
       if (struck) {
         this.phys.flooding.setDoors(false);
         this.tell('struck', 'passed');
-      } else if (t > NIGHT.struckAbout + 60 || (ice && ice.ahead < -ice.size)) { this.running = false; this.onEvent?.('missed'); }
+      // (Cleared is astern of her. Come on slowly, or stopped short of it, she may meet it yet, however long that takes.)
+      } else if (ice ? ice.ahead < -ice.size : t > NIGHT.struckAbout + 60) { this.running = false; this.onEvent?.('missed'); }
     }
     // Midships once the ice is astern of her (or she has run on long enough).
     if (this.next === 'passed' && (!ice || ice.ahead < -ice.size - 10 || t > NIGHT.struckAbout + 90)) {

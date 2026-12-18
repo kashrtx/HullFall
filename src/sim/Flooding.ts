@@ -15,6 +15,8 @@ export interface Opening {
   area: number;  // m²
   cd: number;    // discharge coefficient
   open: boolean;
+  /** Fitted to how fast she is known to have filled that day, her pumps going: what they threw out is in it already. */
+  calibrated?: boolean;
 }
 
 /** Watertight door in a bulkhead at tank-top level. */
@@ -36,6 +38,7 @@ export interface CompartmentState {
   netRate: number;      // m³/s, smoothed for display
   source: number;       // user flood tool rate m³/s
   drain: number;        // user drain tool rate m³/s
+  pumped: number;       // what her pumps are drawing from it, m³/s, smoothed for display
   overtopping: boolean; // water is spilling over one of its bulkheads
 }
 
@@ -44,6 +47,24 @@ const DECK_OPENING_AREA = 2.5;   // m² per compartment: hatches, companionways,
 const DOOR_AREA = 1.6;           // m² — watertight door clear opening (estimate)
 const CD_ORIFICE = 0.6;
 const CD_WEIR = 0.6;
+/** The most one compartment's suctions can draw (m³/s): two of her larger pumps on it [E]. */
+const PUMP_SUCTION = 0.14;
+/**
+ * Holed wider than this (m²), a compartment is the sea's and pumping it is pumping the sea: some 6 m under, such a
+ * hole lets in three times what its suctions draw. Pumped all the same, the sea stood centimetres lower in her five
+ * open compartments forward, and that alone kept it from going over bulkhead E, as it must [E].
+ */
+const PUMP_HOLE = 0.05;
+/** Up to this hole (m²) pumping still tells: it lets in twice what all her pumps throw out, and they slow it by as much as they draw [E]. */
+const PUMP_SLOWS = 0.15;
+/** The most one compartment can have with every suction that reaches it on it, through the bilge main (m³/s) [E]. */
+const PUMP_MAIN = 0.28;
+/**
+ * The margin line: 3 in (m) under the deck her bulkheads reach. With the sea that near the top of the bulkhead that
+ * bounds what is open to it, she is past what she was built to float with and pumps do not save her: five open forward
+ * leave bulkhead E 4 cm, and the sidelights over it do the rest.
+ */
+const MARGIN_LINE = 0.076;
 const LIMIT = 0.8;               // never move more than this share of the volume that would equalise heads in one step
 
 /**
@@ -62,6 +83,12 @@ export class FloodingSystem {
   doors: Door[] = [];
   damageTime: number | null = null;
   totalInflowRate = 0; // m³/s from the sea, net
+  /** What her pumps can throw out just now, all told (m³/s). */
+  pumps = 0;
+  /** The compartments the player has put the pumps on, first served first; null: sent where they are needed. */
+  pumpPick: number[] | null = null;
+  /** The sea is up to the margin line: no pumping saves her now. */
+  beaten = false;
   private delta: Float64Array;
   private massItems: WeightItem[];
   /**
@@ -80,7 +107,7 @@ export class FloodingSystem {
 
   constructor(readonly comps: CompartmentGeom[], readonly bulkheads: BulkheadGeom[]) {
     this.state = comps.map(() => ({
-      volume: 0, netRate: 0, source: 0, drain: 0, overtopping: false,
+      volume: 0, netRate: 0, source: 0, drain: 0, pumped: 0, overtopping: false,
       sol: { level: 0, cx: 0, cy: 0, cz: 0, surfaceArea: 0, minY: 0, maxY: 0 },
     }));
     this.delta = new Float64Array(comps.length);
@@ -123,7 +150,9 @@ export class FloodingSystem {
     const kept = new Set(keep);
     if (!kept.size) this.segOf = null;
     this.openings = this.openings.filter((o) => o.kind !== 'breach' || kept.has(o));
-    for (const s of this.state) { s.volume = 0; s.netRate = 0; s.source = 0; s.drain = 0; s.overtopping = false; }
+    for (const s of this.state) { s.volume = 0; s.netRate = 0; s.source = 0; s.drain = 0; s.pumped = 0; s.overtopping = false; }
+    this.pumpPick = null;
+    this.beaten = false;
     this.doors = this.doors.filter((d) => !d.rupture);
     for (const d of this.doors) d.jammed = false;
     this.flows.length = 0;
@@ -145,6 +174,21 @@ export class FloodingSystem {
     const r = this.doors.find((d) => d.rupture && d.bulkhead === b.letter && Math.sign(d.pos.z) === Math.sign(pos.z));
     if (r) { r.area = Math.min(25, r.area + area); r.pos.y = Math.min(r.pos.y, pos.y); return; }
     this.doors.push({ bulkhead: b.letter, aft: k, fwd: k + 1, pos: { ...pos }, area: Math.min(25, area), open: true, rupture: true });
+  }
+
+  /** Why her pumps cannot work compartment i, or null: they can. */
+  pumpBar(i: number): string | null {
+    if (this.openings.some((o) => o.calibrated)) return 'historical flooding: pumping is already counted';
+    if (this.pumps <= 0) return 'pumps stopped';
+    if (this.beaten) return 'sea at the bulkhead tops: pumps cannot save her';
+    let area = 0;
+    for (const o of this.openings) if (o.kind === 'breach' && o.open && o.compartment === i) area += o.area;
+    return area > PUMP_SLOWS ? `hole too big to pump (${area.toFixed(2)} m²)` : null;
+  }
+  /** Put the pumps on compartment i, ahead of the others chosen, or take them off it. */
+  togglePump(i: number) {
+    const on = this.pumpPick ?? [];
+    this.pumpPick = on.includes(i) ? on.filter((c) => c !== i) : [i, ...on];
   }
 
   get totalWater(): number { return this.state.reduce((a, s) => a + s.volume, 0); }
@@ -218,6 +262,9 @@ export class FloodingSystem {
     // 2) Weirs over bulkhead tops and 3) open watertight doors (compartment ↔ compartment)
     const transfer = (a: number, b: number, q: number) => { d[a] -= q; d[b] += q; };
     for (const s of st) s.overtopping = false;
+    const holed = new Float64Array(st.length);
+    let marginUnder = false;
+    if (this.pumps > 0) for (const o of this.openings) if (o.kind === 'breach' && o.open) holed[o.compartment] += o.area;
     for (let k = 0; k < this.bulkheads.length; k++) {
       const b = this.bulkheads[k];
       const ia = k, ib = k + 1;
@@ -229,6 +276,7 @@ export class FloodingSystem {
         const y = toWorld(v3(b.x, b.topY, z)).y;
         if (y < crest) { crest = y; lowZ = z; }
       }
+      if (crest < MARGIN_LINE && (holed[ia] > PUMP_HOLE) !== (holed[ib] > PUMP_HOLE)) marginUnder = true;
       const ha = st[ia].volume > 1e-6 ? st[ia].sol.level - crest : -1;
       const hb = st[ib].volume > 1e-6 ? st[ib].sol.level - crest : -1;
       if (ha <= 0 && hb <= 0) continue;
@@ -277,6 +325,25 @@ export class FloodingSystem {
           z: 0, q: q / dt, speed: 3, width: 1, vertical: -1 });
       }
       if (s.drain > 0) d[i] -= Math.min(s.drain * dt, avail(i));
+    }
+
+    // 5) Her pumps: where the most water is that pumping can still do something about (or where they have been put).
+    // Two suctions to each in turn, then what is left over on the first of them.
+    for (const s of st) s.pumped *= 0.95;
+    this.beaten = marginUnder;
+    if (this.pumps > 0 && this.damageTime !== null && !marginUnder) {
+      let left = this.pumps * dt;
+      const can = (i: number) => holed[i] <= PUMP_SLOWS && avail(i) > 1e-6;
+      const on = this.pumpPick?.filter(can) ?? st.map((_, i) => i).filter(can).sort((a, b) => st[b].volume - st[a].volume);
+      for (const most of [PUMP_SUCTION, PUMP_MAIN - PUMP_SUCTION]) {
+        for (const i of on) {
+          const q = Math.min(left, most * dt, avail(i));
+          d[i] -= q;
+          st[i].pumped += (0.05 * q) / dt;
+          if ((left -= q) <= 0) break;
+        }
+        if (left <= 0) break;
+      }
     }
 
     // Apply simultaneously and clamp.

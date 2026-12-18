@@ -25,14 +25,15 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 export interface Arrived {
   ship: string;
-  /** Where she was bound: New York (1912), or Mudros, to embark the wounded (1916). */
-  place?: 'new-york' | 'mudros';
+  /** Where she was bound: New York (1912), or Mudros, to embark the wounded (1916). Or who came to her: Carpathia, she still afloat but doomed. */
+  place?: 'new-york' | 'mudros' | 'carpathia';
   /** She met the ice and lived (null: she missed it). The spaces opened, and those her inner skin kept dry. */
   damage: { opened: number; held: number } | null;
 }
 
 export class Arrival {
   private el = document.createElement('div');
+  private coming = 0;
   onSailOn: () => void = () => {};
   onMenu: () => void = () => {};
 
@@ -59,25 +60,31 @@ export class Arrival {
 
   /** Dark, `lightUp` while nothing can be seen (the morning set in), then the card. */
   show(a: Arrived, lightUp: (hour: number) => void) {
-    const place = a.place ?? 'new-york', { date, hour, knots } = Arrival.when(!!a.damage, place);
+    const place = a.place ?? 'new-york', rescue = place === 'carpathia';
+    const { date, hour, knots } = rescue ? { date: new Date(Date.UTC(1912, 3, 15, 4, 0)), hour: 4, knots: 0 } : Arrival.when(!!a.damage, place);
     const black = this.el.querySelector<HTMLElement>('.black')!;
     const day = `${DAYS[date.getUTCDay()]} ${date.getUTCDate()} ${place === 'mudros' ? 'November 1916' : 'April 1912'}`;
     const clock = `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`;
     const name = a.ship.replace(/^(RMS|HMHS) /, '');
-    const text = place === 'mudros'
+    const text = rescue
+      ? `She was past saving, but she stayed afloat long enough. Carpathia came up through the ice at four, 4 hours 20 minutes after the collision, and took off those still aboard and those in the boats. ${name} will not see New York: what is left is to watch her go.`
+      : place === 'mudros'
       ? !a.damage
         ? `The mine lay off her track. ${name} steamed on up the Kea Channel and across the Aegean, and dropped anchor in Mudros harbour at nightfall, ready to take aboard the wounded of the Salonika front.`
-        : `Her ports shut, the sea had no way into her beyond the spaces the mine opened, and her bulkheads held. Down by the head, she made ${knots} knots for Mudros and came in under her own steam, to the cheers of the hospital ships at anchor.`
+        : `The sea had no way into her beyond the spaces the mine opened, and her bulkheads held. Down by the head, she made ${knots} knots for Mudros and came in under her own steam, to the cheers of the hospital ships at anchor.`
       : !a.damage
       ? `The ice went by close enough to touch. ${name} steamed on through the night and the days after, took on her pilot off Sandy Hook, and was warped in to Pier 59 on the North River as she was due. Nobody ashore knew how near it had been.`
       : a.damage.held
         ? `${NUM[a.damage.opened]} of her forward spaces stood open to the sea, but her inner skin kept ${a.damage.held === 1 ? 'one more' : `${NUM[a.damage.held].toLowerCase()} more`} dry and her bulkheads held. Down by the head, she made ${knots} knots for New York and came up the Narrows under her own steam, a day and more behind her time.`
         : `${NUM[a.damage.opened]} of her forward spaces stood open to the sea, and her bulkheads held. Down by the head, she made ${knots} knots for New York and came up the Narrows under her own steam, a day and more behind her time.`;
+    // (One card at a time: with the last one still up, its buttons took the new one's place and the new one's were dead.)
+    this.hide();
     this.el.style.pointerEvents = 'auto';
     black.style.opacity = '1';
-    setTimeout(() => {
+    this.coming = window.setTimeout(() => {
       lightUp(hour);
-      this.el.insertAdjacentHTML('beforeend', `<div class="card" role="dialog" aria-labelledby="arrival-h"><small>${day} · ${clock}</small><h2 id="arrival-h">${name} arrives at ${place === 'mudros' ? 'Mudros' : 'New York'}</h2><p>${text}</p><button class="go" data-a="sail">Sail on</button><button data-a="menu">Main menu</button></div>`);
+      for (const old of this.el.querySelectorAll('.card')) old.remove();
+      this.el.insertAdjacentHTML('beforeend', `<div class="card" role="dialog" aria-labelledby="arrival-h"><small>${day} · ${clock}</small><h2 id="arrival-h">${rescue ? `Carpathia reaches ${name}` : `${name} arrives at ${place === 'mudros' ? 'Mudros' : 'New York'}`}</h2><p>${text}</p><button class="go" data-a="sail">${rescue ? 'Stay with her' : 'Sail on'}</button><button data-a="menu">Main menu</button></div>`);
       const card = this.el.querySelector<HTMLElement>('.card')!;
       card.addEventListener('click', (e) => {
         const b = (e.target as HTMLElement).closest('button');
@@ -91,9 +98,14 @@ export class Arrival {
     }, 1600);
   }
 
+  /** Put away, or called off while it is still coming. */
   hide() {
+    clearTimeout(this.coming);
+    this.el.style.pointerEvents = 'none';
+    this.el.querySelector<HTMLElement>('.black')!.style.opacity = '0';
     this.el.classList.remove('up');
-    const card = this.el.querySelector('.card');
-    setTimeout(() => card?.remove(), 1200);
+    const cards = [...this.el.querySelectorAll<HTMLElement>('.card')];
+    for (const card of cards) card.style.pointerEvents = 'none';
+    setTimeout(() => { for (const card of cards) card.remove(); }, 1200);
   }
 }

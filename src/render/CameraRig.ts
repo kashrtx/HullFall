@@ -14,6 +14,8 @@ const BLEND_TIME = 0.9;
 const FOLLOW_TIME = 0.28;
 /** Hysteresis (m) on the above/below-water switch, so waves passing the lens don't flicker it. */
 const SURFACE_HYSTERESIS = 0.35;
+/** The orbit's first view of her, from her middle (m), and how far off (m) the camera is too far to travel: it cuts. */
+const HOME = new THREE.Vector3(120, 2, 170), CUT_DISTANCE = 1000;
 
 /** What the rig needs to know about the world each frame. */
 export interface CameraWorld {
@@ -316,6 +318,37 @@ export class CameraRig {
     this.rigCam.lookAt(at);
     this.orbitOffset.subVectors(this.rigCam.position, at);
     this.touched = false;
+  }
+
+  /**
+   * She has been put back (a reset, a voyage begun): everything that follows her is on her at once, none of it left to
+   * come up from the wreck. From far off or under water the picture cuts; from close by it eases, as ever.
+   * @param ship her group where she now is, its world matrix current
+   * @param middle her followed point there
+   */
+  home(ship: THREE.Object3D, middle: THREE.Vector3) {
+    const cut = this.underwater || this.camera.position.distanceTo(middle) > CUT_DISTANCE;
+    if (this.mode === 'free') this.set('orbit');
+    this.focus.copy(middle);
+    this.focusInit = true;
+    this.focusSpring.reset();
+    this.followWas = null;
+    this.wreckWas.clear();
+    this.dolly = 0;
+    this.clearShare = 1;
+    this.touched = false;
+    this.chase.init = false;
+    this.controls.target.copy(middle);
+    const at = this.orbitOffset.copy(HOME).applyQuaternion(ship.quaternion);
+    at.y = HOME.y;
+    this.rigCam.position.copy(middle).add(at);
+    this.rigCam.lookAt(middle);
+    if (!cut) { this.blendFrom(BLEND_TIME); return; }
+    this.blend.t = 1;
+    this.camera.position.copy(this.rigCam.position);
+    this.camera.quaternion.copy(this.rigCam.quaternion);
+    this.camera.updateMatrixWorld();
+    this.underwater = false;
   }
 
   /** Go from what is on the screen now to the view of the present mode. */

@@ -18,7 +18,7 @@ export class Distress {
   observe(t: ShipTelemetry, broken: boolean, overtopping: boolean, dt: number) {
     const heel = Math.abs(t.heelDeg);
     const margin = 19 - Math.max(t.draftFwd, t.draftAft, t.draftMean + 14 * Math.sin((heel * Math.PI) / 180));
-    if (t.foundered || broken) {
+    if (t.foundered || t.beached || broken) {
       this.secondsLeft = 0;
       return (this.ordered = true);
     }

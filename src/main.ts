@@ -14,7 +14,8 @@ import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { G } from './core/math';
+import { G, rotate } from './core/math';
+import { SHORE_DEPTH, type ShipTelemetry } from './ship/ShipPhysics';
 import { WaveField, seaStateLabel } from './world/Waves';
 import { Ocean } from './world/Ocean';
 import { SinkingFx } from './render/SinkingFx';
@@ -51,15 +52,29 @@ import { Tools, TOOL_ORDER, type ToolId } from './ui/Tools';
 import { PhysicsHost } from './sim/PhysicsHost';
 import { PostFX } from './render/PostFX';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
-import { TerrainView } from './render/TerrainView';
+import { TerrainStage } from './render/TerrainView';
 import { ObstacleView } from './render/ObstacleView';
 import { WorldObjects } from './world/WorldObjects';
+import { shipStatus } from './ui/shipStatus';
 import { ShipDesigner } from './ui/ShipDesigner';
+import type { DamageVisual } from './sim/HullDamage';
 import { BERG_1912, Night1912 } from './sim/Night1912';
 import { MINE_1916, MORNING, Morning1916 } from './sim/Morning1916';
-import type { TerrainSettings } from './world/Terrain';
+import { Ground, type TerrainSettings } from './world/Terrain';
 
 const FIXED_DT = 1 / 60;
+/** How long after she is holed (s) a ship that will float is seen in to port, at the soonest. */
+const SEEN_IN = 1800;
+/** The most marks of damage a saved voyage keeps, the latest. */
+const WOUNDS_KEPT = 4000;
+/** Carpathia came up at about 04:00: 4 h 20 min (s) after the ice. */
+const RESCUE_1912 = 15600;
+/** Steps of the flooding sum a frame while the wait for Carpathia is skipped (about a second in all). */
+const SKIP_STEPS = 30;
+/** A ship that will not last till help comes is skipped to so long (s) before she goes. */
+const LAST_MINUTES = 600;
+/** This near the middle of the map (m), the waters she is in stand for a new voyage's in the menu. */
+const NEAR_START = 500;
 const MAX_DT = 0.25; // validated by the headless 1912 scenario (npm run scenario)
 /** Floating origin: rebase when the ship is this far from the origin (keeps float32 GPU/physics precision). */
 const REBASE_DISTANCE = 5000;
@@ -188,7 +203,7 @@ async function main() {
   const physMode = await host.start(new URLSearchParams(location.search).get('physics') === 'main' ? 'main' : 'worker');
   // Sea floor and land, icebergs and mines.
   await loading.step(0.24, 'Raising the land');
-  const terrain = new TerrainView(phys.ground);
+  const terrain = new TerrainStage(phys.ground);
   const obstacles = new ObstacleView(phys.obstacles, phys.ground, (x, z, t) => waves.height(x, z, t));
   await loading.step(0.26, 'Raising the land');
   const objects = new WorldObjects(phys);
@@ -254,6 +269,7 @@ async function main() {
   const resetShip = (historic = false) => {
     const o = waves.origin;
     if (o.x || o.z) shiftOrigin(-o.x, -o.z);
+    arrival.hide();   // (the last voyage's)
     ship.reset();
     objects.again();
     fleet.reset(historic);
@@ -305,7 +321,7 @@ async function main() {
     devView([40, 62, -95], [300, 4, 10]);
     panel.pane.refresh();
     voyage1912 = { cleared: null, steady: null, done: false };
-    hud.toast(`${selected.name === titanic.name ? '' : `${selected.name} in Titanic's place. `}14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots`);
+    hud.toast(`${selected.name === titanic.name ? '' : `${selected.name} in Titanic's place. `}14 April 1912, 41°46′N 50°14′W. Flat calm, no moon, 22½ knots. Let history play out, or take the wheel (A/D) or telegraphs (W/S) and change it`);
   };
   /** A blow felt through her: how hard the view shakes (m), for how long (s), and how long is left. */
   const jolt = { amp: 0, dur: 1, t: 0 }, joltOff = new THREE.Vector3();
@@ -335,10 +351,20 @@ async function main() {
     voyage1916 = { steady: null, done: false };
     devView([40, 40, -110], [300, 4, 10]);
     panel.pane.refresh();
-    hud.toast(`${selected.name === 'HMHS Britannic' ? '' : `${selected.name} in Britannic's place. `}21 November 1916, 08:10, the Kea Channel. Outward bound for Mudros at 20 knots${ports ? ', her lower-deck ports open to air the wards' : ''}`);
+    hud.toast(`${selected.name === 'HMHS Britannic' ? '' : `${selected.name} in Britannic's place. `}21 November 1916, 08:10, the Kea Channel. Outward bound for Mudros at 20 knots${ports ? ', her lower-deck ports open to air the wards' : ''}. Let history play out, or take the wheel (A/D) or telegraphs (W/S) and change it`);
   };
   morning.onEvent = (e) => {
-    if (e === 'mine') { Object.assign(jolt, { amp: 0.9, dur: 2.2, t: 2.2 }); audio.caption('[An explosion forward, starboard side]', 3); hud.toast('08:12 · A mine, against her starboard bow. Watertight doors closing: the door to boiler room 5 will not shut'); }
+    if (e === 'mine') {
+      Object.assign(jolt, { amp: 0.9, dur: 2.2, t: 2.2 });
+      if (phys.bowStrike1916) { audio.caption('[An explosion forward, starboard side]', 3); hud.toast('08:12 · A mine, against her starboard bow. Watertight doors closing: the door to boiler room 5 will not shut'); }
+      else {
+        // Taken somewhere else on her: said where (the plating that took the most of it).
+        const c = phys.damage.cells.reduce((a, b) => (b.energy > a.energy ? b : a)), x = (c.x0 + c.x1) / 2, L = titanic.lengthBP;
+        const side = c.side > 0 ? 'starboard' : 'port', where = x < 0.3 * L ? `${side} quarter` : x > 0.7 * L ? `${side} bow` : `${side} side amidships`;
+        audio.caption(`[An explosion, ${where}]`, 3);
+        hud.toast(`08:12 · A mine, against her ${where}. Watertight doors closing`);
+      }
+    }
     else if (e === 'turn') hud.toast('Captain Bartlett turns her for Kea, three miles off, to put her on the beach');
     else if(e==='boats' && selected.name==='HMHS Britannic') evacuation.prematureLaunch();
     else if(e==='stop') hud.toast('Stop both engines');
@@ -367,12 +393,28 @@ async function main() {
       panel.pane.refresh();
     });
   };
+  /** Doomed, but still afloat as Carpathia comes up: all aboard are taken off. */
+  const rescued = () => {
+    if (!voyage1912 || voyage1912.done) return;
+    voyage1912.done = true;
+    arrival.show({ ship: selected.name, damage: null, place: 'carpathia' }, (hour) => {
+      night.stop();
+      struck1912 = null;
+      sim.timeScale = 1;
+      env.settings.timeOfDay = hour; env.set({});
+      panel.pane.refresh();
+    });
+  };
   /** She has lived through it: in to New York, by the morning she would have got there. */
   const arrive = () => {
     if (!voyage1912 || voyage1912.done) return;
     voyage1912.done = true;
     const struck = voyage1912.cleared === null;
-    arrival.show({ ship: selected.name, damage: struck ? { opened: phys.opened1912().length, held: 6 - phys.opened1912().length } : null }, (hour) => {
+    // (Rammed, what is open is what the ice broke, not the wound of that night.)
+    const damage = !struck ? null : rammed()
+      ? { opened: Math.max(1, Math.min(6, phys.flooding.state.filter((c) => c.volume > 50).length)), held: 0 }
+      : { opened: phys.opened1912().length, held: 6 - phys.opened1912().length };
+    arrival.show({ ship: selected.name, damage }, (hour) => {
       night.stop();
       struck1912 = null;
       sim.timeScale = 1;
@@ -386,7 +428,65 @@ async function main() {
   // Preview without persisting conditions or changing a paused voyage.
   const conditions = () => ({ sky: { ...env.settings }, sea: { ...waves.state }, clarity: ocean.clarity.value });
   let previous: ReturnType<typeof conditions> | undefined;
+  /** The menu's look at other waters: their ground is drawn, the voyage at sea keeps its own. */
+  let watersShown = '';
+  /** The voyage under way has wrecked or hurt her: a new voyage is shown with her as built, her middle here. */
+  let afresh: THREE.Vector3 | null = null;
+  /** The liner chosen in the menu, if not the one in command. */
+  let chosen: Liner | null = null;
+  const spoiled = () => afloat && (phys.broken || phys.beachedAt !== null || phys.founderedAt !== null || phys.flooding.damageTime !== null || ship.crumple.crumpled);
+  const showShip = () => {
+    fleet.preview(chosen ?? (afresh ? selected.name as Liner : null), afresh);
+    const own = !fleet.previewing;
+    ship.pieceRoot.visible = ship.funnels.debris.visible = ship.fittings.debris.group.visible = own;
+    // (Smoke, fire and wash are the wreck's.)
+    effects.group.visible = !afresh;
+  };
+  const previewWaters = (waters: TerrainSettings['land'] | null) => {
+    if (waters === null) {
+      if (!watersShown && !afresh) return;
+      watersShown = '';
+      terrain.preview(null);
+      filmed.lookToward(null);
+      if (afresh) { afresh = null; filmed.cut(); showShip(); }
+      return;
+    }
+    const first = !afresh && spoiled();
+    if (first) {
+      const at = new THREE.Vector3();
+      ship.groupAt(titanic.lengthBP / 2).localToWorld(at.set(titanic.lengthBP / 2, 0, 0));
+      afresh = at.setY(0);
+      watersShown = '';
+      showShip();
+    }
+    if (waters === watersShown) return;
+    watersShown = waters;
+    // Looked at from under water she keeps the ground and the camera she has: no land shows from there.
+    if (!afresh && afloat && rig.underwater) {
+      watersShown = '';
+      return;
+    }
+    const { keepMap: _, ...world } = settings.data.world, here = new THREE.Vector3(), hers = phys.ground;
+    if (afresh) here.copy(afresh);
+    else ship.group.localToWorld(here.set(titanic.lengthBP / 2, 0, 0));
+    // The waters she is in, and by the middle of their map: they are on show already.
+    const same = !afresh && hers.terrain.s.land === waters && Math.hypot(here.x + hers.origin.x, here.z + hers.origin.z) < NEAR_START;
+    // A new voyage starts at the middle of the map: that place is put under her where she lies.
+    const look = same ? hers : new Ground({ ...world, land: waters }, phys.seabedDepth, { x: -here.x, z: -here.z });
+    terrain.preview(same ? null : look);
+    // Open ocean has nothing to turn to: she is filmed as she always was.
+    if (waters === 'off') {
+      // (As built, she is looked at from abeam: the orbit was the wreck's, and may be under water.)
+      filmed.lookToward(afresh ? new THREE.Vector3(0.35, 0, -1) : null);
+      if (first) filmed.cut();
+      return;
+    }
+    const port = [...look.terrain.ports].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0], bearing = THREE.MathUtils.degToRad(world.landBearing);
+    filmed.lookToward(port ? new THREE.Vector3(port.x, 0, port.z) : new THREE.Vector3(Math.cos(bearing), 0, Math.sin(bearing)));
+    if (first) filmed.cut();
+  };
   title.onConditions = choice => {
+    previewWaters(!choice ? null : typeof choice === 'string' ? 'off' : choice.waters);
     if (!choice) {
       if (previous) {
         env.set(previous.sky);
@@ -413,18 +513,20 @@ async function main() {
   menu.onChangeShip = () => title.open('new');
   // Choosing a ship shows her behind the menu, in the place of the one in command (see Fleet.preview).
   title.onPreview = (name) => {
-    fleet.preview(name);
-    const own = !fleet.previewing;
-    ship.pieceRoot.visible = ship.funnels.debris.visible = ship.fittings.debris.group.visible = own;
+    chosen = name;
+    showShip();
   };
+  /** Holed on the night of 1912 by running into the ice, not along it: the wound of that night is not hers. */
+  const rammed = () => phys.obstacles.struck1912 === null && phys.flooding.damageTime !== null;
   night.onEvent = (e) => {
     if (e === 'struck') struck1912 = sim.simTime;
     if (e === 'missed' && voyage1912) voyage1912.cleared = sim.simTime;
     if (e === 'sighted') { shipSounds.gong(3, 1.1); hud.toast('23:39 · Crow\'s nest: three bells. “Iceberg, right ahead!”'); }
     else if (e === 'order') { shipSounds.gong(2, 0.92); hud.toast('Bridge: “Hard a-starboard!” (her head goes to port)'); }
     else if (e === 'port') hud.toast('“Hard a-port!” to swing her stern clear of it');
-    else if (e === 'struck') { shipSounds.gong(3, 1.6); audio.caption('[Alarm bell — watertight doors closing]', 2.5); hud.toast('23:40 · The ice takes her along the starboard bow. Watertight doors closing'); }
+    else if (e === 'struck') { shipSounds.gong(3, 1.6); audio.caption('[Alarm bell — watertight doors closing]', 2.5); hud.toast(rammed() ? '23:40 · She has run into it. Watertight doors closing' : '23:40 · The ice takes her along the starboard bow. Watertight doors closing'); }
     else if (e === 'missed') hud.toast('She has cleared it. Well steered: no sinking tonight');
+    else if (rammed()) hud.toast('She took it on her bow. If her bulkheads hold she can limp in to New York: speed up time to see');
     else if (selected.name === titanic.name) hud.toast('Six compartments are open to the sea: she has about 2 h 40 min. Speed up time under Simulation');
     else {
       const open = phys.opened1912().length, held = 6 - open;
@@ -432,7 +534,7 @@ async function main() {
     }
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); sim.timeScale = 1; resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
@@ -621,7 +723,13 @@ async function main() {
   window.addEventListener('keydown', onGesture);
   checkSound();
   const sinkingFx = new SinkingFx(ship, effects, waves);
-  ship.onReset.push(() => { mud.reset(); effects.reset(); sinkingFx.reset(); guide.reset(); rig.touched = false; });
+  ship.onReset.push(() => {
+    mud.reset(); effects.reset(); sinkingFx.reset(); guide.reset();
+    // (Where she has been put is not in her world matrices until they are asked for: read before, they were the wreck's,
+    // and the scenarios' camera was set by them. A second press was needed to find her.)
+    ship.group.updateWorldMatrix(true, false);
+    rig.home(ship.group, ship.group.localToWorld(new THREE.Vector3(titanic.lengthBP / 2, 12, 0)));
+  });
   // The funnels coming down: no smoke from a fallen one, white water where it hits the sea.
   effects.funnelGone = ship.funnels.down;
   ship.funnels.surface = (x, z) => waves.height(x, z, host.renderTime());
@@ -663,6 +771,16 @@ async function main() {
   });
   phys.damage.onVisual.push(event => {
     if (event.type === 'reset') music.resetIncident();
+  });
+  // What has been done to her to be seen, for a saved voyage. (Crushing is the crumple field's, saved as that. The state
+  // has the holes and the water: put back from it alone she went on sinking without a mark on her.)
+  const wounds: DamageVisual[] = [];
+  phys.damage.onVisual.push(v => {
+    if (v.type === 'reset') wounds.length = 0;
+    else if (v.type !== 'crush') {
+      wounds.push(v);
+      if (wounds.length > WOUNDS_KEPT) wounds.splice(0, wounds.length - WOUNDS_KEPT);
+    }
   });
   evacuation.onOrder = ordered => {
     hud.toast(ordered ? 'Captain’s orders · Stop engines. Abandon ship. Lower boats when stopped.' : 'Flooding contained · Stand down');
@@ -941,10 +1059,15 @@ async function main() {
 
   // ---------- Input ----------
   const held = new Set<Action>();
+  /** The keys let go of: a wheel they were holding over springs back to midships. (One set on the bridge stays.) */
+  const dropKeys = () => {
+    if (held.has('helmPort') || held.has('helmStbd')) bridge.setHelm(0);
+    held.clear();
+  };
   // The simulation pauses while the settings menu is open, and resumes as it was.
   let pausedBeforeMenu = false;
   menu.onOpenChange = (open) => {
-    if (open) { pausedBeforeMenu = sim.paused; sim.paused = true; held.clear(); shipSounds.whistle.set(false); }
+    if (open) { pausedBeforeMenu = sim.paused; sim.paused = true; dropKeys(); shipSounds.whistle.set(false); }
     else sim.paused = pausedBeforeMenu;
     panel.pane.refresh();
   };
@@ -954,7 +1077,9 @@ async function main() {
     music.show('main', open);
     if (open) {
       keepVoyage();
-      held.clear(); shipSounds.whistle.set(false);
+      arrival.hide();   // (however the menu was come to)
+      shipCard.show(null);
+      dropKeys(); shipSounds.whistle.set(false);
       toolsUi.select('none');
       if (afloat) { pausedBeforeTitle = sim.paused; sim.paused = true; }
       filmed.begin(afloat ? rig.offset() : null);
@@ -974,8 +1099,15 @@ async function main() {
     panel.pane.refresh();
   };
   // ---------- The voyage: kept between visits, carried on, or begun again ----------
+  /** The scenario at sea now, by name, until it has ended. */
+  const scenarioUnderWay = (): string | null => {
+    if (phys.founderedAt !== null || phys.broken) return null;
+    if (voyage1912 && !voyage1912.done) return 'the night of 1912';
+    return voyage1916 && !voyage1916.done ? 'the morning of 1916' : null;
+  };
   /** Everything Continue needs to take up where she is now (see Voyage). */
   const captureVoyage = (): SavedVoyage => {
+    const scenarioOn = () => scenarioUnderWay() !== null;
     const t = phys.telemetry(sim.simTime);
     return {
       v: 1, savedAt: Date.now(), ship: selected.name as Liner, portsOpen: !!selected.portsOpen, mode: voyageMode,
@@ -983,17 +1115,63 @@ async function main() {
       origin: { x: waves.origin.x, z: waves.origin.z }, timeOfDay: env.settings.timeOfDay, dayOfYear: env.settings.dayOfYear,
       seabedDepth: phys.seabedDepth, state: { ...captureState(phys, true, true), simTime: sim.simTime },
       obstacles: phys.obstacles.specs.map((o) => ({ ...o })),
+      crush: ship.crumple.save(), wounds: wounds.slice(),
+      scenario: scenarioOn() ? {
+        cleared: voyage1912?.cleared != null ? sim.simTime - voyage1912.cleared : null,
+        night: night.save(sim.simTime), morning: morning.save(sim.simTime),
+      } : null,
       summary: { pieces: t.pieces, floodT: t.floodT, speedKn: t.speedKn, sinking: phys.flooding.damageTime !== null },
     };
   };
   let savedVoyageAt = 0;
   const keepVoyage = () => { if (afloat && !previous && !designing && !preparing) { saveVoyage(captureVoyage()); savedVoyageAt = performance.now(); } };
   window.addEventListener('pagehide', keepVoyage);
+  /** Whether a saved ship was left lodged in the land. (A wreck on the sea floor is not.) */
+  const ashore = (v: SavedVoyage) => {
+    if (v.mode !== 'sandbox' || v.state.ship.founderedAt !== null) return false;
+    if (v.state.ship.beachedAt != null) return true;
+    if (settings.data.world.land === 'off') return false;
+    const { keepMap: _, ...world } = settings.data.world, ground = new Ground(world, v.seabedDepth, v.origin);
+    const L = titanic.lengthBP, cuts = [0, ...v.state.brks.map((b) => b.x).sort((a, b) => a - b), L];
+    return v.state.segs.some(({ pos, rot, massProps }) => {
+      let k = 1;
+      while (k < cuts.length - 1 && massProps.com.x > cuts[k]) k++;
+      for (let i = 0; i <= 20; i++) {
+        const x = cuts[k - 1] + ((cuts[k] - cuts[k - 1]) * i) / 20;
+        for (const [y, z] of [[0, 0], [2, 8], [2, -8], [18, 8], [18, -8]]) {
+          const p = rotate(rot, { x, y, z }), bed = ground.at(p.x + pos.x, p.z + pos.z);
+          if (bed > -SHORE_DEPTH && p.y + pos.y < bed + 0.5) return true;
+        }
+      }
+      return false;
+    });
+  };
+  /** The voyage at sea has ended on the land. */
+  const lodged = () => voyageMode === 'sandbox' && phys.founderedAt === null && (phys.beachedAt !== null || (phys.broken && ashore(captureVoyage())));
+  /** Not back into the hillside: whole again, at the start of the same waters. */
+  const backWhole = (name: string) => {
+    sim.timeScale = 1;
+    resetShip();
+    sim.follow = 'auto';
+    hud.toast(`${name} had run ashore: whole again, back at the start of these waters`);
+  };
   /** A saved voyage put back: the world she was in, the hour, where she lay and every scar she had. */
-  const resumeVoyage = (v: SavedVoyage) => {
+  /** The scenario a saved voyage was in, by name. (A save from before that was kept: the one whose world it is, if she is holed.) */
+  const scenarioSaved = (v: SavedVoyage): string | null => {
+    if (v.mode === 'sandbox' || v.state.ship.founderedAt !== null || v.state.brks.length) return null;
+    if (v.scenario === null || (v.scenario === undefined && v.state.flood.damageTime === null)) return null;
+    return v.mode === '1912' ? 'the night of 1912' : 'the morning of 1916';
+  };
+  const resumeVoyage = (v: SavedVoyage, free = false) => {
+    const scenario = !free && scenarioSaved(v) !== null, kept = v.scenario;
     stopScenarios();
     if (v.mode === '1912' || v.mode === '1916') historicalWorld(v.mode, v.seabedDepth); else restoreWorld();
     phys.seabedDepth = v.seabedDepth;
+    if (ashore(v)) {
+      env.settings.timeOfDay = v.timeOfDay; env.settings.dayOfYear = v.dayOfYear; env.set({});
+      backWhole(v.ship);
+      return;
+    }
     // The map where she was (her pose is kept relative to it).
     const o = waves.origin;
     if (v.origin.x !== o.x || v.origin.z !== o.z) shiftOrigin(v.origin.x - o.x, v.origin.z - o.z);
@@ -1003,12 +1181,27 @@ async function main() {
     const moved = (t: number | null) => (t === null ? null : t + shift);
     st.flood = { ...st.flood, damageTime: moved(st.flood.damageTime) };
     st.brks = st.brks.map((b) => ({ ...b, separatedAt: moved(b.separatedAt), freedAt: moved(b.freedAt) }));
-    st.ship = { ...st.ship, founderedAt: moved(st.ship.founderedAt) };
+    st.ship = { ...st.ship, founderedAt: moved(st.ship.founderedAt), verdict: st.ship.verdict ? { ...st.ship.verdict, at: st.ship.verdict.at + shift } : null };
+    if (st.obstacles?.met) st.obstacles = { ...st.obstacles, met: { ...st.obstacles.met, struck: moved(st.obstacles.met.struck) } };
     st.simTime = sim.simTime;
     // (Her breaking again as she is put back is no news: no toasts, no groans.)
     const told = phys.onBreak.splice(0);
-    try { phys.restoreVoyage(v.state as unknown as ShipStateMsg, v.obstacles); } finally { phys.onBreak.push(...told); }
+    try { phys.restoreVoyage(v.state as unknown as ShipStateMsg, v.obstacles, v.crush); } finally { phys.onBreak.push(...told); }
+    if (v.crush) ship.crumple.load(v.crush);
+    for (const wound of v.wounds ?? []) for (const f of phys.damage.onVisual) f(wound);
     evacuation.reset(v.evacuation);
+    // Holed, that night or morning is still to be lived through: the same endings as if it had not been left.
+    // (Or left, if that was chosen: then she only sails on.)
+    if (scenario) {
+      if (v.mode === '1912') {
+        voyage1912 = { cleared: kept?.cleared != null ? sim.simTime - kept.cleared : null, steady: null, done: false };
+        struck1912 = st.flood.damageTime;
+        if (kept?.night) night.resume(kept.night, sim.simTime);
+      } else {
+        voyage1916 = { steady: null, done: false };
+        if (kept?.morning) morning.resume(kept.morning, sim.simTime);
+      }
+    }
     ship.forgetMotion();
     sim.follow = 'auto';
     hud.toast(`${v.ship}: the voyage goes on`);
@@ -1019,6 +1212,7 @@ async function main() {
     const water = (t: number) => (t > 50 ? ` · ${Math.round(t).toLocaleString()} t of water in her` : '');
     if (afloat) {
       const t = phys.telemetry(sim.simTime);
+      if (lodged()) return { what: 'Continue', detail: `The ${selected.name} is wrecked ashore · sail again from the start of these waters, whole` };
       return { what: 'Continue', detail: `Back aboard the ${selected.name}${pieces(t.pieces)}${water(t.floodT)}` };
     }
     const v = loadVoyage();
@@ -1030,7 +1224,7 @@ async function main() {
   let pausedBeforeTour = false;
   tutorial.onOpenChange = (open) => {
     if (open) {
-      pausedBeforeTour = sim.paused; sim.paused = true; held.clear();
+      pausedBeforeTour = sim.paused; sim.paused = true; dropKeys();
       // Everything it points at on screen (the helm panel is often folded away).
       allHidden = false;
       const ui = settings.data.interface;
@@ -1041,12 +1235,28 @@ async function main() {
   };
   const tourSoon = () => setTimeout(() => { if (!title.isOpen && !menu.isOpen && !designing) tutorial.start(); }, 1100);
   title.onTutorial = tourSoon;
-  title.onContinue = () => {
-    if (afloat) return;   // (the voyage at sea now: closing the menu carries on with it)
+  title.scenario = () => {
+    if (afloat) return scenarioUnderWay();
+    const v = loadVoyage();
+    return v && scenarioSaved(v);
+  };
+  title.onContinue = (pressed, free) => {
+    if (afloat) {
+      if (free) { stopScenarios(); struck1912 = null; hud.toast('The scenario is left: she sails on'); }
+      // The voyage at sea now: closing the menu carries on with it. Unless it has ended on the land, and Continue was
+      // pressed (Esc only goes back to look at her).
+      if (pressed && lodged()) { backWhole(selected.name); pausedBeforeTitle = false; }
+      return;
+    }
     const v = loadVoyage();
     if (!v) return;
-    if (v.ship !== selected.name || v.portsOpen !== !!selected.portsOpen) { changeShip(v.ship, v.portsOpen, 'continue'); return; }
-    resumeVoyage(v);
+    if (v.ship !== selected.name || v.portsOpen !== !!selected.portsOpen) {
+      // (Her ship takes a load: the choice goes with the save.)
+      if (free) saveVoyage({ ...v, scenario: null });
+      changeShip(v.ship, v.portsOpen, 'continue');
+      return;
+    }
+    resumeVoyage(v, free);
   };
   title.onNewVoyage = (o) => {
     stopScenarios();
@@ -1059,7 +1269,11 @@ async function main() {
     panel.persist();
     if (o.ship !== selected.name || o.portsOpen !== !!selected.portsOpen) { changeShip(o.ship, o.portsOpen, 'sail'); return; }
     fleet.preview(null);
+    sim.timeScale = 1;
     resetShip();
+    // (The physics lays its ground a moment after the settings change: the old waters are not shown again meanwhile.)
+    const { keepMap: _, ...world } = settings.data.world;
+    terrain.arrive(new Ground(world, phys.seabedDepth, phys.ground.origin));
     sim.paused = false;
     panel.pane.refresh();
   };
@@ -1135,10 +1349,12 @@ async function main() {
   window.addEventListener('keyup', (e) => {
     const a = settings.actionFor(e.code);
     if (!a) return;
-    held.delete(a);
+    const wasHeld = held.delete(a);
+    // Let go of, the wheel springs back and she steadies on where she points. (With the other key still down, it's that one's.)
+    if (wasHeld && (a === 'helmPort' || a === 'helmStbd') && !held.has('helmPort') && !held.has('helmStbd')) bridge.setHelm(0);
     if (a === 'whistle') shipSounds.whistle.set(false);
   });
-  window.addEventListener('blur', () => { held.clear(); shipSounds.whistle.set(false); });
+  window.addEventListener('blur', () => { dropKeys(); shipSounds.whistle.set(false); });
   // Keep the canvas matched to the window. A minimised or zero-size window (or a tab opened in
   // the background) has no size: skip drawing rather than ask WebGPU for an empty swap chain,
   // and resize as soon as it has a size again.
@@ -1187,12 +1403,59 @@ async function main() {
   // On whichever piece now holds that part of the ship.
   const toWorld = (x: number, y: number, z: number) => ship.groupAt(x).localToWorld(new THREE.Vector3(x, y, z));
   const groundY = (x: number, z: number) => phys.groundY(x, z);
+  // (The menu's camera keeps out of the ground it is being shown.)
+  const cameraGround = (x: number, z: number) => (watersShown ? terrain.showing.at(x, z) : groundY(x, z));
   const camFwd = new THREE.Vector3(), camUp = new THREE.Vector3(), shipFwd = new THREE.Vector3();
   const otherFwd = new THREE.Vector3(), otherUp = new THREE.Vector3();
   const pieceMids: THREE.Vector3[] = [];
   const wrecks: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[] = [];
   /** The piece the auto camera is on (by its group), or null when framing the whole wreck site. */
   let autoFollow: THREE.Object3D | null = null;
+  // Doomed, no one need watch hours of it: on to Carpathia if she lasts till then, else to her last ten minutes. The
+  // same sum carries her there.
+  let skipping = false;
+  const skipTo = (t: ShipTelemetry): { secs: number; help: boolean } | null => {
+    const v = phys.verdict, trip = voyage1912 ?? voyage1916;
+    if (!trip || trip.done || !v || v.floats || t.foundered || t.broken || t.beached || t.sinceDamage === null || t.sinceDamage <= 150) return null;
+    const left = v.at + v.secs - sim.simTime;
+    if (voyage1912 && t.sinceDamage < RESCUE_1912 && t.sinceDamage + left >= RESCUE_1912) return { secs: RESCUE_1912 - t.sinceDamage + 5, help: true };
+    return left > 1.5 * LAST_MINUTES ? { secs: left - LAST_MINUTES, help: false } : null;
+  };
+  const skipLabel = (t: ShipTelemetry) => {
+    if (skipping) return 'Skipping ahead…';
+    const to = skipTo(t);
+    return to && (to.help ? '▸▸ Skip to Carpathia (04:00)' : '▸▸ Skip to her last 10 minutes');
+  };
+  hud.onSkip = () => {
+    const t = phys.telemetry(sim.simTime);
+    const to = skipTo(t);
+    if (skipping || !to) return;
+    const look = phys.lookAhead(sim.simTime), secs = to.secs, trip = voyage1912 ?? voyage1916, wasPaused = sim.paused;
+    skipping = true;
+    sim.paused = true;
+    const go = () => {
+      const got = (voyage1912 ?? voyage1916) === trip && !phys.broken ? look.toward(secs, SKIP_STEPS) : 'left';
+      if (got === null) { requestAnimationFrame(go); return; }
+      skipping = false;
+      sim.paused = wasPaused;
+      if (got === 'lost') { hud.toast('She goes sooner than that: not skipped'); return; }
+      if (got === 'left') return;
+      night.stop();
+      if (struck1912 !== null) struck1912 -= got.secs;
+      phys.jumpAhead(got);
+      ship.forgetMotion();
+      sim.timeScale = 1;
+      panel.pane.refresh();
+    };
+    requestAnimationFrame(go);
+  };
+  /** Her state for the panel. On the night of 1912, if she is sinking, whether help comes first. */
+  const statusLine = (t: ShipTelemetry) => {
+    const s = shipStatus(ship, t, sim.simTime), v = phys.verdict;
+    if (voyage1912 && !voyage1912.done && v && !v.floats && !t.foundered && !t.broken && t.sinceDamage !== null
+      && t.sinceDamage + Math.max(0, v.at + v.secs - sim.simTime) >= RESCUE_1912) s.text += ' · help in time';
+    return s;
+  };
 
   // Behind the loading screen: light the scene (sky, reflections), then draw it as it will look with the
   // cutaway on and with her in pieces, so neither has to build shaders or buffers when it happens.
@@ -1354,7 +1617,8 @@ async function main() {
     guard('thrown', () => tools?.updateThrown(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
     ocean.followCrush(ship.crumple, ship.damageView);
-    ocean.setHullPose(pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
+    const asBuilt = fleet.previewedAfresh;
+    ocean.setHullPose(asBuilt ? [{ m: asBuilt.matrixWorld, xa: -10, xb: titanic.lengthBP + 10 }] : pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
 
     // Camera: follows the ship, or the chosen piece once she has broken.
     let followed: THREE.Object3D = ship.group;
@@ -1397,11 +1661,12 @@ async function main() {
       pc.g.localToWorld(pieceMids[i].set((pc.xa + pc.xb) / 2, 12, 0));
       wrecks.push({ g: pc.g, at: pieceMids[i], radius: (pc.xb - pc.xa) / 2 });
     });
+    if (afresh) focus.set(afresh.x, 12, afresh.z);
     rig.update(frameDt, followed, focus, {
       wrecks,
       surface: (x, z) => waves.height(x, z, renderT),
       canDive: sim.underwater,
-      ground: groundY,
+      ground: cameraGround,
       hs: waves.state.significantHeight,
       solids: fleet.ships.flatMap((o) => o.pieceRefs().map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb }))),
     });
@@ -1427,7 +1692,9 @@ async function main() {
       mainCameraAbove.value = rig.underwater ? 0 : 1;
     }
     ocean.stepSim(simAdvance, renderT);
-    ocean.update(camera.position.x, camera.position.z, renderT, phys.ground.terrain.ports);
+    const shown = terrain.showing;
+    ocean.update(camera.position.x, camera.position.z, renderT, shown === phys.ground ? phys.ground.terrain.ports
+      : shown.terrain.ports.map((p) => ({ ...p, x: p.x - shown.origin.x + waves.origin.x, z: p.z - shown.origin.z + waves.origin.z })));
     ship.cutaway.update();
     ship.damageView.update();
     ship.cull(camera.position, rig.underwater, (scene.fog as THREE.Fog | null)?.far ?? 1e9, ocean.clarity.value, lodPx);
@@ -1437,7 +1704,7 @@ async function main() {
     if (performance.now() - savedVoyageAt > 10000) keepVoyage();
     toolsUi.update();
     obstacles.update(renderT, env.hemi.color, env.hemi.intensity, env.sun.color, env.sun.intensity * Math.max(0, env.keyDir.y), rig.underwater, env.night);
-    ocean.surf.value = settings.data.world.land !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
+    ocean.surf.value = (watersShown || settings.data.world.land) !== 'off' || phys.obstacles.bergs.length ? 1 : 0;
     mud.update(phys);
     for (const npc of fleet.ships) mud.update(npc.phys, phys.ground);
     const drag = phys.groundDrag;
@@ -1606,22 +1873,26 @@ async function main() {
     }
     lastFrameAt = now;
     stats.renderScale = dynRes.scale;
-    music.update(voyageMode !== 'sandbox', evacuation.evacuationOrdered || tel.foundered || phys.broken,
+    music.update(voyageMode !== 'sandbox', evacuation.evacuationOrdered || tel.foundered || tel.beached || phys.broken,
       env.settings.rain, env.settings.visibilityKm, env.settings.windSpeed, waves.state.significantHeight, tel.inflowTps,
-      !phys.broken && !tel.foundered && closingHazard(phys, tel.draftMean));
+      !phys.broken && !tel.foundered && !tel.beached && closingHazard(phys, tel.draftMean));
     // The morning of 1916 lived through (the mine missed, or the sea no longer gaining on her): in to Mudros.
     if (voyage1916 && !voyage1916.done && !tel.foundered && !phys.broken) {
       if (!morning.running && morning.blast === null && phys.flooding.damageTime === null && !phys.obstacles.mines.some((m) => m.spec.historic)) arrive1916();
-      else if (tel.sinceDamage !== null && tel.sinceDamage > 1800 && tel.inflowTps < 0.05) {
+      else if (phys.verdict?.floats && tel.sinceDamage !== null && tel.sinceDamage > SEEN_IN) {
         voyage1916.steady ??= sim.simTime;
         if (sim.simTime - voyage1916.steady > 300) arrive1916();
       } else voyage1916.steady = null;
     }
     // The night of 1912 lived through: a minute after she clears the ice, or once the sea has stopped gaining on her
-    // (half an hour or more after it struck, the water steady for five minutes), she is seen in to New York.
+    // (half an hour or more after it struck, the sum saying for five minutes that she will float: never because the
+    // water is quiet for the moment, going over from one bulkhead to the next), she is seen in to New York.
     if (voyage1912 && !voyage1912.done && !tel.foundered && !phys.broken) {
+      // (Holed after all, she has not cleared it: she has to live through it.)
+      if (phys.flooding.damageTime !== null) voyage1912.cleared = null;
       if (voyage1912.cleared !== null) { if (sim.simTime - voyage1912.cleared > 60) arrive(); }
-      else if (tel.sinceDamage !== null && tel.sinceDamage > 1800 && tel.inflowTps < 0.05) {
+      else if (phys.verdict?.floats === false && tel.sinceDamage !== null && tel.sinceDamage >= RESCUE_1912) rescued();
+      else if (phys.verdict?.floats && tel.sinceDamage !== null && tel.sinceDamage > SEEN_IN) {
         voyage1912.steady ??= sim.simTime;
         if (sim.simTime - voyage1912.steady > 300) arrive();
       } else voyage1912.steady = null;
@@ -1648,7 +1919,7 @@ async function main() {
       const clock = `${String(Math.floor(tod)).padStart(2, '0')}:${String(Math.floor((tod % 1) * 60)).padStart(2, '0')}`;
       const hs = waves.state.significantHeight;
       hud.update(tel, {
-        lat, lon, clock, timeScale: sim.timeScale,
+        status: statusLine(tel), skip: skipLabel(tel), lat, lon, clock, timeScale: sim.timeScale,
         sea: `${seaStateLabel(hs)}${hs > 0 ? ` (${hs.toFixed(1)} m)` : ''}`,
         wind: env.settings.windSpeed > 0.2 ? `${(env.settings.windSpeed / 0.514444).toFixed(0)} kn from ${env.settings.windFromDeg.toFixed(0).padStart(3, '0')}°` : 'Calm',
         camera: CAMERA_LABELS[rig.mode],

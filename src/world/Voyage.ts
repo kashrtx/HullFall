@@ -1,5 +1,8 @@
 import type { ShipStateMsg } from '../sim/ShipState';
 import type { ObstacleSpec } from '../sim/Obstacles';
+import type { DamageVisual } from '../sim/HullDamage';
+import type { Watch1912 } from '../sim/Night1912';
+import type { Watch1916 } from '../sim/Morning1916';
 import type { Liner } from '../ship/titanic/particulars';
 
 /**
@@ -28,6 +31,14 @@ export interface SavedVoyage {
   seabedDepth: number;
   state: Omit<ShipStateMsg, 'type' | 'ack' | 'stepMs' | 'events'> & { simTime: number };
   obstacles: ObstacleSpec[];
+  /**
+   * The night of 1912 or the morning of 1916 as far as it had got, to go on with or to leave; null: none was on.
+   * `cleared`: seconds since she cleared the ice.
+   */
+  scenario?: { cleared: number | null; night: Watch1912 | null; morning: Watch1916 | null } | null;
+  /** How she has been crushed out of shape, and what was torn, holed, scraped and burnt on her, to be seen again. */
+  crush?: { at: number[]; by: number[] };
+  wounds?: DamageVisual[];
   /** For the menu: a line about how she is. */
   summary: { pieces: number; floodT: number; speedKn: number; sinking: boolean };
 }

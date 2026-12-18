@@ -128,7 +128,10 @@ export interface NewVoyage {
 export class MainMenu {
   readonly el = document.createElement('div');
   /** Carry on with the voyage (the one at sea now, or the one saved). */
-  onContinue: () => void = () => {};
+  /** @param chosen the button was pressed (not Esc back out of the menu) */
+  onContinue: (chosen: boolean, free?: boolean) => void = () => {};
+  /** The scenario Continue would go on with (else null): then it can be gone on from without, too. */
+  scenario: () => string | null = () => null;
   onNewVoyage: (o: NewVoyage) => void = () => {};
   /** Show a ship behind the menu (null: the one in command now). Called with the screen dipped to black. */
   onConditions: (choice: NewVoyage | "1912" | "1916" | null) => void = () => {};
@@ -185,6 +188,7 @@ export class MainMenu {
       <div class="col"><h1 aria-label="Hullfall">${name}</h1>
       <nav class="list">
         <button class="primary" data-a="continue">Continue<small></small></button>
+        <button data-a="continue-free" hidden>Continue without the scenario<small>Same ship, same spot and damage: no script, no endings</small></button>
         <button data-a="new">New voyage<small>Choose a ship, the waters and the weather</small></button>
         <button data-a="1912">The night of 1912<small>One minute before the iceberg</small></button>
         <button data-a="1916">The morning of 1916<small>Britannic and the mine in the Kea Channel</small></button>
@@ -234,7 +238,8 @@ export class MainMenu {
       if (g && v !== undefined) { this.pick(g, v); return; }
       switch (b.dataset.a) {
         // (Before closing: the voyage is put back first, and the traffic then placed round her.)
-        case 'continue': this.onContinue(); this.close(); break;
+        case 'continue': this.onContinue(true); this.close(); break;
+        case 'continue-free': this.onContinue(true, true); this.close(); break;
         case 'new': this.page('new'); break;
         case 'sail': this.onConditions(null); this.onNewVoyage({ ...this.choice }); this.close(); break;
         case '1912': this.era = '1912'; this.page('night'); break;
@@ -316,7 +321,7 @@ export class MainMenu {
   /** Esc: from a page back to the list; from there back to the voyage, if there is one. */
   back() {
     if (!this.gfx.hidden || !this.fresh.hidden || !this.night.hidden) this.page('list');
-    else if (this.continuing()) { this.onContinue(); this.close(); }
+    else if (this.continuing()) { this.onContinue(false); this.close(); }
   }
 
   setVeil(k: number) { this.veil.style.opacity = k.toFixed(3); }
@@ -324,7 +329,10 @@ export class MainMenu {
   private refreshList() {
     const c = this.continuing(), btn = this.list.querySelector<HTMLElement>('[data-a=continue]')!, fresh = this.list.querySelector<HTMLElement>('[data-a=new]')!;
     btn.hidden = !c;
-    if (c) { btn.firstChild!.textContent = c.what; btn.querySelector('small')!.textContent = c.detail; }
+    // (A scenario under way: asked, with it or without.)
+    const under = c && this.scenario();
+    this.list.querySelector<HTMLElement>('[data-a=continue-free]')!.hidden = !under;
+    if (c) { btn.firstChild!.textContent = under ? `Continue ${under}` : c.what; btn.querySelector('small')!.textContent = c.detail; }
     // With nothing to continue, the new voyage is the big way in.
     fresh.classList.toggle('primary', !c);
   }
@@ -367,7 +375,7 @@ export class MainMenu {
     else if (group === 'waters') c.waters = v as NewVoyage['waters'];
     else if (group === 'weather') c.weather = v as NewVoyage['weather'];
     else if (group === 'time') c.time = Number(v);
-    if (group === 'weather' || group === 'time') this.onConditions(c);
+    if (group === 'waters' || group === 'weather' || group === 'time') this.onConditions(c);
     this.syncNew();
   }
 

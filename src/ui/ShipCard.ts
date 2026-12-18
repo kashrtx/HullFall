@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import type { ShipEntity } from '../ship/ShipEntity';
 import { sceneNdc } from '../render/LensWarp';
 import { settings } from './Settings';
+import { shipStatus, STRAINED } from './shipStatus';
 
 const CSS = `
 #shipcard { position: fixed; z-index: 6; width: 236px; padding: 9px 12px 10px; font-size: 12px; line-height: 1.42; pointer-events: auto; display: none;
@@ -28,11 +29,6 @@ const CSS = `
 
 /** 0 … 1 from bad to good, as a colour: red, amber, green. */
 const tint = (v: number) => `hsl(${Math.round(120 * Math.max(0, Math.min(1, v)) ** 1.3)}, 70%, 48%)`;
-const fmtTime = (s: number) => {
-  if (!isFinite(s)) return '—';
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${h} h ${String(m).padStart(2, '0')} min` : m > 0 ? `${m} min` : `${Math.max(1, Math.floor(s))} s`;
-};
 
 /**
  * Click a ship (any of them, hers too) with no tool in hand: a card over her says how she is, at a glance (her
@@ -129,22 +125,22 @@ export class ShipCard {
     const funnels = s.funnels.standing('funnel');
     // Open to the sea: if all of those compartments filled, would it be more than she can carry? (So she floats with
     // two of them full, and not with five forward.) Then about how long, at the rate it comes in now.
-    const comps = ph.flooding.comps, st = ph.flooding.state;
-    let open = 0, room = 0;
-    st.forEach((c, i) => { if (c.volume > 50) { open++; room += comps[i].capacity; } });
-    const fatal = (room * 1.025) > reserve;
-    const ttl = fatal && t.inflowTps > 0.05 ? Math.max(0, reserve - t.floodT) / t.inflowTps : Infinity;
-    const whole = Math.max(0, Math.min(fatal ? buoy * 0.6 : buoy, 0.35 + 0.65 * plating, girder + 0.15 * (1 - girder) * +!t.broken));
-    const state = t.foundered ? 'Foundered' : t.broken ? `Broken in ${t.pieces > 2 ? t.pieces + ' pieces' : 'two'}` : ttl < Infinity ? `Sinking · afloat perhaps ${fmtTime(ttl)} more` : t.inflowTps > 0.05 ? 'Flooding, but she should float'
-      : leak > 0.05 ? 'Holed, but holding' : t.floodT > 1 ? 'Water in her, steady' : whole > 0.98 ? 'Sound' : 'Damaged';
+    const st = ph.flooding.state;
+    let open = 0;
+    for (const c of st) if (c.volume > 50) open++;
+    // (The same sum the game goes by: her flooding run on ahead of the clock, see sim/Prognosis.)
+    const v = ph.verdict, fatal = !!v && !v.floats && !t.beached;
+    const sound = t.broken || t.beached ? 0 : 1 - Math.max(0, Math.min(1, (t.girderUtil - STRAINED) / (1 - STRAINED)));
+    const whole = Math.max(0, Math.min(fatal ? buoy * 0.6 : buoy, 0.35 + 0.65 * plating, sound));
+    const status = shipStatus(s, t, this.simTime());
     const u = settings.data.interface.units;
     const tons = (x: number) => (u === 'imperial' ? `${(x / 1.016047).toFixed(0)} tons` : `${x.toFixed(0)} t`);
     const bar = (k: string, v: number, txt = `${Math.round(v * 100)}%`) => `<div class="bar"><div class="k"><span>${k}</span><b>${txt}</b></div><div class="t"><i style="width:${(v * 100).toFixed(1)}%;background:${tint(v)}"></i></div></div>`;
     const row = (k: string, v: string, warn = false) => `<div class="row${warn ? ' warn' : ''}"><span>${k}</span><b>${v}</b></div>`;
-    this.el.innerHTML = `<button class="x" title="Close (Esc)">×</button><h3>${ph.p.name}</h3><div class="state${ttl < Infinity || t.broken || t.foundered ? ' bad' : ''}">${state}</div>`
+    this.el.innerHTML = `<button class="x" title="Close (Esc)">×</button><h3>${ph.p.name}</h3><div class="state${status.level === 'lost' ? ' bad' : ''}">${status.text}</div>`
       + bar('Integrity', whole) + bar('Buoyancy left', buoy) + bar('Plating', plating, leak > 0.01 ? `${leak.toFixed(1)} m² open` : 'Whole') + bar('Hull girder', girder, t.broken ? 'Broken' : `${Math.round(t.girderUtil * 100)}% loaded`)
       + `<div class="grp">${row('Speed', `${t.speedKn.toFixed(1)} kn`)}${row('Heel', `${Math.abs(t.heelDeg).toFixed(1)}°`, Math.abs(t.heelDeg) > 10)}${row('Trim', `${Math.abs(t.trimDeg).toFixed(1)}° by the ${t.trimDeg >= 0 ? 'bow' : 'stern'}`, Math.abs(t.trimDeg) > 3)}`
-      + `${row('Floodwater', tons(t.floodT), t.floodT > 1)}${row('Inflow', `${t.inflowTps.toFixed(1)} t/s`, t.inflowTps > 0.05)}${row('Compartments open', `${open} of ${ph.flooding.state.length}`, open > 4)}`
+      + `${row('Floodwater', tons(t.floodT), t.floodT > 1)}${row('Inflow', `${t.inflowTps.toFixed(1)} t/s`, t.inflowTps > 0.05)}${t.floodT > 1 ? row('Pumps', ph.flooding.pumps > 0 ? `${(ph.flooding.pumps * 1.025 * 3600).toFixed(0)} t an hour` : ph.flooding.openings.some((o) => o.calibrated) ? 'Going (as that day)' : 'Stopped') : ''}${row('Compartments open', `${open} of ${ph.flooding.state.length}`, open > 4)}`
       + `${row('Screws whole', `${turning} of 3`, turning < 3)}${row('Funnels standing', `${funnels.up} of ${funnels.n}`, funnels.up < funnels.n)}</div>`;
   }
 }
