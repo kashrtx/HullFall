@@ -1170,6 +1170,17 @@ async function main() {
     if (v.scenario === null || (v.scenario === undefined && v.state.flood.damageTime === null)) return null;
     return v.mode === '1912' ? 'the night of 1912' : 'the morning of 1916';
   };
+  /**
+   * Put the camera on her, in the standard view of her, at once and whatever it was looking at: when a voyage is carried on (the
+   * player is put by her, never left where the camera was, nor made to watch it fly in from across the sea), whether it was loaded
+   * or was running behind the menu. Read from her body, where she now is: her drawn pose is not moved there until the next frame.
+   */
+  const putCameraOnHer = () => {
+    const bt = phys.main.body.translation(), br = phys.main.body.rotation(), bq = new THREE.Quaternion(br.x, br.y, br.z, br.w);
+    const frame = new THREE.Object3D();
+    frame.quaternion.copy(bq);
+    rig.home(frame, new THREE.Vector3(titanic.lengthBP / 2, 12, 0).applyQuaternion(bq).add(new THREE.Vector3(bt.x, bt.y, bt.z)), true);
+  };
   const resumeVoyage = (v: SavedVoyage, free = false) => {
     const scenario = !free && scenarioSaved(v) !== null, kept = v.scenario;
     stopScenarios();
@@ -1212,6 +1223,8 @@ async function main() {
     }
     ship.forgetMotion();
     sim.follow = 'auto';
+    // The camera goes to her, at once (see putCameraOnHer).
+    putCameraOnHer();
     hud.toast(`${v.ship}: the voyage goes on`);
   };
   /** What the menu's Continue says. */
@@ -1253,7 +1266,9 @@ async function main() {
       if (free) { stopScenarios(); struck1912 = null; hud.toast('The scenario is left: she sails on'); }
       // The voyage at sea now: closing the menu carries on with it. Unless it has ended on the land, and Continue was
       // pressed (Esc only goes back to look at her).
-      if (pressed && lodged()) { backWhole(selected.name); pausedBeforeTitle = false; }
+      if (pressed && lodged()) { backWhole(selected.name); pausedBeforeTitle = false; return; }
+      // Continue (not Esc, which only goes back to look at her as she was): the camera goes to her, not to where it had been left.
+      if (pressed) putCameraOnHer();
       return;
     }
     const v = loadVoyage();
@@ -1366,11 +1381,24 @@ async function main() {
   // Out of focus (another tab or window): the game stops, rather than run choppily in the background, and carries on when she is
   // looked at again. Only what this paused is let go: one the player (or a menu, or the designer) had paused stays paused.
   let pausedAway = false;
+  // It says so: a banner over the picture (for a window left in view beside another) and the tab's own title (for a tab left behind).
+  const awayBanner = document.createElement('div');
+  awayBanner.setAttribute('role', 'status');
+  awayBanner.textContent = 'Paused: window out of focus';
+  awayBanner.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:60;display:none;padding:8px 18px;border-radius:999px;background:rgba(11,19,27,.88);border:1px solid rgba(224,196,140,.5);color:#f6e6c2;font:600 14px var(--ui-font, system-ui);letter-spacing:.04em;pointer-events:none;box-shadow:0 4px 16px rgba(0,0,0,.5)';
+  document.body.appendChild(awayBanner);
+  const baseTitle = document.title.replace(/^⏸ Paused · /, '');
+  const showAway = (on: boolean) => { awayBanner.style.display = on ? 'block' : 'none'; document.title = on ? `⏸ Paused · ${baseTitle}` : baseTitle; };
   const goAway = () => {
-    if (!settings.data.interface.pauseWhenAway || pausedAway || sim.paused) return;
+    if (!settings.data.interface.pauseWhenAway) return;
+    audio.hold(true);   // (the sound stops with the picture, whoever paused the game)
+    showAway(true);
+    if (pausedAway || sim.paused) return;
     pausedAway = true; sim.paused = true; dropKeys(); shipSounds.whistle.set(false); panel.pane.refresh();
   };
   const comeBack = () => {
+    audio.hold(false);
+    showAway(false);
     if (!pausedAway) return;
     pausedAway = false;
     if (sim.paused) { sim.paused = false; panel.pane.refresh(); hud.toast('Running'); }

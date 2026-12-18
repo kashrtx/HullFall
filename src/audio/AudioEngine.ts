@@ -116,12 +116,23 @@ export class AudioEngine {
       this.hiddenMute = document.hidden && settings.data.audio.muteWhenHidden ? 0 : 1;
       this.applySettings(settings.data);
     });
-    const resume = () => { if (this.ctx.state !== 'running') void this.ctx.resume(); };
+    const resume = () => { if (!this.held && this.ctx.state !== 'running') void this.ctx.resume(); };
     window.addEventListener('pointerdown', resume);
     window.addEventListener('keydown', resume);
   }
 
   get running() { return this.ctx.state === 'running'; }
+
+  private held = false;
+  /**
+   * Hold all sound (the window is out of focus and the game stopped with it): the audio context is suspended, so every effect, the
+   * sea, the engines and the music stop where they are, and go on from there when it is let go.
+   */
+  hold(on: boolean) {
+    if (on === this.held) return;
+    this.held = on;
+    if (on) void this.ctx.suspend(); else void this.ctx.resume();
+  }
 
 
   applySettings(d: SettingsData) {

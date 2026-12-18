@@ -337,9 +337,10 @@ export class CameraRig {
    * come up from the wreck. From far off or under water the picture cuts; from close by it eases, as ever.
    * @param ship her group where she now is, its world matrix current
    * @param middle her followed point there
+   * @param cutAtOnce put the view on her at once, whatever the distance (a voyage carried on: the player is put by her)
    */
-  home(ship: THREE.Object3D, middle: THREE.Vector3) {
-    const cut = this.underwater || this.camera.position.distanceTo(middle) > CUT_DISTANCE;
+  home(ship: THREE.Object3D, middle: THREE.Vector3, cutAtOnce = false) {
+    const cut = cutAtOnce || this.underwater || this.camera.position.distanceTo(middle) > CUT_DISTANCE;
     if (this.mode === 'free') this.set('orbit');
     this.focus.copy(middle);
     this.focusInit = true;
