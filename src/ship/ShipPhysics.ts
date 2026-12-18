@@ -1487,8 +1487,11 @@ export class ShipPhysics {
       this.lain.delete(s);
       const was = this.held.delete(s.body.handle);
       if (!this.hung.delete(s.body.handle) && !was) continue;
-      s.body.lockTranslations(false, true);
-      s.body.lockRotations(false, true);
+      // (Axis by axis, as they were locked: a body hung on the bed has only sideways travel and yaw locked, and "unlock all" lets
+      // go of a lock on all axes and nothing else, so she was left unable to answer any force sideways. Moving still, she then
+      // carried on at her last speed for ever, whatever the water did to her, and the next ship put in her place did the same.)
+      s.body.setEnabledTranslations(true, true, true, true);
+      s.body.setEnabledRotations(true, true, true, true);
     }
   }
   // A stern resting on a grounded bow may never touch the soil itself.
