@@ -81,6 +81,17 @@ Britannic has a 94 ft beam, higher transverse bulkheads and an estimated 0.9 m o
 
 Put the other sisters on the sea with the **Place** tool: click the sea and drag the way her bow should point, drag a ship to move her, or click one to set her speed and course. Or open **World → Ship traffic**, choose a sister, the approach, gap and engine order, and **Spawn / reposition ship** (Head-on with Full engines makes a collision); **Keep on reload** remembers the lineup on this device. Aim the same destruction tools at any of them. Click any ship with no tool in hand for her condition at a glance: integrity, buoyancy left, plating open to the sea, hull girder load, flooding, screws and funnels.
 
+### Ships that sail on their own (AI)
+
+The other sisters are not only scenery. Turn on **World → Ship traffic → Ships that appear on their own** and the sea fills with Olympic and Britannic (one of each at most), steering themselves with a navigator of their own:
+
+- **Keeping off the land.** Each looks ahead for shoals and shores and turns away in time, and slows as the room runs out.
+- **The rule of the road.** She gives way to a ship on her starboard bow or head-on, stands on to one on her port bow, turns the way that takes her furthest off, and stops or goes astern when there is no room. (A ship that is steaming at you at 22 knots cannot always be avoided: a liner needs about a kilometre to stop and turns in about 1,200 m.)
+- **Choosing a way to sail.** *Off*, *A few*, *Busy*, or *Sail together*, where they join you on your quarters and keep station on you through your turns. Ships that wander too far off, or cannot get on, are taken out of the sea again; ships you place yourself are only ever taken away by you.
+- **Orders for any ship at sea.** Choose a ship in **Ship traffic** and tell her to **mind her own business**, **follow me** (in a vee on your quarters, in line astern, abreast, or in echelon either side: pick the formation), **ram me**, or **hold her course**. A ship sent to ram makes for where you will be, backs off and lines up if you are abeam and close instead of circling, runs in at 22 knots, and gives up and goes about her business once your ship is sinking, broken or ashore.
+- **Hurt ships stop.** One that is holed, broken or aground stops steering and lies where she is; the destruction tools work on all of them.
+- **A camera on any ship at sea.** A small **Ships** pill at the bottom of the screen lists every other ship, with its distance. Click one, or press **Tab** (Shift+Tab goes back), to put the camera on her and look round freely; Tab through to your own ship to come back.
+
 **Ships against ships.** A bow driven into another ship's side crushes in like a knife and stays embedded; 45,000 tons does not bounce. Kept going, it shoves the other ship sideways through the water, pushing up a wave along her side. The riveted seams either side of the gash unzip fore and aft while the bow bears on them. Funnels can come down from the shock or a heavy list. Hulls close abeam draw together, as Olympic drew in HMS Hawke in 1911. Turning screws slice the plating they meet and lose their blade tips doing it, as they do against ice or the seabed; a mine touched by a blade goes off.
 
 Each liner has its own machinery, flooding, structural damage and breakable fittings. These are period interpretations of Olympic before her refit and Britannic in hospital service. They share the class hull lines, compartment layout and machinery model. The powered davits are visual fittings. Contacts between ships use spheres along each hull and the other hull's real sections, with the crushing force growing as the bow goes deeper. Each extra sister runs her physics on her own worker thread and is drawn in less detail with distance. The 1912 voyage keeps traffic out.
@@ -163,8 +174,9 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 | X | Cutaway view |
 | U / M / H | Show/hide bridge controls / metrics / all panels |
 | 0–9 | Tools: camera (no tool), hammer, slicer, explosion, ice, flood, drain, pull, throw, place |
+| Tab / Shift+Tab | Camera on the next / previous ship at sea (your own ship is in the list too) |
 | K | Fold / unfold the key guide |
-| Space | Pause |
+| Space | Pause (the game also pauses by itself, and goes quiet, when its window is out of focus: a setting) |
 | Esc | Settings (audio, graphics, physics, key remapping, units, accessibility, camera). The simulation pauses while it is open. "Main menu" is at the bottom. |
 
 - **Mouse:** drag to orbit, right-drag to pan, scroll to zoom. With a tool active the left button uses the tool; right-drag orbits and middle-drag pans. With explosion, flood, drain and throw a click uses the tool and a left drag still orbits.
@@ -174,7 +186,7 @@ Press **Play**. (Browsers start sound only after a click or a key.)
 - **Sandbox panel** (right): pause, the speed of time, a new ship and full ahead at once on top, then four pages:
   - **Damage:** the 1912 damage, repair, doors, cutaway, flooding one compartment, hull strength, weights.
   - **Sky & sea:** weather presets, time of day, moon, wind and waves.
-  - **World:** ship traffic, seabed, land, icebergs and mines.
+  - **World:** ship traffic (ships that appear on their own, placing ships, and telling each what to do), seabed, land, icebergs and mines.
   - **More:** camera and performance.
 
 ## Performance
@@ -185,6 +197,8 @@ The target is 60 fps on a mid-range GPU. On the development machine (RTX 30 clas
 
 From the roadmap in [PLAN.md](PLAN.md):
 - **More fluid water:** green water over the bow and her pieces rocking in each other's waves (the rest of "Fluid water" in PLAN.md is in).
+- **Distress calls:** an SOS button, a healthy ship that answers and takes your boats aboard, watches you go down and sails away, and then hands you command of her. The design is written up in [PLAN.md](PLAN.md); it is not built yet.
+- Other ships sounding their horns as they pass, a chart of safe water with a skip, and a short burst of 24 knots to reach a rescue in time.
 - Pieces that bend and break again on their own under the sea's loads.
 - Further out: a higher-detail model, replay and save, passengers, and a walkable interior.
 
@@ -210,6 +224,7 @@ src/
   sim/HullDamage.ts         plate cells, dents, seams, tears, cuts, blasts, deck damage → openings
   sim/Obstacles.ts          icebergs and mines: contact, crushing, calving, blasts
   sim/IceShape.ts           shape of an iceberg, shared by physics and drawing
+  sim/TrafficAI.ts          the navigator of a ship that sails herself: land and shoals, the rule of the road, station keeping, ramming
   sim/Night1912.ts          a scripted approximation of the approach, the orders and the collision of 14 April 1912
   sim/Propulsion.ts         engines, turbine, propeller thrust, rudder
   sim/physics.worker.ts     the simulation loop on its own thread
@@ -237,6 +252,8 @@ src/
   world/Waves.ts            wave spectrum (one source of truth for visuals and physics)
   world/Ocean.ts            camera-centred ocean, foam, refraction, hull mask
   world/Terrain.ts          seabed and land: one endless function of place, and the grid the hull touches
+  world/Fleet.ts            the other liners: one physics world each, their helm and telegraph
+  world/Traffic.ts          which ships are at sea on their own, and what each is doing (business, follow, ram)
   world/WorldObjects.ts     placing icebergs and mines, and remembering them
   world/Environment.ts      sun and moon, fog, lighting
   world/Sky.ts              sky and clouds
@@ -245,6 +262,7 @@ src/
   world/EnvPresets.ts       weather presets + persistence
   world/Weather.ts          stars, rain
   audio/                    Web Audio engine, ship sounds, world sounds
+  ui/ShipFocus.ts           the list of ships and the camera on any of them
   ui/                       loading screen, main menu, bridge, HUD, compartment strip, damage tools, sandbox panel, settings, theme
 ```
 

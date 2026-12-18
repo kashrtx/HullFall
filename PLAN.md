@@ -4,6 +4,69 @@ A browser-based, real-time 3D sandbox where ships float, flood, bend, break and 
 
 ---
 
+## Status audit (checked against the code, December 2026)
+
+Key: ✅ in the game · 🔶 partly in · ⬜ not built · ➖ dropped or replaced by a decision. "No sign in the code" means a search of `src/` found nothing, not that it was tested.
+
+| Area | Status |
+|---|---|
+| **M0** Scaffold (Vite, TS, three WebGPU, Rapier, worker, Tweakpane) | ✅ |
+| **M1** Floating hull, hydrostatics on waves | ✅ |
+| **M2** Compartments and flooding, cutaway, the 1912 damage | ✅ |
+| **M3** Driving and environment (engines, rudder, telegraph, cameras, weather and time) | ✅ |
+| **M4** Damage system (hammer, slicer, explosion, ice, pull, flood, drain, weights) | ✅ |
+| **M5** Collisions and obstacles | 🔶 Icebergs (which also calve), mines and Minorsky collision damage ✅. Other ships ✅ since December 2026 (sister liners at sea that sail themselves, keep station, ram; collisions work both ways). Torpedoes with a launch tool and wake ⬜ (the explosion tool "acts like a mine or torpedo", nothing launches one). |
+| **M6** Hull girder and breakup (S2) | ✅ |
+| **M7** Full visual model and sound | ✅ procedural superstructure, interior decks, lights and their failure, GPU wave ocean, underwater rendering, sound made in code |
+| **M8** Polish and replay | 🔶 Presets (weather, the night of 1912, the morning of 1916) ✅, saving and Continuing a voyage ✅, quality settings ✅. Sharing scenarios ⬜, recording a sinking and scrubbing a replay timeline ⬜. |
+| **M9** Passengers and lifeboats | 🔶 Boats are lowered from the davits, float and row away ✅, with a rescue hook (`rescuePoint`, `collect`) ready. Crowd agents with schedules and flow on stairs ⬜. Survival by water temperature and time ⬜. |
+| **M10** Walkable interior | ⬜ |
+| **M11** Ship library | ➖ dropped (decision 10), then reopened by decision 13: ship designer ✅, sisters Olympic and Britannic ✅ |
+| **S1** Exterior model | ✅ (procedural; a higher-fidelity one is on the later list) |
+| **S3** Ship detail pass | ✅ lights, interior, floodwater, air bursts, funnels and masts coming down, propeller wash and cavitation. 🔶 smoke (shaded, wind-driven puffs; not yet a volumetric look) |
+| **S4** Collision response | ✅ |
+
+**The sandbox tools** (section 6): hammer, slicer, explosion, ice rub, flood, drain, pull, doors and portholes, weights, cutaway ✅, and beyond them thrown weights, a wrecking ball, icebergs and mines placed by the player ✅.
+
+**World and driving** (section 7): sandbox map with land and a seabed of 40 to 3,800 m ✅; telegraph, wheel, free, chase, bridge and underwater cameras ✅; date, time, sun, moon, stars, sea state, wind, fog and visibility, rain ✅; icebergs, growlers and mines ✅; moving weights ✅. Sea temperature 🔶 (it makes cold steel brittle in `HullDamage`; there is no setting for it, and no air temperature or survival time). Torpedoes ⬜.
+
+**Bridge UI** (section 7a): telegraph dials with the engine-room reply and bell, wheel and rudder indicator, modern or 1912 helm orders, compass, clinometer, door panel, metrics panel, key remapping, hide-everything mode ✅.
+
+**Sound** (section 7b): engines, turbine, screws, bow wave, inrush, cascades, air, rain, wind, impacts, scraping, groans, explosions, whistle, telegraph bells, lights failing ✅, with a mix limiter and, since December 2026, a budget on how many positioned sounds are rendered. 🔶 Other ships' horns: the signal table and horn voice exist (`SOUND_SIGNALS`, `makeHorn`) but nothing sounds them; ships at sea give no signals, in fog or otherwise. Echoes off bergs and ships ⬜. Funnel steam venting ⬜ (no sign in the code).
+
+**Settings** (section 7c): all seven sound groups, mute when hidden, graphics presets and individual settings, FSR 1 upscaling, frame-rate target, time scale, helm orders, telegraph delay, units, subtitles, reduce motion, interface scale, field of view, look sensitivity, key remapping, pause when the window is out of focus ✅. ⬜ Realism sliders (steel, rivets, door leaks, pumps) and a "Historical" reset, colour-blind palettes, a forced WebGL2 choice, voice count (it is automatic now), a toggle for underwater muffling.
+
+**Ways to sink** (section 8): bow flooding, hogging break with the double-bottom hinge, capsize, rapid foundering, stern-first, collision (rammed by or ramming another ship) and downflooding ✅. A sagging break supported at both ends ✅ as far as the girder model goes.
+
+### Possible next work (the list further down), checked
+1. Run the girder per piece: ⬜ no sign in the code.
+2. Split the big merged meshes into x-chunks: ⬜ no sign in the code.
+3. Ocean mask for every piece: ⬜ no sign in the code.
+4. Visible deformation: ✅ crumpled plating, folds, torn edges (`CrumpleField`, `TornEdge`); sideways bending ⬜.
+5. More parts that come off: ✅.
+6. Funnel casing flooding the boiler room: ⬜ no sign in the code.
+7. Tuning against sources: ongoing.
+8. Water that reacts to the ship: ✅ built (see "Fluid water").
+9. Higher-fidelity model from the KantLex parts: ⬜ not started.
+10. Bergs that roll over: ⬜ (they do calve into smaller ones ✅); ground that keeps the furrow: ✅ (`MudRidges`).
+11. Refined funnel smoke and propeller wash: ✅ wash and wakes; 🔶 smoke.
+12. More speed: 🔶 every other ship runs on its own physics worker; pieces on separate threads and GPU pressure ⬜.
+13. Torpedoes ⬜, FFT ocean ✅, replay ⬜, save ✅ (Continue), passengers ⬜ (boats ✅), walkable interior ⬜, other ships ✅.
+
+### Fluid water, checked
+A1 to A5 grid, dispersion, ship source, reflection and foam ✅; screws (B) ✅; water inside her (C) ✅ as virtual-pipe columns. ⬜ A6 green water on deck, A8 feedback of the waves to the physics, a layer per deck in C, a WebGL2 fallback for the water (WebGL2 shows the drawn water instead).
+
+### Photoreal graphics, checked
+✅ Sky, sea mirror, contact shade and ambient occlusion, cinematic lens (focus, grading, grain, fringing), bloom, FSR 1, plating, rivets, rust and planking, lit windows, film looks. ⬜ Temporal anti-aliasing (4× MSAA on Full, FXAA on Fast), screen-space reflections, a volumetric smoke and fog look, a higher model detail on Ultra, new README screenshots.
+
+### Since the plan was written (all in)
+Frame pacing and stable sun shadows, motion blur, propeller suction, wind-driven wakes, rudder-aware cavitation, film looks (including 1912 black and white), pausing when the window is out of focus, ships that sail on their own (sisters only: sail on their own, in company in several formations, ram, minding their own business), per-ship orders, the ship list with Tab and Shift+Tab, and keeping the audio inside what the machine can render.
+
+### Still to do from that
+Distress calls and a ship that answers (below), the safe-spot chart with a skip, the temporary 24-knot boost, and other ships sounding their horns.
+
+---
+
 ## 1. Realism we can actually deliver
 
 "Everything realistically simulated" is the goal. Full CFD for the water plus finite-element analysis of 46,000 tons of riveted steel would run at about one frame per hour, even on a supercomputer. Every serious ship simulator, including the naval-architecture tools used to analyse the real sinking, uses **reduced-order physics models** instead. These are the same equations engineers use, applied at a coarser level of detail. That is what this plan uses:
@@ -951,6 +1014,15 @@ What was planned, for what is still open:
 - **Model detail on Ultra:** smoother curves (more segments on the funnels, boats and rails), bevels on hard edges, and the higher-fidelity parts from item 9 of "Possible next work" if they fit.
 - **Research first** (working rule above): reference photographs of 1912 Olympic-class plating, paint and decks.
 - **Finally:** new screenshots for the README, taken once all of this is in.
+
+### Next: distress calls and a ship that answers (designed, not built)
+The sisters that sail on their own (`world/Traffic.ts`, `sim/TrafficAI.ts`) are in. This is the next piece on them, for normal voyages only (not the scenarios). The pieces are mostly there already: the boats have `Evacuation.survivors`, `rescuePoint` and `collect`, written for a rescue craft, and Continue already puts a saved voyage back.
+- **Easy to send:** an SOS button beside Menu and Keys on the bottom row, and a key (default P), always at hand in a normal voyage. It says the call on screen and in the subtitles, and the answer comes back the same way (who, how far, how long).
+- **Who answers:** the nearest ship that is not holed, broken, aground or already doing something else. If none is at sea, one of the sisters not yet out is sent out 5 to 8 km off, so a call is always answered while a sister is free. If none is free, she says so.
+- **What she does** (a `rescue` behaviour on the controller, steered by the navigator): she comes at best speed, and lies off 600 m on one side, using `followStation`. The boats row to a boarding point alongside her (`rescuePoint`), and she counts the people aboard (`board`, then `collect`) and says so as each boat comes up. She stays and watches the ship go down, waits some seconds after the last boat is aboard (but not for ever on a wreck that floats), and then sails away to her own business. If it turns out there was nothing the matter, she stands down.
+- **Pure part, with tests:** the phase logic (coming, standing by, leaving, standing down), taking as input her range, whether the ship is lost, whether she is in trouble, and the boats afloat and still to come. A first version of it was written and taken out again unused.
+- **Handing her over:** once she has left the sunk ship, the player is offered her ("Take command of her": a card with a countdown he can stop). It saves a voyage for her from her own physics (`captureState`) and loads the page with her as the player's ship (`changeShip` with `continue`).
+- **Left over from the first NPC phase, still to do:** the safe-spot chart with a skip, the temporary 24-knot boost, and keeping rescuers away from ships that are aground.
 
 ---
 
