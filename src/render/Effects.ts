@@ -224,9 +224,19 @@ export class ParticlePool {
       this.cover = cover;
       keep = clamp(MAX_COVER / Math.max(cover, 1e-3), 0.06, 1);
     }
+    // Bound each rotated disc by a sphere before packing the GPU buffers.
+    // Keep simulating the entire trail, including during camera changes.
+    const { p, fwd, right, up, f, aspect } = eye;
+    const tx = aspect / f, ty = 1 / f, rx = 0.55 * Math.hypot(1, tx), ry = 0.55 * Math.hypot(1, ty);
     let n = 0;
     for (let i = 0; i < this.count; i++) {
       let a = alpha[i];
+      if (this.flat) {
+        const dx = px[i] - p.x, dy = py[i] - p.y, dz = pz[i] - p.z;
+        const z = dx * fwd.x + dy * fwd.y + dz * fwd.z, s = size0[i] + grow[i] * age[i];
+        if (z < -0.55 * s || Math.abs(dx * right.x + dy * right.y + dz * right.z) > z * tx + s * rx
+          || Math.abs(dx * up.x + dy * up.y + dz * up.z) > z * ty + s * ry) continue;
+      }
       if (!this.flat) {
         a *= near[i];
         if (keep < 1) {
@@ -640,7 +650,7 @@ export class Effects {
         const lat = (Math.random() - 0.5) * s.at.diameter * 1.1, out = (Math.random() - 0.5) * (1 + 2 * load) + Math.sign(s.at.z) * 0.3 * load;
         const w = toWorld(s.at.x + back, 0, s.at.z + lat);
         const jx = -aftFwd.x * jet * 0.6 - aftFwd.z * out, jz = -aftFwd.z * jet * 0.6 + aftFwd.x * out;
-        this.foam.emit(w.x, 0, w.z, av.x * 0.2 + jx, 0, av.z * 0.2 + jz, 25 + Math.random() * 35, 3 + Math.random() * 3 * load + s.at.diameter * 0.25, 0.25 + 0.2 * Math.random(), 0.75 * vis);
+        this.foam.emit(w.x, 0, w.z, av.x * 0.2 + jx, 0, av.z * 0.2 + jz, 38 + Math.random() * 46, 3 + Math.random() * 3 * load + s.at.diameter * 0.25, 0.25 + 0.2 * Math.random(), 0.75 * vis);
       }
     }
     // ---- Bow wave ----

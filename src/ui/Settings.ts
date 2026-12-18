@@ -67,6 +67,7 @@ export interface SettingsData {
     ao: boolean;
     /** The camera's lens: focus, film grading and grain. */
     lens: boolean;
+    motionBlur: boolean;
     /** FSR 1: the share of the resolution drawn and scaled up from. 'auto': all of it, less only as dynamic resolution needs. */
     upscale: 'off' | 'auto' | 'quality' | 'balanced' | 'performance';
     /** Not a setting: saved since Ultra's dynamic resolution became off by default (older saves are given that once). */
@@ -84,7 +85,7 @@ export interface SettingsData {
 
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, motionBlur: false, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {

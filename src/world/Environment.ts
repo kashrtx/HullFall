@@ -119,12 +119,7 @@ export class Environment {
     scene.fog = new THREE.Fog(0xa9c2d6, 500, 20000);
   }
 
-  /**
-   * Draw the sun's shadow map every this many frames: about 60 times a second is all it needs (ships move metres a
-   * second; the map is in the world, not on the screen), so at 200 frames a second every third. Set from the frame rate.
-   */
-  shadowEvery = 1;
-  private shadowTick = 0;
+  shadowDue = true;
 
   set(p: Partial<EnvSettings>) {
     Object.assign(this.settings, p);
@@ -161,13 +156,12 @@ export class Environment {
       d.set((d.x - Math.cos(a) * v) % 100, (d.y - Math.sin(a) * v) % 100);
     }
     this.sky.position.copy(camera.position);
-    if (this.dirty) this.apply();
+    if (this.dirty) { this.apply(); this.shadowDue = true; }
     this.sun.intensity = this.sunLight * this.dim;
     this.hemi.intensity = this.skyLight * this.dim;
     this.scene.environmentIntensity = this.mirrorLight * this.dim;
     // Drawn once a frame, when asked: left to itself it is drawn again for every view (the sea's mirror has its own camera).
-    // On a fast screen, every few frames (see shadowEvery).
-    if (this.shadowsNow && ++this.shadowTick >= this.shadowEvery) { this.shadowTick = 0; this.sun.shadow.needsUpdate = true; }
+    if (this.shadowsNow && this.shadowDue) this.sun.shadow.needsUpdate = true;
     this.sun.position.copy(focus).addScaledVector(this.keyDir, 600);
     this.sun.target.position.copy(focus);
   }

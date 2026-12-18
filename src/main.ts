@@ -165,7 +165,7 @@ async function main() {
   postFx.openSea = (xz) => ocean.openSea(xz);
   {
     const g = settings.data.graphics;
-    postFx.setTier(g.postFx, g.ao, g.lens, g.upscale !== 'off');
+    postFx.setTier(g.postFx, g.ao, g.lens, g.upscale !== 'off' && (g.upscale !== 'auto' || g.adaptiveRes), g.motionBlur);
     applyPixelRatio();
   }
   await loading.step(0.12, 'Filling the sea');
@@ -675,7 +675,7 @@ async function main() {
     dynRes.target = fpsTarget();
     dynRes.reset();
     renderer.shadowMap.enabled = d.graphics.shadows;
-    if (postFx.setTier(d.graphics.postFx, d.graphics.ao, d.graphics.lens, d.graphics.upscale !== 'off')) void regraph?.();
+    if (postFx.setTier(d.graphics.postFx, d.graphics.ao, d.graphics.lens, d.graphics.upscale !== 'off' && (d.graphics.upscale !== 'auto' || d.graphics.adaptiveRes), d.graphics.motionBlur)) void regraph?.();
     applyPixelRatio();
     env.setShadows(d.graphics.shadows);
     env.setNightBrightness(d.graphics.nightBrightness);
@@ -1394,6 +1394,9 @@ async function main() {
   let skyLitAt = env.settings.timeOfDay;
   let weatherClock = 0;
   let lastT = performance.now();
+  // Half a period apart so both offscreen passes rarely land on the same frame.
+  let lightingPhase = 0;
+  const previousEye = new THREE.Vector3(), previousLook = new THREE.Quaternion();
   let fpsAcc = 0, fpsFrames = 0, uiTimer = 0;
   let slowFor = 0, toldSlow = false;
   let lastFrameAt = performance.now();
@@ -1701,6 +1704,16 @@ async function main() {
       setWaterLight(env.keyDir, env.sun.color, env.sunLight, renderT, waves.origin);
       mainCameraAbove.value = rig.underwater ? 0 : 1;
     }
+    // Preserve full spatial detail. Update both passes at 60 Hz on average,
+    // with a fresh mirror every frame when the view is moving quickly.
+    const nextPhase = lightingPhase + frameDt * 60;
+    env.shadowDue = nextPhase >= 1 || simAdvance > 0.05;
+    ocean.reflectDue = Math.floor(nextPhase + 0.5) > Math.floor(lightingPhase + 0.5)
+      || simAdvance > 0.05 || previousEye.distanceToSquared(camera.position) > 1
+      || Math.abs(previousLook.dot(camera.quaternion)) < 0.9999995;
+    lightingPhase = nextPhase % 1;
+    previousEye.copy(camera.position);
+    previousLook.copy(camera.quaternion);
     ocean.stepSim(simAdvance, renderT);
     const shown = terrain.showing;
     ocean.update(camera.position.x, camera.position.z, renderT, shown === phys.ground ? phys.ground.terrain.ports
@@ -1914,10 +1927,6 @@ async function main() {
       fpsAcc = 0; fpsFrames = 0; uiTimer = 0;
       // A rate seen in play the display can do; "match display" follows what is known of it.
       sawRate(stats.fps);
-      // The sun's shadow and the sea's mirror at about 60 a second, however fast the screen: every frame up to ≈ 120,
-      // every second frame to 180, every third beyond. (What they show moves metres a second; a 60 Hz game shows them so.)
-      const every = Math.max(1, Math.min(3, Math.floor(stats.fps / 60)));
-      env.shadowEvery = ocean.reflectEvery = every;
       if (dynRes.target !== fpsTarget()) dynRes.target = fpsTarget();
       panel.update();
       panel.pane.refresh();

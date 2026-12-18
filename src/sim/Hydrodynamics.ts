@@ -109,7 +109,11 @@ export class Hydrodynamics {
     const c = p.clarke;
     const Ylin = 0.5 * RHO_SEA * L * L * U * (c.yv * vStd + c.yr * L * rStd) * sl;
     const Nlin = 0.5 * RHO_SEA * L * L * L * U * (c.nv * vStd + c.nr * L * rStd) * sl;
-    let fz = Ylin, myaw = -Nlin - xm * Ylin;
+    // The keel resists leeway most in attached flow. Fade the extra
+    // damping as the ship enters a turn or presents her broadside.
+    const alignment = Math.abs(v.x) / (Math.abs(v.x) + 8 * Math.abs(v.z) + 4 * L * Math.abs(rStd) + 0.01);
+    const keel = 0.12 * RHO_SEA * L * p.draft * sl * Math.abs(v.x) * alignment ** 2;
+    let fz = Ylin - keel * v.z, myaw = -Nlin - xm * Ylin;
     // Induced resistance in a turn (sway added mass, X = m_y·v·r).
     f.x += p.swayAddedMass * Math.min(s, 1) * v.z * rStd;
 

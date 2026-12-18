@@ -925,7 +925,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
   const funnelBase = yBoat;
   // Rings every 0.6 m or so: a funnel is dented and folded when it is hit (render/FunnelShape.ts).
   const funnelGeo = (y0: number, y1: number, open: boolean) => {
-    const g = new THREE.CylinderGeometry(1, 1, y1 - y0, 40, Math.ceil((y1 - y0) / 0.6), open);
+    const g = new THREE.CylinderGeometry(1, 1, y1 - y0, 64, Math.ceil((y1 - y0) / 0.6), open);
     g.translate(0, (y0 + y1) / 2, 0);
     return g;
   };
@@ -946,7 +946,7 @@ export function buildExterior(hull: ParametricHull, ex: Exterior, mats: ShipMate
     B2.add(hospital ? 'funnelBuff' : 'black', funnelGeo(H - f.blackTop, H, true), undefined, m);
     // Rolled lip and reinforcing bands belong to the moving funnel.
     for (const y of [H - f.blackTop, H - 0.09]) {
-      const ring = new THREE.TorusGeometry(1, 0.017, 6, 48).rotateX(Math.PI / 2);
+      const ring = new THREE.TorusGeometry(1, 0.017, 6, 64).rotateX(Math.PI / 2);
       B2.add('black', ring.scale(1, 4.5, 1).translate(0, y, 0), undefined, m);
     }
     // Inside of the black top, visible from above.

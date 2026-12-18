@@ -359,7 +359,7 @@ export class Ocean {
       mirrored = sum.div(weight);
     }
     this.reflection = refl;
-    // The mirror is drawn every `reflectEvery` frames (on a fast screen it need not be drawn more than ≈ 60 times a
+    // The mirror is drawn when requested (on a fast screen it need not be drawn more than ≈ 60 times a
     // second); in between the last one is shown. (The sea samples it by screen position, so there is nothing to keep in step.)
     {
       const r: any = refl.reflector, draw = r.updateBefore.bind(r);
@@ -396,12 +396,11 @@ export class Ocean {
       const p = inv.mul(vec4(positionWorld, 1)).toVar();
       const u = p.x.sub(rng_.x).div(rng_.y.sub(rng_.x)).toVar();
       const v = p.y.div(rng_.z).toVar();
-      const half = hullTex.sample(vec2(clamp(u, 0.0005, 0.9995), clamp(v, 0.01, 0.99)));
+      const half = hullTex.sample(vec2(clamp(u, 0.0005, 0.9995), clamp(v, 0.01, 0.99))).level(0);
       // How far outside her this is (negative: inside), and how wide she is here: she may be stove in, or knocked aside.
       const off = max(p.z.sub(half.r), p.z.negate().sub(half.g)).toVar(), wide = half.r.add(half.g).toVar();
       return { p, u, v, off, wide };
     };
-    const hulls = this.hullInv.map((m) => hullFrame(m));
     // Where the sea meets the hull, and astern of her.
     const hullFoam = (h: any, i: number) => {
       const { p, u, v, off, wide } = h;
@@ -431,25 +430,45 @@ export class Ocean {
       }
       return f;
     };
-    foam = max(foam, hulls.map((h, i) => hullFoam(h, i)).reduce((a: any, b: any) => max(a, b)).mul(this.hullOn));
-    // The other ships: foam where the sea meets them, and their screws' wake astern (as the player's, above).
-    const others = this.otherInv.map((m) => hullFrame(m));
-    others.forEach((h: any, j: number) => {
-      const { p, u, v, off } = h, S = this.otherShip[j], races = this.otherRaces[j];
-      const inX = step(0, u).mul(step(u, 1)).mul(step(-0.15, v)).mul(step(v, 1.15));
-      const band = exp(max(off, 0).negate().div(0.85)).mul(inX);
-      const bowBoost = smoothstep(0.75, 0.97, u).mul(1.5).add(1);
-      let f: any = smoothstep(0.5, 0.88, fnoise.add(band.mul(0.22))).mul(band).mul(min(this.otherFoam[j].mul(bowBoost).mul(1.1), 0.85));
-      const xa = this.sternX.sub(p.x), P = this.screws;
-      const raceOf = (at: { z: number; diameter: number }, on: any): any => {
-        const width = max(xa, -10).mul(0.075).add(at.diameter * 0.8);
-        return smoothstep(width, width.mul(0.35), abs(p.z.sub(at.z))).mul(on);
-      };
-      const lane = max(max(raceOf(P.starboard, races.x), raceOf(P.port, races.y)), raceOf(P.centre, races.z))
-        .mul(smoothstep(-2, 10, xa)).mul(exp(max(xa, -10).negate().div(max(S.z, 1)))).mul(S.y);
-      f = max(f, smoothstep(0.3, 0.75, fnoise.add(lane.mul(0.3))).mul(lane));
-      foam = max(foam, f.mul(S.w));
-    });
+    // One uniform branch per slot. In ordinary solo sailing only the first
+    // hull needs a transform, breadth lookup, mask and wake per sea pixel.
+    const contact: any = Fn(() => {
+      const white = float(0).toVar(), masked = float(0).toVar(), shore = float(1).toVar();
+      const inside = ({ u, v, off }: any) => u.greaterThan(0).and(u.lessThan(1))
+        .and(v.greaterThan(0)).and(v.lessThan(1)).and(off.lessThan(-0.03));
+      this.hullInv.forEach((m, i) => {
+        const range = this.hullX[i];
+        If(range.x.lessThan(range.y), () => {
+          const h = hullFrame(m);
+          const side = h.p.x.greaterThanEqual(range.x).and(h.p.x.lessThan(range.y));
+          masked.assign(max(masked, select(inside(h).and(side), this.hullOn, float(0))));
+          white.assign(max(white, hullFoam(h, i).mul(this.hullOn)));
+          shore.assign(min(shore, smoothstep(5, 14, h.off).oneMinus().mul(step(0, h.u)).mul(step(h.u, 1)).oneMinus()));
+        });
+      });
+      this.otherInv.forEach((m, j) => {
+        const S = this.otherShip[j], races = this.otherRaces[j];
+        If(S.w.greaterThan(0.5), () => {
+          const h = hullFrame(m), { p, u, v, off } = h;
+          masked.assign(max(masked, select(inside(h), this.otherMask[j], float(0))));
+          const inX = step(0, u).mul(step(u, 1)).mul(step(-0.15, v)).mul(step(v, 1.15));
+          const band = exp(max(off, 0).negate().div(0.85)).mul(inX);
+          const bowBoost = smoothstep(0.75, 0.97, u).mul(1.5).add(1);
+          let f: any = smoothstep(0.5, 0.88, fnoise.add(band.mul(0.22))).mul(band).mul(min(this.otherFoam[j].mul(bowBoost).mul(1.1), 0.85));
+          const xa = this.sternX.sub(p.x), P = this.screws;
+          const raceOf = (at: { z: number; diameter: number }, on: any): any => {
+            const width = max(xa, -10).mul(0.075).add(at.diameter * 0.8);
+            return smoothstep(width, width.mul(0.35), abs(p.z.sub(at.z))).mul(on);
+          };
+          const lane = max(max(raceOf(P.starboard, races.x), raceOf(P.port, races.y)), raceOf(P.centre, races.z))
+            .mul(smoothstep(-2, 10, xa)).mul(exp(max(xa, -10).negate().div(max(S.z, 1)))).mul(S.y);
+          f = max(f, smoothstep(0.3, 0.75, fnoise.add(lane.mul(0.3))).mul(lane));
+          white.assign(max(white, f));
+        });
+      });
+      return vec3(white, masked, shore);
+    })().toVar();
+    foam = max(foam, contact.x);
     // The bow wave breaks white along its crest.
     foam = max(foam, smoothstep(0.45, 0.8, vShip.x.div(max(this.uShipH, 0.05)).add(fnoise.mul(0.35)).sub(0.1))
       .mul(smoothstep(0.15, 0.6, this.uShipH)));
@@ -496,7 +515,7 @@ export class Ocean {
     const surf = smoothstep(0.32, 0.94, fnoise.mul(0.78).add(exp(shoal.negate()).mul(0.62)).add(breakers))
       .mul(smoothstep(3.6, 0.15, shoal)).mul(smoothstep(4900, 2400, dist)).mul(this.surf)
       // (Shores and bergs: she has foam of her own, and read as a shoal she stood in a band of white paint.)
-      .mul(hulls.map((h) => smoothstep(5, 14, h.off).oneMinus().mul(step(0, h.u)).mul(step(h.u, 1)).oneMinus()).reduce((a: any, b: any) => min(a, b)));
+      .mul(contact.z);
     const water = mix(body.mul(float(1).sub(F)).add(reflCol.mul(F)), this.uSkyCol.mul(0.3).add(this.uSunCol.mul(sunUp.mul(0.22))), surf);
     // From below: Snell's window. Within 48.6° of straight up the line of sight is bent out into the air (the whole
     // sky, the sun and whatever stands above the water are squeezed into that circle, its edge broken up by the
@@ -538,19 +557,7 @@ export class Ocean {
     // (Beckmann's m² is twice the mean square slope; three.js takes the fourth root of it.)
     mat.roughnessNode = mix(clamp(pow(rough.mul(2).add(0.00002), 0.25), 0.05, 0.6), float(0.85), foam);
     mat.specularIntensityNode = select(frontFacing, float(1).sub(foam), float(0));
-    {
-      const inside = (h: any, i: number) => {
-        const { p, u, v, off } = h;
-        const inX = u.greaterThan(0).and(u.lessThan(1)).and(v.greaterThan(0)).and(v.lessThan(1));
-        const side = p.x.greaterThanEqual(this.hullX[i].x).and(p.x.lessThan(this.hullX[i].y));
-        return inX.and(side).and(off.lessThan(-0.03));
-      };
-      const any = hulls.map((h, i) => inside(h, i)).reduce((a: any, b: any) => a.or(b));
-      // (Nor inside another ship, while she is whole.)
-      const inOther = others.map((h: any, j: number) => h.u.greaterThan(0).and(h.u.lessThan(1)).and(h.v.greaterThan(0)).and(h.v.lessThan(1))
-        .and(h.off.lessThan(-0.03)).and(this.otherShip[j].w.greaterThan(0.5)).and(this.otherMask[j].greaterThan(0.5))).reduce((a: any, b: any) => a.or(b));
-      mat.maskNode = any.and(this.hullOn.greaterThan(float(0.5))).or(inOther).not();
-    }
+    mat.maskNode = contact.y.lessThanEqual(0.5);
     // Drawn after the opaque scene, so it can see (refract) what is under the surface.
     mat.transparent = true;
     mat.depthWrite = true;
@@ -610,7 +617,7 @@ export class Ocean {
     to(this.uWake, underWay * Math.min(1, U / 3));
     const r = this.uRaces.value as THREE.Vector3, race = screws.map((s) => (s.rpm > 0 ? Math.sqrt(s.share) * Math.min(1, s.load / 0.5) : 0));
     r.x += (race[0] - r.x) * ease; r.y += (race[1] - r.y) * ease; r.z += (race[2] - r.z) * ease;
-    this.uWakeLen.value = 40 + 22 * U;
+    this.uWakeLen.value = 40 + 34 * U;
   }
 
   /**
@@ -632,7 +639,7 @@ export class Ocean {
     const U = Math.max(0, speed), ease = 1 - Math.exp(-dt / 1.5);
     S.x += (underWay * 0.4 * (U * U) / (2 * G) - S.x) * ease;
     S.y += (underWay * Math.min(1, U / 3) - S.y) * ease;
-    S.z = 40 + 22 * U;
+    S.z = 40 + 34 * U;
     this.otherFoam[slot].value = Math.min(1, 0.1 + Math.max(Math.abs(speed), drift) * 0.09 + this.waves.state.significantHeight * 0.1);
     const r = this.otherRaces[slot].value as THREE.Vector3, race = screws.map((s) => (s.rpm > 0 ? Math.sqrt(s.share) * Math.min(1, s.load / 0.5) : 0));
     r.x += ((race[0] ?? 0) - r.x) * ease; r.y += ((race[1] ?? 0) - r.y) * ease; r.z += ((race[2] ?? 0) - r.z) * ease;
@@ -825,10 +832,7 @@ export class Ocean {
     return (crest + trough + arm + stern) * H;
   }
 
-  /** Draw the mirror every this many frames (see reflectDue). */
-  reflectEvery = 1;
-  private reflectTick = 0;
-  private reflectDue = true;
+  reflectDue = true;
 
   update(cameraX: number, cameraZ: number, t: number, ports: readonly Port[] = []) {
     const origin = this.waves.origin;
@@ -841,8 +845,6 @@ export class Ocean {
       nearest = d;
       this.waterfront.value.set(x, z, site.nx, site.nz);
     }
-    this.reflectDue = ++this.reflectTick >= this.reflectEvery;
-    if (this.reflectDue) this.reflectTick = 0;
     const s = this.fineSpacing;
     const cx = Math.round(cameraX / s) * s;
     const cz = Math.round(cameraZ / s) * s;

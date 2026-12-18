@@ -39,5 +39,18 @@ describe('the wreck', () => {
       expect(A.body.translation().y).toBeLessThan(-200);                                   // on the bottom
       expect(Math.abs(rotate(A.body.rotation(), v3(1, 0, 0)).y)).toBeLessThan(0.5);         // lying, not standing
     }
+    // Continue at the quarter-second step used in fast forward.
+    world.timestep = 0.25;
+    const resting = s.segments.map(({body}) => ({ p: body.worldCom(), q: body.rotation() }));
+    for (let t = broke + 171; t < broke + 291; t += 0.25) {
+      s.preStep(0.25, stillWater, t); world.step(s.events); s.postStep(0.25, t);
+    }
+    expect(s.beachedAt).toBeNull();
+    s.segments.forEach(({ body }, i) => {
+      const { p, q } = resting[i], end = body.worldCom();
+      expect(Math.hypot(end.x - p.x, end.z - p.z)).toBeLessThan(1);
+      const a = rotate(q, v3(1, 0, 0)), b = rotate(body.rotation(), v3(1, 0, 0));
+      expect(Math.abs(a.x * b.z - a.z * b.x)).toBeLessThan(0.02);
+    });
   }, 60000);
 });

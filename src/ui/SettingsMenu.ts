@@ -192,6 +192,7 @@ export class SettingsMenu {
         select('graphics', 'reflections', 'Water reflections', [['0', 'Off (sky only)'], ['0.35', 'Low'], ['0.5', 'Medium'], ['0.75', 'High']], 'Mirror image of the ship, sky and lit portholes on the sea');
         select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
         slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');
+        check('graphics', 'motionBlur', 'Motion blur', 'Softens camera pans. Requires post-processing and respects Reduce motion.');
         check('graphics', 'lens', 'Cinematic lens', 'Focus on what you are looking at, film colour and grain, as through a camera (needs post-processing)');
         select('graphics', 'upscale', 'Upscaling (AMD FSR 1)', [['off', 'Off'], ['auto', 'Auto: full, less when slow'], ['quality', 'Quality (77 %)'], ['balanced', 'Balanced (67 %)'], ['performance', 'Performance (59 %)']], 'Draws at a lower resolution and scales up with sharp edges: higher frame rates for a little fine detail (needs post-processing)');
         check('graphics', 'ao', 'Ambient occlusion', 'Soft shade where surfaces meet: under the boats, in corners, along the waterline (needs post-processing)');

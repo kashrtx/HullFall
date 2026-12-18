@@ -1037,6 +1037,11 @@ export class ShipPhysics {
    */
   private corkscrew(sg: HullSegment, under: number, dt: number, simTime: number): number {
     if (sg.xb - sg.xa < MAIN_HALF) return 0;
+    if (this.aground.has(sg)) {
+      const spin = this.screw.get(sg);
+      if (spin) spin.rate = 0;
+      return 0;
+    }
     const v = sg.body.linvel(), fall = Math.max(0, Math.min(1, (-v.y - 1.5) / 4));
     let k = this.screw.get(sg);
     if (!k) { k = { sign: this.spinSense(sg), next: simTime + 4, torn: 0, rate: 0, rand: rng(1912) }; this.screw.set(sg, k); }
@@ -1311,7 +1316,7 @@ export class ShipPhysics {
       const t = this.contact.solve(sg, dt);
       if (t) this.aground.set(sg, t);
     }
-    if (this.ground.terrain.s.land !== 'off') this.settleAshore(dt, simTime);
+    if (this.aground.size || this.hung.size || this.held.size || this.ground.terrain.s.land !== 'off') this.settleAshore(dt, simTime);
     this.bendBowOnBottom();
   }
 
@@ -1486,6 +1491,21 @@ export class ShipPhysics {
       s.body.lockRotations(false, true);
     }
   }
+  // A stern resting on a grounded bow may never touch the soil itself.
+  private supportedByWreck(sg: HullSegment): boolean {
+    for (const base of this.segments) {
+      if (base === sg || !this.aground.has(base) || !this.hung.has(base.body.handle)) continue;
+      if (base.body.worldCom().y >= sg.body.worldCom().y) continue;
+      let bearing = false;
+      for (const a of [sg.collider, sg.upper]) for (const b of [base.collider, base.upper]) {
+        if (a && b) this.world.contactPair(a, b, m => {
+          if (m.numSolverContacts() && Math.abs(m.normal().y) > 0.35) bearing = true;
+        });
+        if (bearing) return true;
+      }
+    }
+    return false;
+  }
   private hangsOn(sg: HullSegment): boolean {
     for (const hb of this.breaks) {
       if (Math.abs(hb.x - sg.xa) > 0.01 && Math.abs(hb.x - sg.xb) > 0.01) continue;
@@ -1528,7 +1548,42 @@ export class ShipPhysics {
       // (Rocking, she is off it for a step now and then: that is not having left it.)
       // (Sunk is not beached, however near the land: foundered, or this piece of her all under with none of her yet ashore.)
       const sunk = this.beachedAt === null && (this.founderedAt !== null || this.underSince !== null || this.immersion(sg) > BEACH_DRY);
-      if (sunk || !t || !t.pts.some((p) => p.y > -SHORE_DEPTH)) {
+      // A buried keel resists sliding and yaw. Keep heave, roll and pitch
+      // free so the bed still carries the girder and a tilted wreck can topple.
+      if (sunk) {
+        const b = sg.body, { lin, ang } = this.preStepVel.get(sg)!;
+        const stacked = !t && this.hung.size > 0 && this.supportedByWreck(sg);
+        if (!t && !stacked) {
+          if (k && (k.still -= dt) <= 0) this.release(sg);
+          continue;
+        }
+        if (this.hung.has(b.handle) && k) {
+          k.still = 2;
+          // Even with yaw locked, alternating pitch and roll can walk the
+          // heading around at coarse timesteps. Bed down once both settle.
+          if (k.lain < 12) {
+            k.lain = Math.hypot(ang.x, ang.z) < 0.012 && Math.abs(lin.y) < 0.5 ? k.lain + dt : 0;
+            if (k.lain >= 12) b.lockRotations(true, true);
+          }
+          if (k.lain >= 12) b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          continue;
+        }
+        if (!k) this.lain.set(sg, (k = { still: 0, lain: 0 }));
+        const slide = Math.hypot(lin.x, lin.z) + Math.abs(ang.y) * (sg.xb - sg.xa) / 2;
+        const supported = (stacked || (t && t.J > 0)) && Math.abs(lin.y) < 1;
+        k.lain = supported ? k.lain + dt : Math.max(0, k.lain - dt);
+        k.still = supported && slide < Math.min(1, 0.25 + k.lain / 90)
+          ? k.still + dt : Math.max(0, k.still - dt);
+        if (k.still >= 8) {
+          b.setEnabledTranslations(false, true, false, true);
+          b.setEnabledRotations(true, false, true, true);
+          this.hung.add(b.handle);
+          k.lain = 0;
+          k.still = 2;
+        }
+        continue;
+      }
+      if (!t || !t.pts.some((p) => p.y > -SHORE_DEPTH)) {
         if (k) k.still = Math.max(0, k.still - dt);
         continue;
       }

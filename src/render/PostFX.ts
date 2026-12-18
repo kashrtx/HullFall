@@ -54,6 +54,11 @@ export class PostFX {
   private scenePass: any = null;
   private ao = false;
   private lens = false;
+  private motionBlur = false;
+  private readonly shutter = uniform(new THREE.Vector2());
+  private readonly lastView = new THREE.Quaternion();
+  private readonly pan = new THREE.Quaternion();
+  private lastFrame = 0;
   private upscale = false;
   /** Share of the canvas's pixels across that the scene is drawn at (upscale). */
   private scale = 1;
@@ -99,12 +104,14 @@ export class PostFX {
   constructor(private renderer: THREE.WebGPURenderer, private scene: THREE.Scene, private camera: THREE.Camera) {}
 
   /** Returns whether anything changed (the shaders are then built at the next draw). */
-  setTier(tier: PostFxTier, ao = false, lens = false, upscale = false): boolean {
-    if (tier === this.tier && ao === this.ao && lens === this.lens && upscale === this.upscale) return false;
+  setTier(tier: PostFxTier, ao = false, lens = false, upscale = false, motionBlur = false): boolean {
+    if (tier === this.tier && ao === this.ao && lens === this.lens && upscale === this.upscale && motionBlur === this.motionBlur) return false;
     this.dispose();
     this.tier = tier;
     this.ao = ao;
     this.lens = lens;
+    this.motionBlur = motionBlur;
+    this.lastFrame = 0;
     this.upscale = upscale && tier !== 'off';
     lensWarp.k = lens && tier !== 'off' ? LENS_K : 0;
     const sized = (node: any, of = 1) => { this.scaled.push({ node, of }); node.setResolutionScale(of * (this.upscale ? this.scale : 1)); return node; };
@@ -240,7 +247,7 @@ export class PostFX {
     let final: any = vec4(pic.mul(v), mapped.a);
     // (Its own picture at the scene's size: left to make one, it would make it the canvas's and draw the chain at that.)
     if (tier === 'fast') final = fxaa(sized(rtt(final)));
-    if (lens || this.upscale) {
+    if (lens || this.upscale || motionBlur) {
       // (FXAA is a pass of its own, so what it gives is drawn out before it is sampled again.)
       let shown: any = sized(rtt(final));
       // (The upscaler has nothing to reach for past the last pixels: those are taken from just inside.)
@@ -261,6 +268,15 @@ export class PostFX {
         const l = clamp(dot(split, vec3(0.333)), 0, 1);
         final = vec4(split.add(n.mul(float(0.028).mul(float(1).sub(l)).add(0.006))), 1);
       }
+      if (motionBlur) {
+        // Five-tap triangular shutter in display space, before the HUD.
+        let sum = final.rgb.mul(3);
+        for (const offset of [-1, -0.5, 0.5, 1]) {
+          const tap = shown.sample(inside(at.add(this.shutter.mul(offset))));
+          sum = sum.add(tap.rgb.mul(Math.abs(offset) === 1 ? 1 : 2));
+        }
+        final = vec4(sum.div(9), 1);
+      }
     }
 
     const pp = new THREE.RenderPipeline(this.renderer);
@@ -278,6 +294,18 @@ export class PostFX {
   update(night: number, underwater = false, clarity = 22, lookingAt = 200, grain = true): void {
     if (!this.bloomNode) return;
     const cam = this.camera as THREE.PerspectiveCamera;
+    if (this.motionBlur) {
+      const now = performance.now(), elapsed = now - this.lastFrame;
+      const q = this.pan.copy(this.lastView).invert().multiply(cam.quaternion);
+      const blur = this.shutter.value;
+      blur.set(0, 0);
+      if (grain && this.lastFrame && elapsed > 0 && elapsed < 100 && Math.abs(q.w) > 0.998) {
+        const scale = Math.sign(q.w) * Math.min(0.25, 3 / elapsed) / Math.tan(cam.fov * Math.PI / 360);
+        blur.set(q.y / cam.aspect, q.x).multiplyScalar(scale).clampLength(0, 0.006);
+      }
+      this.lastView.copy(cam.quaternion);
+      this.lastFrame = now;
+    }
     this.range.value.set(cam.near, cam.far);
     this.renderer.getDrawingBufferSize(this.size);
     const W = Math.max(1, this.size.x), H = Math.max(1, this.size.y), s = this.upscale ? this.scale : 1;
