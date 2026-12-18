@@ -81,7 +81,9 @@ export interface SettingsData {
   /** The sea floor and the land. `keepMap`: the same place every visit; off: a new one each time. */
   world: TerrainSettings & { keepMap: boolean };
   controls: Record<Action, string>;
-  interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; wreckGuide: boolean; underwaterNote: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean };
+  interface: { showBridge: boolean; showMetrics: boolean; showPanel: boolean; wreckGuide: boolean; underwaterNote: boolean; units: 'nautical' | 'metric' | 'imperial'; showHints: boolean;
+    /** Pause the whole game while the window or tab is out of focus, and carry on when it is back. */
+    pauseWhenAway: boolean };
   accessibility: { subtitles: boolean; reduceMotion: boolean; uiScale: number };
   camera: { fov: number; sensitivity: number };
 }
@@ -98,7 +100,7 @@ export const DEFAULT_SETTINGS: SettingsData = {
     tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8', tool9: 'Digit9',
     camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
   },
-  interface: { showBridge: true, showMetrics: true, showPanel: true, wreckGuide: true, underwaterNote: true, units: 'nautical', showHints: true },
+  interface: { showBridge: true, showMetrics: true, showPanel: true, wreckGuide: true, underwaterNote: true, units: 'nautical', showHints: true, pauseWhenAway: true },
   accessibility: { subtitles: false, reduceMotion: false, uiScale: 1 },
   camera: { fov: 42, sensitivity: 1 },
 };

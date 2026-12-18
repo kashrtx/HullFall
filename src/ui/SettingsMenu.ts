@@ -306,6 +306,7 @@ export class SettingsMenu {
         check('interface', 'wreckGuide', 'Wreck outlines and paths', 'Once she breaks or founders: where each half is, where it has been and where it is going');
         check('interface', 'showPanel', 'Sandbox panel');
         check('interface', 'showHints', 'Key guide', 'Bottom-left card; K folds it to a chip');
+        check('interface', 'pauseWhenAway', 'Pause when away', 'Pauses the whole game while this window or tab is out of focus (not choppy in the background), and carries on when you are back');
         select('interface', 'units', 'Units', [['nautical', 'Nautical (kn, m, t)'], ['metric', 'Metric (m/s, m, t)'], ['imperial', 'Imperial (kn, ft, long tons)']]);
         break;
       case 'accessibility':

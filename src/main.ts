@@ -1363,6 +1363,21 @@ async function main() {
     if (a === 'whistle') shipSounds.whistle.set(false);
   });
   window.addEventListener('blur', () => { dropKeys(); shipSounds.whistle.set(false); });
+  // Out of focus (another tab or window): the game stops, rather than run choppily in the background, and carries on when she is
+  // looked at again. Only what this paused is let go: one the player (or a menu, or the designer) had paused stays paused.
+  let pausedAway = false;
+  const goAway = () => {
+    if (!settings.data.interface.pauseWhenAway || pausedAway || sim.paused) return;
+    pausedAway = true; sim.paused = true; dropKeys(); shipSounds.whistle.set(false); panel.pane.refresh();
+  };
+  const comeBack = () => {
+    if (!pausedAway) return;
+    pausedAway = false;
+    if (sim.paused) { sim.paused = false; panel.pane.refresh(); hud.toast('Running'); }
+  };
+  window.addEventListener('blur', goAway);
+  window.addEventListener('focus', comeBack);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) goAway(); else if (document.hasFocus()) comeBack(); });
   // Keep the canvas matched to the window. A minimised or zero-size window (or a tab opened in
   // the background) has no size: skip drawing rather than ask WebGPU for an empty swap chain,
   // and resize as soon as it has a size again.
