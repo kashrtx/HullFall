@@ -162,9 +162,26 @@ export class Environment {
     this.scene.environmentIntensity = this.mirrorLight * this.dim;
     // Drawn once a frame, when asked: left to itself it is drawn again for every view (the sea's mirror has its own camera).
     if (this.shadowsNow && this.shadowDue) this.sun.shadow.needsUpdate = true;
-    this.sun.position.copy(focus).addScaledVector(this.keyDir, 600);
-    this.sun.target.position.copy(focus);
+    // The shadow map is centred on the focus. Moved by any amount, every texel's coverage changes and the edges of all
+    // that stands still crawl and flicker; moved in whole texels (in the light's own right and up) the same texel always
+    // looks at the same piece of the world, so a shadow stays where it is while the ship and the camera move.
+    const cam = this.sun.shadow.camera as THREE.OrthographicCamera, size = Math.max(1, this.sun.shadow.mapSize.x);
+    const texel = (cam.right - cam.left) / size, k = this.keyDir;
+    const right = this.snapRight.set(k.z, 0, -k.x), len = right.length();   // (up × toward the light, up being y)
+    if (len > 1e-4) {
+      right.divideScalar(len);
+      const up = this.snapUp.crossVectors(k, right);
+      const fx = focus.dot(right), fy = focus.dot(up);
+      this.snapped.copy(focus)
+        .addScaledVector(right, Math.round(fx / texel) * texel - fx)
+        .addScaledVector(up, Math.round(fy / texel) * texel - fy);
+    } else this.snapped.copy(focus);
+    this.sun.position.copy(this.snapped).addScaledVector(this.keyDir, 600);
+    this.sun.target.position.copy(this.snapped);
   }
+  private readonly snapRight = new THREE.Vector3();
+  private readonly snapUp = new THREE.Vector3();
+  private readonly snapped = new THREE.Vector3();
 
   private apply() {
     this.dirty = false;

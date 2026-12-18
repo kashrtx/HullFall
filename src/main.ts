@@ -1394,8 +1394,10 @@ async function main() {
   let skyLitAt = env.settings.timeOfDay;
   let weatherClock = 0;
   let lastT = performance.now();
-  // Half a period apart so both offscreen passes rarely land on the same frame.
-  let lightingPhase = 0;
+  // The sun's shadow and the sea's mirror: redrawn every frame, or (only on a very fast screen) every other frame,
+  // the two on opposite frames. Never on an irregular pattern: a ship's shadow that jumps on some frames and not on
+  // others, and frames that are heavy and light by turns, are what make a high frame rate feel like half of it.
+  let frameNo = 0, lightingEvery = 1;
   const previousEye = new THREE.Vector3(), previousLook = new THREE.Quaternion();
   let fpsAcc = 0, fpsFrames = 0, uiTimer = 0;
   let slowFor = 0, toldSlow = false;
@@ -1544,10 +1546,12 @@ async function main() {
   const guard = (what: string, f: () => void) => {
     try { f(); } catch (e) { if (!faulted.has(what)) { faulted.add(what); console.error(`${what} failed (reported once):`, e); } }
   };
-  renderer.setAnimationLoop(() => {
+  renderer.setAnimationLoop((stamp?: number) => {
     if (preparing) return;
-    const now = performance.now();
-    const frameDt = Math.min((now - lastT) / 1000, 0.1);
+    // The display's own timestamp for this frame (steady, one refresh apart): the time at which this callback happens to
+    // run wanders by a millisecond or two, and the ship and the view, moved by it, wobble against the screen's refresh.
+    const now = typeof stamp === 'number' && stamp > lastT ? stamp : performance.now();
+    const frameDt = Math.max(0, Math.min((now - lastT) / 1000, 0.1));
     lastT = now;
 
     // Held keys: the wheel turns while the helm keys are held.
@@ -1704,14 +1708,14 @@ async function main() {
       setWaterLight(env.keyDir, env.sun.color, env.sunLight, renderT, waves.origin);
       mainCameraAbove.value = rig.underwater ? 0 : 1;
     }
-    // Preserve full spatial detail. Update both passes at 60 Hz on average,
-    // with a fresh mirror every frame when the view is moving quickly.
-    const nextPhase = lightingPhase + frameDt * 60;
-    env.shadowDue = nextPhase >= 1 || simAdvance > 0.05;
-    ocean.reflectDue = Math.floor(nextPhase + 0.5) > Math.floor(lightingPhase + 0.5)
-      || simAdvance > 0.05 || previousEye.distanceToSquared(camera.position) > 1
+    // (Up to ≈ 140 frames a second both are drawn every frame; above that, one of them on each frame in turn.)
+    frameNo++;
+    if (lightingEvery === 1 ? stats.fps > 150 : stats.fps < 125) lightingEvery = lightingEvery === 1 ? 2 : 1;
+    env.shadowDue = lightingEvery === 1 || frameNo % 2 === 0 || simAdvance > 0.05;
+    // (A mirror that is not drawn lags the view that is moving: so while it moves, every frame.)
+    ocean.reflectDue = lightingEvery === 1 || frameNo % 2 === 1 || simAdvance > 0.05
+      || previousEye.distanceToSquared(camera.position) > 0.0004
       || Math.abs(previousLook.dot(camera.quaternion)) < 0.9999995;
-    lightingPhase = nextPhase % 1;
     previousEye.copy(camera.position);
     previousLook.copy(camera.quaternion);
     ocean.stepSim(simAdvance, renderT);

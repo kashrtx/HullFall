@@ -55,10 +55,16 @@ export class PostFX {
   private ao = false;
   private lens = false;
   private motionBlur = false;
-  private readonly shutter = uniform(new THREE.Vector2());
-  private readonly lastView = new THREE.Quaternion();
-  private readonly pan = new THREE.Quaternion();
+  /** Motion blur: this frame's view space to the last frame's (what a pixel's own place became), the share of a frame's motion
+   *  the shutter stays open for, the frustum's half height and which way up the picture's v runs. */
+  private readonly reproj = uniform(new THREE.Matrix4());
+  private readonly shutterOpen = uniform(0);
+  private readonly tanHalf = uniform(0.5);
+  private readonly ySign = uniform(1);
+  private readonly noiseAt = uniform(0);
+  private readonly lastInverse = new THREE.Matrix4();
   private lastFrame = 0;
+  private frames = 0;
   private upscale = false;
   /** Share of the canvas's pixels across that the scene is drawn at (upscale). */
   private scale = 1;
@@ -260,23 +266,45 @@ export class PostFX {
       };
       const at: any = lens ? warp(uv()).toVar() : uv();
       final = shown.sample(inside(at));
+      // What the shutter adds to the picture (nothing, unless the view is moving), carried through the lens's own touches below.
+      let smear: any = null;
+      if (motionBlur) {
+        // Camera motion blur. Each pixel's own motion comes from where it was last frame: its place in the world is
+        // known from its depth, and the last frame's view says where that was on the screen. (Everything near moves more
+        // than the far sea; what the camera turns about stays sharp; the sky and the horizon streak with a pan.)
+        // It is gathered along that line over the time the shutter is open, the taps staggered by a noise that is the
+        // same from pixel to pixel but not frame to frame (so it averages out, instead of showing as stepped copies),
+        // and what is nearer than the pixel itself is not gathered (the ship's rail never smears into the sea behind it).
+        const rawDepth = (p: any) => depth.sample(clamp(p, 0, 1)).r;
+        const here = viewZ(at), nx = at.x.mul(2).sub(1), ny = at.y.mul(2).sub(1).mul(this.ySign);
+        const wide = this.tanHalf.mul(this.aspect);
+        const was = this.reproj.mul(vec4(nx.mul(wide).mul(here), ny.mul(this.tanHalf).mul(here), here.negate(), 1));
+        const ahead = max(was.z.negate(), 0.05);
+        const before = vec2(was.x.div(ahead).div(wide).mul(0.5).add(0.5), was.y.div(ahead).div(this.tanHalf).mul(this.ySign).add(1).mul(0.5));
+        const moved: any = at.sub(before).mul(this.shutterOpen).toVar();
+        const reach = moved.length().toVar();
+        const line = moved.mul(min(float(1), float(0.06).div(max(reach, 1e-6))));
+        const px = floor(uv().div(this.outPx)).add(this.noiseAt);
+        const jitter = fract(fract(dot(px, vec2(0.06711056, 0.00583715))).mul(52.9829189));
+        const own = rawDepth(at);
+        const TAPS = 12;
+        let sum: any = final.rgb, weight: any = float(1);
+        for (let i = 0; i < TAPS; i++) {
+          const p = at.add(line.mul(jitter.add(i).div(TAPS).sub(0.5)));
+          const w = smoothstep(own.sub(0.02), own.sub(0.004), rawDepth(p));
+          sum = sum.add(shown.sample(inside(p)).rgb.mul(w)); weight = weight.add(w);
+        }
+        smear = sum.div(weight).sub(final.rgb);
+      }
       if (lens) {
         // Colour fringing, growing toward the corners as a real lens's lateral chromatic aberration does.
         const q = at.sub(0.5), shift = q.mul(dot(q, q)).mul(0.007);
-        const split = vec3(shown.sample(inside(at.sub(shift))).r, shown.sample(inside(at)).g, shown.sample(inside(at.add(shift))).b);
+        let split: any = vec3(shown.sample(inside(at.sub(shift))).r, shown.sample(inside(at)).g, shown.sample(inside(at.add(shift))).b);
+        if (smear) split = split.add(smear);
         const p = floor(uv().div(this.outPx)).add(this.grainAt), n = fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
         const l = clamp(dot(split, vec3(0.333)), 0, 1);
         final = vec4(split.add(n.mul(float(0.028).mul(float(1).sub(l)).add(0.006))), 1);
-      }
-      if (motionBlur) {
-        // Five-tap triangular shutter in display space, before the HUD.
-        let sum = final.rgb.mul(3);
-        for (const offset of [-1, -0.5, 0.5, 1]) {
-          const tap = shown.sample(inside(at.add(this.shutter.mul(offset))));
-          sum = sum.add(tap.rgb.mul(Math.abs(offset) === 1 ? 1 : 2));
-        }
-        final = vec4(sum.div(9), 1);
-      }
+      } else if (smear) final = vec4(final.rgb.add(smear), 1);
     }
 
     const pp = new THREE.RenderPipeline(this.renderer);
@@ -296,14 +324,20 @@ export class PostFX {
     const cam = this.camera as THREE.PerspectiveCamera;
     if (this.motionBlur) {
       const now = performance.now(), elapsed = now - this.lastFrame;
-      const q = this.pan.copy(this.lastView).invert().multiply(cam.quaternion);
-      const blur = this.shutter.value;
-      blur.set(0, 0);
-      if (grain && this.lastFrame && elapsed > 0 && elapsed < 100 && Math.abs(q.w) > 0.998) {
-        const scale = Math.sign(q.w) * Math.min(0.25, 3 / elapsed) / Math.tan(cam.fov * Math.PI / 360);
-        blur.set(q.y / cam.aspect, q.x).multiplyScalar(scale).clampLength(0, 0.006);
+      cam.updateMatrixWorld();
+      this.tanHalf.value = Math.tan(cam.getEffectiveFOV() * Math.PI / 360);
+      this.ySign.value = (this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? -1 : 1;
+      this.noiseAt.value = (++this.frames * 7.13) % 61;
+      let open = 0;
+      if (grain && this.lastFrame && elapsed > 0 && elapsed < 100) {
+        const m = this.reproj.value.multiplyMatrices(this.lastInverse, cam.matrixWorld), e = m.elements;
+        // A cut (the camera put somewhere else, a floating-origin shift, a new view) is not motion: no streak across it.
+        const cut = Math.hypot(e[12], e[13], e[14]) > 40 || e[0] + e[5] + e[10] < 2.4;
+        // The shutter is open for about a hundredth of a second, however fast the frames come (the share of a frame's motion).
+        if (!cut) open = Math.min(0.85, 10 / elapsed);
       }
-      this.lastView.copy(cam.quaternion);
+      this.shutterOpen.value = open;
+      this.lastInverse.copy(cam.matrixWorldInverse);
       this.lastFrame = now;
     }
     this.range.value.set(cam.near, cam.far);
