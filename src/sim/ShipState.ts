@@ -63,6 +63,7 @@ export interface ShipStateMsg {
   /** Every fracture, in the order they happened (the mirror replays them in that order). */
   brks: { x: number; hog: boolean; angle: number; residual: number; separated: boolean; separatedAt: number | null; freed: boolean; freedAt: number | null; openings: string[]; sev: number }[];
   flood: {
+    wing?: number[];
     flows?: ShipPhysics['flooding']['flows'];
     vol: Float64Array; net: Float64Array; over: boolean[];
     sol: Float64Array; // 7 per compartment: level cx cy cz surfaceArea minY maxY
@@ -138,7 +139,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
       freed: hb.freed, freedAt: hb.freedAt, openings: hb.openings.map((o) => o.id), sev: hb.sev,
     })),
     flood: {
-      flows: f.flows.slice(), vol, net, sol, over: f.state.map((s) => s.overtopping),
+      wing: Array.from(f.wing), flows: f.flows.slice(), vol, net, sol, over: f.state.map((s) => s.overtopping),
       openings: withOpenings ? f.openings : null, doors: f.doors.filter((d) => !d.rupture).map((d) => d.open),
       ruptures: f.doors.filter((d) => d.rupture), seq: f.nextId, damageTime: f.damageTime, inflow: f.totalInflowRate, segOf: f.segOf,
     },
@@ -208,6 +209,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
     own.forEach((d, i) => { d.open = fl.doors[i] ?? d.open; });
     if (fl.ruptures.length || own.length !== f.doors.length) f.doors = [...own, ...fl.ruptures];
   }
+  if (fl.wing) f.wing.set(fl.wing);
   f.flows = fl.flows ?? [];
   f.damageTime = fl.damageTime;
   f.totalInflowRate = fl.inflow;

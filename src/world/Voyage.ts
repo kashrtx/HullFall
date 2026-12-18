@@ -35,7 +35,7 @@ export interface SavedVoyage {
    * The night of 1912 or the morning of 1916 as far as it had got, to go on with or to leave; null: none was on.
    * `cleared`: seconds since she cleared the ice.
    */
-  scenario?: { cleared: number | null; night: Watch1912 | null; morning: Watch1916 | null } | null;
+  scenario?: { skipped?: boolean; cleared: number | null; night: Watch1912 | null; morning: Watch1916 | null } | null;
   /** How she has been crushed out of shape, and what was torn, holed, scraped and burnt on her, to be seen again. */
   crush?: { at: number[]; by: number[] };
   wounds?: DamageVisual[];

@@ -67,7 +67,16 @@ export class Morning1916 {
   save(simTime: number): Watch1916 | null {
     return this.running ? { since: this.blastAt === null ? null : simTime - this.blastAt, next: this.next, helm: this.helm, turnFrom: this.turnFrom, ports: this.historicalPorts } : null;
   }
+  skip(seconds: number) {
+    if (this.blastAt === null) return;
+    this.blastAt -= seconds;
+    // The jump places her stopped. Do not replay the turn and premature launches.
+    this.next = 'sunk';
+    this.turnFrom = null;
+    this.steer(0);
+  }
   resume(w: Watch1916, simTime: number) {
+    this.phys.setWardPorts(w.ports);
     this.blastAt = w.since === null ? null : simTime - w.since;
     this.next = w.next; this.helm = w.helm; this.turnFrom = w.turnFrom; this.historicalPorts = w.ports;
     this.running = true;

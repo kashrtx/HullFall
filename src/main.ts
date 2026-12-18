@@ -328,7 +328,7 @@ async function main() {
   /** The morning of 21 November 1916 in the Kea Channel. */
   const morning = new Morning1916(phys);
   /** That morning under way: since when the sea has stopped gaining on her (if it has), and whether she has been seen in. */
-  let voyage1916: { steady: number | null; done: boolean } | null = null;
+  let voyage1916: { steady: number | null; skipped?: boolean; done: boolean } | null = null;
   const PORTS_1916 = 'hullfall.ports1916';
   /**
    * The morning of 1916, with Britannic or (to see how they would have fared) one of her sisters in her place. `ports`:
@@ -378,7 +378,7 @@ async function main() {
    * The night of 1912 under way: when she cleared the ice (if she did), since when the sea has stopped gaining on her
    * (if it has), and whether she has been seen in to New York. Null outside that night.
    */
-  let voyage1912: { cleared: number | null; steady: number | null; done: boolean } | null = null;
+  let voyage1912: { cleared: number | null; steady: number | null; skipped?: boolean; done: boolean } | null = null;
   const arrival = new Arrival();
   arrival.onMenu = () => title.open();
   /** She has lived through the morning of 1916: in to Mudros. */
@@ -1118,6 +1118,7 @@ async function main() {
       crush: ship.crumple.save(), wounds: wounds.slice(),
       scenario: scenarioOn() ? {
         cleared: voyage1912?.cleared != null ? sim.simTime - voyage1912.cleared : null,
+        skipped: (voyage1912 ?? voyage1916)?.skipped,
         night: night.save(sim.simTime), morning: morning.save(sim.simTime),
       } : null,
       summary: { pieces: t.pieces, floodT: t.floodT, speedKn: t.speedKn, sinking: phys.flooding.damageTime !== null },
@@ -1194,11 +1195,11 @@ async function main() {
     // (Or left, if that was chosen: then she only sails on.)
     if (scenario) {
       if (v.mode === '1912') {
-        voyage1912 = { cleared: kept?.cleared != null ? sim.simTime - kept.cleared : null, steady: null, done: false };
+        voyage1912 = { cleared: kept?.cleared != null ? sim.simTime - kept.cleared : null, steady: null, skipped: kept?.skipped, done: false };
         struck1912 = st.flood.damageTime;
         if (kept?.night) night.resume(kept.night, sim.simTime);
       } else {
-        voyage1916 = { steady: null, done: false };
+        voyage1916 = { steady: null, skipped: kept?.skipped, done: false };
         if (kept?.morning) morning.resume(kept.morning, sim.simTime);
       }
     }
@@ -1416,7 +1417,7 @@ async function main() {
   let skipping = false;
   const skipTo = (t: ShipTelemetry): { secs: number; help: boolean } | null => {
     const v = phys.verdict, trip = voyage1912 ?? voyage1916;
-    if (!trip || trip.done || !v || v.floats || t.foundered || t.broken || t.beached || t.sinceDamage === null || t.sinceDamage <= 150) return null;
+    if (!trip || trip.done || trip.skipped || !v || v.floats || t.foundered || t.broken || t.beached || t.sinceDamage === null || t.sinceDamage <= 150) return null;
     const left = v.at + v.secs - sim.simTime;
     if (voyage1912 && t.sinceDamage < RESCUE_1912 && t.sinceDamage + left >= RESCUE_1912) return { secs: RESCUE_1912 - t.sinceDamage + 5, help: true };
     return left > 1.5 * LAST_MINUTES ? { secs: left - LAST_MINUTES, help: false } : null;
@@ -1431,16 +1432,25 @@ async function main() {
     const to = skipTo(t);
     if (skipping || !to) return;
     const look = phys.lookAhead(sim.simTime), secs = to.secs, trip = voyage1912 ?? voyage1916, wasPaused = sim.paused;
+    if (!trip) return;
+    const damageAt = phys.flooding.damageTime;
     skipping = true;
     sim.paused = true;
     const go = () => {
-      const got = (voyage1912 ?? voyage1916) === trip && !phys.broken ? look.toward(secs, SKIP_STEPS) : 'left';
+      if ((voyage1912 ?? voyage1916) !== trip) { skipping = false; return; }
+      const got = !trip.done && !phys.broken && phys.founderedAt === null && phys.beachedAt === null && phys.flooding.damageTime === damageAt
+        ? look.toward(secs, SKIP_STEPS) : 'left';
       if (got === null) { requestAnimationFrame(go); return; }
       skipping = false;
       sim.paused = wasPaused;
       if (got === 'lost') { hud.toast('She goes sooner than that: not skipped'); return; }
       if (got === 'left') return;
+      trip.skipped = true;
       night.stop();
+      if (voyage1916) morning.skip(got.secs);
+      phys.propulsion.setImmediate('STOP');
+      const hour = env.settings.timeOfDay + got.secs / 3600;
+      env.set({ timeOfDay: hour % 24, dayOfYear: (env.settings.dayOfYear - 1 + Math.floor(hour / 24)) % 365 + 1 });
       if (struck1912 !== null) struck1912 -= got.secs;
       phys.jumpAhead(got);
       ship.forgetMotion();

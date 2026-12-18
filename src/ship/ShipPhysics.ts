@@ -604,7 +604,12 @@ export class ShipPhysics {
   private wardPorts: { opening: { area: number }; shut: number }[] = [];
 
   setWardPorts(open: boolean) {
-    for (const port of this.wardPorts) port.opening.area = port.shut * (open ? 0.25 / SIDELIGHT_OPEN_FRACTION : 1);
+    // Closed ward ports on Britannic seal the lower decks. Retain the
+    // calibrated failed-glass allowance on the older sisters.
+    const fraction = open ? 0.25 : this.p.name === 'HMHS Britannic' ? 0 : SIDELIGHT_OPEN_FRACTION;
+    for (const port of this.wardPorts) port.opening.area = port.shut * (fraction / SIDELIGHT_OPEN_FRACTION);
+    this.sounding = this.verdict = null;
+    this.sounded.holes = -1;
   }
 
   /**
@@ -621,6 +626,9 @@ export class ShipPhysics {
     this.sounded = { holes: -1, at: -Infinity };
     if (obstacles) this.obstacles.set(obstacles);
     applyState(this, s, true);
+    if (!s.flood.wing && saved.some(o => o.label.startsWith('Mine damage —'))) {
+      this.restoreMineList();
+    }
     if (!s.obstacles?.met) this.obstacles.remember(this.flooding.openings.some((o) => o.label.startsWith('Iceberg damage')), s.flood.damageTime !== null, s.simTime);
     // She is not where she was: how long the ground could safely go unchecked was measured there. (Kept, it let a ship
     // put back ashore sink into the land, which then drove her up the hill and broke her in two.)
@@ -782,6 +790,7 @@ export class ShipPhysics {
     this.lights = 1;
     this.seabedY = -this.seabedDepth;
     this.flooding.reset();
+    this.setWardPorts(!!this.p.portsOpen);
     this.girder.resetStrength();
     this.damage.reset();
     this.pulls = [];
@@ -886,8 +895,15 @@ export class ShipPhysics {
       this.flooding.addBreach(c.index, v3(x, b.height, this.hull.halfBreadth(x, b.height)), b.area, `Mine damage — ${c.name}`, simTime).calibrated = true;
     }
     for (const door of this.flooding.doors) if (door.bulkhead === d.jammedDoor) { door.open = true; door.jammed = true; }
-    for (const [name, z] of d.wing) { const c = at(name); if (c) this.flooding.wing[c.index] = z; }
+    this.restoreMineList();
     this.bowStrike1916 = true;
+  }
+
+  private restoreMineList() {
+    for (const [name, z] of DAMAGE_1916.wing) {
+      const c = this.compartments.find(room => room.name === name);
+      if (c) this.flooding.wing[c.index] = z;
+    }
   }
   /** Armed by the mine of 1916: her stem has yet to strike the bottom. */
   bowStrike1916 = false;
