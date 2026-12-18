@@ -34,6 +34,7 @@ export class AudioEngine {
   /** Music goes in here. */
   readonly music: GainNode;
   private hiddenMute = 1;
+  private awayMute = 1;
   private duck = 1;
   private readonly activity: AnalyserNode;
   private readonly samples = new Float32Array(2048);
@@ -116,29 +117,23 @@ export class AudioEngine {
       this.hiddenMute = document.hidden && settings.data.audio.muteWhenHidden ? 0 : 1;
       this.applySettings(settings.data);
     });
-    const resume = () => { if (!this.held && this.ctx.state !== 'running') void this.ctx.resume(); };
+    const resume = () => { if (this.ctx.state !== 'running') void this.ctx.resume(); };
     window.addEventListener('pointerdown', resume);
     window.addEventListener('keydown', resume);
   }
 
   get running() { return this.ctx.state === 'running'; }
 
-  private held = false;
-  /**
-   * Hold all sound (the window is out of focus and the game stopped with it): the audio context is suspended, so every effect, the
-   * sea, the engines and the music stop where they are, and go on from there when it is let go.
-   */
-  hold(on: boolean) {
-    if (on === this.held) return;
-    this.held = on;
-    if (on) void this.ctx.suspend(); else void this.ctx.resume();
+  /** Silence everything (the window is out of focus and the game paused): only the level is turned down, the audio keeps running. */
+  setAway(on: boolean) {
+    this.awayMute = on ? 0 : 1;
+    this.applySettings(settings.data);
   }
-
 
   applySettings(d: SettingsData) {
     const t = this.ctx.currentTime;
-    this.master.gain.setTargetAtTime(d.audio.master * this.hiddenMute * this.duck, t, 0.05);
-    this.music.gain.setTargetAtTime(d.audio.master * this.hiddenMute * d.audio.music, t, 0.05);
+    this.master.gain.setTargetAtTime(d.audio.master * this.hiddenMute * this.awayMute * this.duck, t, 0.05);
+    this.music.gain.setTargetAtTime(d.audio.master * this.hiddenMute * this.awayMute * d.audio.music, t, 0.05);
     for (const k of Object.keys(this.groups) as AudioGroup[]) this.groups[k].gain.setTargetAtTime(d.audio[k] * TRIM[k], t, 0.05);
   }
 
@@ -146,7 +141,7 @@ export class AudioEngine {
   setDuck(level: number) {
     if (level === this.duck) return;
     this.duck = level;
-    this.master.gain.setTargetAtTime(settings.data.audio.master * this.hiddenMute * level, this.ctx.currentTime, 0.7);
+    this.master.gain.setTargetAtTime(settings.data.audio.master * this.hiddenMute * this.awayMute * level, this.ctx.currentTime, 0.7);
   }
 
   caption(text: string, secs = 3) {
@@ -167,11 +162,60 @@ export class AudioEngine {
     trim(this.bedTrim.gain, 1 - amount * 0.38);
   }
 
+  /**
+   * The most the audio thread is asked to render of continuous sounds (ships' engines, wakes, flooding, crowds), as the cost of their
+   * positioned panners. With several ships sinking at once they would add up to more than it can do in time, and the sound crackles:
+   * the loudest, as they are heard, are kept, and the rest are faded out and not rendered until there is room.
+   */
+  voiceBudget = 14;
+  private static readonly BUDGET_MIN = 6;
+  private static readonly BUDGET_MAX = 20;
+  private budgetAt = -1;
+  private adaptWall = -1;
+  private adaptAudio = 0;
+  private calm = 0;
+  /**
+   * The budget follows what this machine can do. If the audio clock falls behind the wall clock, the thread is not finishing its
+   * blocks in time (that is the crackle): the budget is cut a fifth. After ten quiet seconds it is let up by one, to the most there is.
+   */
+  private adapt() {
+    const w = performance.now() / 1000, t = this.ctx.currentTime;
+    if (document.hidden || this.ctx.state !== 'running') { this.adaptWall = -1; return; }
+    if (this.adaptWall < 0) { this.adaptWall = w; this.adaptAudio = t; return; }
+    if (w - this.adaptWall < 2) return;
+    const lag = (w - this.adaptWall) - (t - this.adaptAudio);
+    this.adaptWall = w; this.adaptAudio = t;
+    if (lag > 0.03) { this.voiceBudget = Math.max(AudioEngine.BUDGET_MIN, Math.floor(this.voiceBudget * 0.8)); this.calm = 0; }
+    else if (lag < 0.012 && ++this.calm >= 5 && this.voiceBudget < AudioEngine.BUDGET_MAX) { this.voiceBudget++; this.calm = 0; }
+  }
+  private budgetVoices() {
+    const t = this.ctx.currentTime;
+    if (t - this.budgetAt < 0.25) return;
+    this.budgetAt = t;
+    this.adapt();
+    const heard: { em: Emitter; score: number }[] = [];
+    for (const em of this.emitters) {
+      if (em.want < 0) continue;                       // (A one-shot: it has the shots' own limit.)
+      const score = em.want * em.rangeLevel;
+      // (Those that are already playing are kept unless another is clearly louder, so that two near alike do not trade places.)
+      if (score > 0.0004) heard.push({ em, score: em.live ? score * 1.3 : score });
+      else em.setCut(false);
+    }
+    heard.sort((a, b) => b.score - a.score);
+    let used = 0;
+    for (const { em } of heard) {
+      const fits = used + em.cost <= this.voiceBudget;
+      if (fits) used += em.cost;
+      em.setCut(!fits);
+    }
+  }
+
   /** Listener pose (camera). */
   setListener(pos: P3, fwd: P3, up: P3) {
     if (!Number.isFinite(pos.x + pos.y + pos.z)) return;
     this.ear.x = pos.x; this.ear.y = pos.y; this.ear.z = pos.z;
     for (const em of this.emitters) em.updateRange();
+    this.budgetVoices();
     const l = this.ctx.listener;
     const t = this.ctx.currentTime;
     if (l.positionX) {
@@ -263,11 +307,41 @@ export class Emitter {
   /** Seconds the sound takes to reach the listener, as last set. */
   get travel() { return this.lastDelay; }
 
+  /** Whether it is wanted in the mix at all (the caller's say: a ship too far off to hear) and whether it has gone quiet (its own). */
+  private heard = true;
+  private quiet = false;
+  private quietSince = -1;
+  private connected = true;
+  /** The level its owner last asked for (-1: never: a one-shot), how loud it is at the ear by the distance, and whether the budget has cut it. */
+  want = -1;
+  rangeLevel = 1;
+  private cut = false;
+  /** What it costs the audio thread to render, against the budget: a positioned (HRTF) panner is the dear part. */
+  get cost() { return this.panner.panningModel === 'HRTF' ? 1 : 0.4; }
+  /** Whether it is being rendered at all just now. */
+  get live() { return this.connected; }
+  /** The budget cuts it, or lets it come back: a cut emitter fades out, and is then not rendered (see setLevel). */
+  setCut(on: boolean) { if (on === this.cut) return; this.cut = on; if (this.want >= 0) this.setLevel(this.want); }
+  private readonly group: AudioGroup;
+  /**
+   * Whether it is heard at all. A sound too far off to hear is cut from the mix, and everything that feeds only it stops being rendered
+   * (each has an HRTF panner, which costs the audio thread dear: enough of them and the sound crackles).
+   */
+  setHeard(on: boolean) { this.heard = on; this.route(); }
+
+  private route() {
+    const want = this.heard && !this.quiet;
+    if (want === this.connected) return;
+    this.connected = want;
+    if (want) this.panner.connect(this.audio.groups[this.group]); else this.panner.disconnect();
+  }
+
   constructor(readonly audio: AudioEngine, group: AudioGroup, opts: {
     refDistance?: number; rolloff?: number; maxDistance?: number;
     propagationDelay?: boolean; cone?: boolean; panning?: PanningModelType;
   } = {}) {
     const ctx = audio.ctx;
+    this.group = group;
     this.input = ctx.createGain();
     this.input.gain.value = 0;
     this.panner = new PannerNode(ctx, {
@@ -325,7 +399,7 @@ export class Emitter {
     const d = Math.hypot(p.x - ear.x, p.y - ear.y, p.z - ear.z);
     if (Math.abs(d - this.lastRange) < 0.02) return;
     const r = this.panner.refDistance;
-    const level = 1 / Math.hypot(1, this.falloff * d / r);
+    const level = this.rangeLevel = 1 / Math.hypot(1, this.falloff * d / r);
     const cutoff = 20000 / (1 + d / 720);
     const t = this.audio.ctx.currentTime;
     if (this.lastRange < 0) {
@@ -349,6 +423,19 @@ export class Emitter {
   }
 
   setLevel(v: number, tc = 0.08) {
-    this.input.gain.setTargetAtTime(Math.max(0, v), this.audio.ctx.currentTime, tc);
+    const t = this.audio.ctx.currentTime;
+    this.want = v;
+    if (this.cut) v = 0;
+    this.input.gain.setTargetAtTime(Math.max(0, v), t, tc);
+    // A source that has been turned down to nothing is not rendered until it is wanted again: its sources, filters and panner would
+    // go on being worked for no sound, and a ship that is sinking has a score of them. (Reconnected before the level comes up, from
+    // silence, so there is no click either way.)
+    if (v > 0.0004) {
+      this.quietSince = -1;
+      if (this.quiet) { this.quiet = false; this.route(); }
+    } else if (!this.quiet) {
+      if (this.quietSince < 0) this.quietSince = t;
+      else if (t - this.quietSince > tc * 9 + 0.25) { this.quiet = true; this.route(); }
+    }
   }
 }

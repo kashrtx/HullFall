@@ -17,6 +17,8 @@ type Order = { route: typeof routes[number]; speed: typeof speeds[number]; dista
 type Entry = {
   ship: ShipEntity; world: RAPIER.World; root: THREE.Group; effects: Effects;
   heading: number; terrain?: Terrain; version: number;
+  /** A sharper helm for her course (a ship keeping station on another, whose turns she must keep up with): see order. */
+  sharp: boolean;
   /**
    * Her physics, on a CPU core of its own (a Web Worker, as the player's): `ship.phys` here is its mirror, kept
    * current from it; what changes her (placing her, engine orders, blows) is sent to it. Main-thread fallback inside.
@@ -68,6 +70,8 @@ export class Fleet {
   impact = (_p: THREE.Vector3, _energy: number) => {};
   splash = (_p: THREE.Vector3, _strength: number) => {};
   onRemove = (_ship: ShipEntity) => {};
+  /** The player took ships off the sea (clear traffic, remove, take her away): what sends ships out of its own accord should stop. */
+  onUserRemoved = () => {};
 
   /** @param flash the player's explosion flash, shared by every other ship's effects (see Effects.flash). */
   constructor(private player: ShipEntity, private waves: WaveField, private flash?: THREE.PointLight) {
@@ -110,7 +114,7 @@ export class Fleet {
       if (stage === 'hinge') this.impact(ship.groupAt(b.x).localToWorld(new THREE.Vector3(b.x, 16, 0)), 2e9);
     });
     const host = new PhysicsHost(ship.phys, world, this.waves);
-    const e: Entry = { ship, world, root, effects, heading: 0, version: -1, host, ready: Promise.resolve(), started: false, contactDue: 0 };
+    const e: Entry = { ship, world, root, effects, heading: 0, sharp: false, version: -1, host, ready: Promise.resolve(), started: false, contactDue: 0 };
     host.onState = () => ship.snapshot(host.simTime);
     host.onError = (msg) => this.note(`${name}: her physics stopped (${msg})`);
     e.ready = host.start('worker').then(() => { e.started = true; }, () => { e.started = true; });
@@ -217,12 +221,14 @@ export class Fleet {
       delete this.saved[name];
     }
     this.save();
+    this.onUserRemoved();
   }
 
   /** Take one ship out of the sea (the placing tool). */
-  removeShip(ship: ShipEntity) {
+  removeShip(ship: ShipEntity, byUser = true) {
     for (const [name, e] of this.pool) if (e.ship === ship) { this.detach(e); delete this.saved[name]; }
     this.save();
+    if (byUser) this.onUserRemoved();
   }
 
   reset(historic = false) {
@@ -256,8 +262,8 @@ export class Fleet {
    * toward +z, as a compass bearing with +x north), making `knots` (below 0: astern). A ship already at sea is moved.
    * Returns why not, or null.
    */
-  place(name: Liner, x: number, z: number, heading: number, knots: number): string | null {
-    return this.launch(name, new THREE.Vector3(x, 0, z), heading, knots, `${name} placed · ${Math.round(knots)} kn`);
+  place(name: Liner, x: number, z: number, heading: number, knots: number, told: string | null = `${name} placed · ${Math.round(knots)} kn`): string | null {
+    return this.launch(name, new THREE.Vector3(x, 0, z), heading, knots, told);
   }
 
   /** Why a ship could not lie with her middle at (x, z) heading so (too shallow, another hull in the way), or null. */
@@ -288,15 +294,16 @@ export class Fleet {
    * Orders for a ship at sea: a new course to steer (her helm takes her round to it, at the rate she turns) and the
    * speed to work up to (her engines are rung to the order nearest it: she gathers or loses way as a ship does).
    */
-  order(ship: ShipEntity, o: { heading?: number; knots?: number }) {
+  order(ship: ShipEntity, o: { heading?: number; knots?: number; sharp?: boolean }) {
     const e = [...this.pool.values()].find((q) => q.ship === ship && q.root.parent);
     if (!e) return;
+    if (o.sharp !== undefined) e.sharp = o.sharp;
     if (o.heading !== undefined) e.heading = o.heading;
     if (o.knots !== undefined) ship.phys.propulsion.setImmediate(engineOrder(o.knots));
   }
 
   /** Put a ship at sea: checked, placed (her worker too), her engines rung and her way on. */
-  private launch(name: Liner, center: THREE.Vector3, heading: number, knots: number, told: string, done?: () => void): string | null {
+  private launch(name: Liner, center: THREE.Vector3, heading: number, knots: number, told: string | null, done?: () => void): string | null {
     if (name === this.player.p.name) return 'that is the ship in command';
     if (this.historic) { this.note('Reset the 1912 voyage to add traffic'); return 'not on the night of 1912'; }
     const no = this.blocked(name, center.x, center.z, heading);
@@ -324,7 +331,7 @@ export class Fleet {
     this.group.add(entry.root);
     this.ships.push(ship);
     done?.();
-    this.note(told);
+    if (told) this.note(told);
     return null;
   }
 
@@ -365,7 +372,12 @@ export class Fleet {
       }
       const f = new THREE.Vector3(1, 0, 0).applyQuaternion(p.main.body.rotation());
       const error = e.heading - Math.atan2(f.z, f.x);
-      p.propulsion.helmCommand = ship.broken ? 0 : THREE.MathUtils.clamp(65 * Math.sin(error) + 600 * p.main.body.angvel().y, -22, 22);
+      // (Gently, as a ship holds a course; sharply, as one keeps station in a turn.)
+      const gain = e.sharp ? 170 : 65, damp = e.sharp ? 450 : 600;
+      // (Going astern, the rudder turns her the other way: the helm is reversed, or her own correction would drive her round faster and
+      // faster. With no way on, it has no say at all.)
+      const lv = p.main.body.linvel(), way = THREE.MathUtils.clamp((lv.x * f.x + lv.z * f.z) / 0.5, -1, 1);
+      p.propulsion.helmCommand = ship.broken ? 0 : THREE.MathUtils.clamp(way * (gain * Math.sin(error) + damp * p.main.body.angvel().y), -22, 22);
       // Touching another ship? Looked at about 60 times a second of sim time, on the mirrors (as they are drawn); the
       // impulses and damage go to each ship's worker as commands. (The impulse was tuned at that rate: every frame, a
       // 200 Hz screen would have pushed three times as hard.)

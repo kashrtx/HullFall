@@ -16,6 +16,8 @@ const FOLLOW_TIME = 0.5;
 const SPEED_FOV = 6, SPEED_FOV_TIME = 1.8;
 /** How much of the ship's heel and pitch the drawn view takes up (a camera on a heavy ship leans with her, slowly), over this long (s). */
 const SWAY_SHARE = 0.7, SWAY_TIME = 0.8;
+/** The most the view leans (rad: 3°), and how far she may list (the sine of it: 3° to 8°) before it is let go of altogether: a list, or a ship going down, must never tilt the player's picture. */
+const SWAY_MAX = 3 * Math.PI / 180, SWAY_LIST = [0.05, 0.14] as const;
 /** Hysteresis (m) on the above/below-water switch, so waves passing the lens don't flicker it. */
 const SURFACE_HYSTERESIS = 0.35;
 /** The orbit's first view of her, from her middle (m), and how far off (m) the camera is too far to travel: it cuts. */
@@ -563,7 +565,10 @@ export class CameraRig {
       // Weight: the view leans with her heel, slowly, so a roll in a turn or a sea is felt by the camera as a heavy thing's.
       if (this.mode === 'orbit' || this.mode === 'chase') {
         const up = this.swayUp.set(0, 1, 0).applyQuaternion(ship.quaternion), right = this.swayRight.set(1, 0, 0).applyQuaternion(cam.quaternion);
-        this.sway += (-SWAY_SHARE * up.dot(right) - this.sway) * (1 - Math.exp(-dt / SWAY_TIME));
+        // (A ship that is listing, or damaged, gives no lean at all: the view stays level for the player to move as he likes.)
+        const list = Math.hypot(up.x, up.z), steady = 1 - THREE.MathUtils.smoothstep(list, SWAY_LIST[0], SWAY_LIST[1]);
+        const lean = THREE.MathUtils.clamp(-SWAY_SHARE * up.dot(right) * steady, -SWAY_MAX, SWAY_MAX);
+        this.sway += (lean - this.sway) * (1 - Math.exp(-dt / SWAY_TIME));
         cam.quaternion.multiply(this.swayQ.setFromAxisAngle(this.swayAxis, this.sway));
       } else this.sway += (0 - this.sway) * (1 - Math.exp(-dt / SWAY_TIME));
       this.unblock(cam, this.mode === 'orbit' ? c.target : this.focus, world.solids, dt);

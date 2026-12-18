@@ -41,7 +41,7 @@ import { NightSlider } from './ui/NightSlider';
 import { UnderwaterNote } from './ui/UnderwaterNote';
 import { MAIN_PIECE, WreckGuide, type Watch } from './render/WreckGuide';
 import { Effects } from './render/Effects';
-import { AudioEngine } from './audio/AudioEngine';
+import { AudioEngine, type Emitter } from './audio/AudioEngine';
 import { ShipSounds } from './audio/ShipSounds';
 import { WorldSounds } from './audio/WorldSounds';
 import { closingHazard } from './audio/Approach';
@@ -56,6 +56,8 @@ import { TerrainStage } from './render/TerrainView';
 import { ObstacleView } from './render/ObstacleView';
 import { WorldObjects } from './world/WorldObjects';
 import { Slipstream } from './render/Slipstream';
+import { Traffic } from './world/Traffic';
+import { ShipFocus } from './ui/ShipFocus';
 import { shipStatus } from './ui/shipStatus';
 import { ShipDesigner } from './ui/ShipDesigner';
 import type { DamageVisual } from './sim/HullDamage';
@@ -192,6 +194,16 @@ async function main() {
   scene.add(ship.group, ship.pieceRoot, ship.funnels.debris, ship.fittings.debris.group);
   const phys = ship.phys;
   const fleet = new Fleet(ship, waves, effects.flash);
+  // Other liners that sail on their own (a setting; normal voyages only), by their own navigation.
+  const traffic = new Traffic(fleet, phys);
+  // Ships the player takes off the sea stay off: with "Ships at sea" on, the sea would only be filled again at once.
+  fleet.onUserRemoved = () => {
+    if (settings.data.physics.shipsAtSea === 'off') return;
+    settings.data.physics.shipsAtSea = 'off';
+    settings.commit();
+    panel.pane.refresh();
+    hud.toast('Ships that appear on their own are turned off. Turn them on again in the sandbox panel: Ship traffic › Ships that appear on their own');
+  };
   scene.add(fleet.group);
   // Her sisters are built now, behind the loading screen, so sending one out later never stalls the game.
   await fleet.prepare((name) => loading.step(name === fleet.available[0] ? 0.17 : 0.2, `Fitting out her sister, ${name}`));
@@ -536,7 +548,7 @@ async function main() {
     }
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ fleet, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); sim.timeScale = 1; resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, ai: traffic, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); sim.timeScale = 1; resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
@@ -552,6 +564,32 @@ async function main() {
   rig.inputBlocked = () => menu.isOpen || title.isOpen;
   const hint = document.getElementById('hint')!;
   let allHidden = false;
+  // ---------- The camera on one ship or another ----------
+  // Her own, and the others at sea (the sisters, sailing on their own or placed): the list at the bottom left, or Tab, puts the camera on one.
+  const shipFocus = new ShipFocus();
+  /** The other ship the camera is on (null: her own). */
+  let lookingAt: ShipEntity | null = null;
+  /** Her own ship, then every other ship at sea, however far off (there are only three ships): what Tab and the list go through. Kept current. */
+  let focusList: ShipEntity[] = [ship];
+  const nearShips = (): ShipEntity[] => {
+    return [ship, ...fleet.ships];
+  };
+  const midOf = (s: ShipEntity) => s.group.localToWorld(new THREE.Vector3(s.p.lengthBP / 2, 12, 0));
+  const lookAt = (target: ShipEntity) => {
+    lookingAt = target === ship || !fleet.ships.includes(target) ? null : target;
+    const on = lookingAt ?? ship;
+    on.group.updateWorldMatrix(true, false);
+    rig.frame(midOf(on), on.p.lengthBP);
+    hud.toast(lookingAt ? `Camera on ${lookingAt.p.name}` : 'Camera on your ship');
+    shipFocus.expand();
+  };
+  const cycleShip = (dir: number) => {
+    focusList = nearShips();
+    if (focusList.length < 2) { hud.toast('There is no other ship at sea'); return; }
+    const at = focusList.indexOf(lookingAt ?? ship);
+    lookAt(focusList[(at + dir + focusList.length) % focusList.length]);
+  };
+  shipFocus.onPick = (i) => { const t = focusList[i]; if (t) lookAt(t); };
   // Always-visible toggle for the helm/engine panel (it covers the lower middle of the screen).
   const helmBtn = document.createElement('button');
   helmBtn.id = 'helm-toggle';
@@ -666,6 +704,7 @@ async function main() {
     hint.style.display = bare ? 'none' : '';
     renderHint();
     helmBtn.style.display = bare ? 'none' : '';
+    shipFocus.visible = !bare;
     helmBtn.textContent = i.showBridge ? 'Hide helm ▾' : 'Show helm ▴';
     helmBtn.style.bottom = i.showBridge ? 'calc(var(--helm-h, 250px) + 6px)' : '8px';
     requestAnimationFrame(measureHelm);
@@ -769,7 +808,10 @@ async function main() {
     : stage === 'separate' ? 'Hull torn through — the double bottom still holds the halves'
     : 'The double bottom has parted: bow and stern are free'));
   const shipSounds = new ShipSounds(audio, phys);
-  const trafficSounds = new Map<ShipEntity, ShipSounds>();
+  // (Each ship's sounds are a score of sources and eight HRTF panners: too much for the audio thread if every ship at sea is rendered. Her
+  // sounds are only rendered while she is near enough to hear, and her panning is the cheap kind.)
+  const trafficSounds = new Map<ShipEntity, { sounds: ShipSounds; emitters: Emitter[]; heard: boolean }>();
+  const HEAR_ON = 2600, HEAR_OFF = 3200;
   const worldSounds = new WorldSounds(audio);
   const evacuation = new Evacuation(ship, audio, p => {
     effects.splash(p, 0.85);
@@ -861,7 +903,7 @@ async function main() {
   const toolsUi = (tools = new Tools(ship, camera, controls, renderer.domElement, scene, waves, effects, worldSounds, () => sim.simTime, objects, obstacles, fleet.ships));
   fleet.onRemove = s => {
     toolsUi.forget(s);
-    trafficSounds.get(s)?.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, true);
+    trafficSounds.get(s)?.sounds.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, true);
   };
   fleet.impact = (at, energy) => {
     worldSounds.impact(at, energy, 'steel', camera.position);
@@ -1062,7 +1104,7 @@ async function main() {
   // The designer is a modelling tool for coding agents, not for players: no button anywhere; reach it
   // in a dev build through window.__sim.designer (open(), setView(), setCompare(), setLook()).
 
-  if (import.meta.env.DEV) Object.assign(window, { __sim: { evacuation, morning, reenact1916, fleet, designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
+  if (import.meta.env.DEV) Object.assign(window, { __sim: { traffic, evacuation, morning, reenact1916, fleet, designer, view: devView, inspect, hide: () => { allHidden = true; applyVisibility(); }, tools: toolsUi, world, host, ship, phys, strip, music, ocean, waves, env, sim, camera, renderer, scene, postFx, bridge, terrain, obstacles, objects, night, reenact, controls, resetShip, audio, shipSounds, worldSounds, shipAmbience, dynWater, effects, rig, settings, weather, hud, menu, title } });
 
   // ---------- Input ----------
   const held = new Set<Action>();
@@ -1206,6 +1248,8 @@ async function main() {
     // (Her breaking again as she is put back is no news: no toasts, no groans.)
     const told = phys.onBreak.splice(0);
     try { phys.restoreVoyage(v.state as unknown as ShipStateMsg, v.obstacles, v.crush); } finally { phys.onBreak.push(...told); }
+    // (The smoke, steam, wake and spray hanging in the air are where she was before she was put back: cleared, or they are left behind.)
+    effects.reset();
     if (v.crush) ship.crumple.load(v.crush);
     for (const wound of v.wounds ?? []) for (const f of phys.damage.onVisual) f(wound);
     evacuation.reset(v.evacuation);
@@ -1332,7 +1376,7 @@ async function main() {
     if (rig.isCameraKey(e)) return;
     const a = settings.actionFor(e.code);
     if (!a) return;
-    if (a === 'pause') e.preventDefault();
+    if (a === 'pause' || a === 'cycleShip') e.preventDefault();
     if (e.repeat) return;
     held.add(a);
     switch (a) {
@@ -1345,6 +1389,7 @@ async function main() {
       case 'helmCentre': bridge.setHelm(0); break;
       case 'whistle': blow(true); break;
       case 'camera': hud.toast(`Camera: ${CAMERA_LABELS[rig.cycle()]}`); break;
+      case 'cycleShip': cycleShip(e.shiftKey ? -1 : 1); break;
       case 'freeCamera': watch('free'); break;
       case 'watchBow': watch('bow'); break;
       case 'watchStern': watch('stern'); break;
@@ -1389,15 +1434,19 @@ async function main() {
   document.body.appendChild(awayBanner);
   const baseTitle = document.title.replace(/^⏸ Paused · /, '');
   const showAway = (on: boolean) => { awayBanner.style.display = on ? 'block' : 'none'; document.title = on ? `⏸ Paused · ${baseTitle}` : baseTitle; };
+  /** The window is out of focus and the setting asks for a pause: nothing is drawn or advanced, on the menu screen as in the game. */
+  let away = false;
   const goAway = () => {
     if (!settings.data.interface.pauseWhenAway) return;
-    audio.hold(true);   // (the sound stops with the picture, whoever paused the game)
+    away = true;
+    audio.setAway(true);
     showAway(true);
     if (pausedAway || sim.paused) return;
     pausedAway = true; sim.paused = true; dropKeys(); shipSounds.whistle.set(false); panel.pane.refresh();
   };
   const comeBack = () => {
-    audio.hold(false);
+    away = false;
+    audio.setAway(false);
     showAway(false);
     if (!pausedAway) return;
     pausedAway = false;
@@ -1429,6 +1478,7 @@ async function main() {
     ship.shiftOrigin(dx, dz);
     evacuation.shiftOrigin(dx, dz);
     fleet.shiftOrigin(dx, dz);
+    traffic.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
     dynWater.shiftOrigin(dx, dz);
     ocean.shiftOrigin(dx, dz);
@@ -1598,6 +1648,8 @@ async function main() {
   };
   renderer.setAnimationLoop((stamp?: number) => {
     if (preparing) return;
+    // Out of focus: the frame is held as it was (the clock is kept, so there is no jump when she comes back).
+    if (away) { lastT = typeof stamp === 'number' && stamp > lastT ? stamp : performance.now(); return; }
     // The display's own timestamp for this frame (steady, one refresh apart): the time at which this callback happens to
     // run wanders by a millisecond or two, and the ship and the view, moved by it, wobble against the screen's refresh.
     const now = typeof stamp === 'number' && stamp > lastT ? stamp : performance.now();
@@ -1671,6 +1723,7 @@ async function main() {
     guard('fittings', () => ship.fittings.update(simAdvance, pieces, breaksX, groundY));
     // Level of detail: screen pixels a metre covers at a metre's distance (0: draw everything, for the designer and inspect views).
     const lodPx = designing || inspecting ? 0 : window.innerHeight / (2 * Math.tan((camera.getEffectiveFOV() * Math.PI) / 360));
+    guard('traffic ai', () => traffic.update(sim.paused ? 0 : simAdvance, { busy: settings.data.physics.shipsAtSea, enabled: voyageMode === 'sandbox' && !designing && !fleet.previewing && !title.isOpen && !phys.broken }));
     guard('traffic', () => fleet.update(simAdvance, renderT, camera, env.night, ocean.clarity.value, frameDt, lodPx, { timeScale: sim.timeScale, paused: sim.paused, simTime: host.simTime }));
     // The sea draws the other ships' own waves, hull foam and wake (two slots: the sisters). Not while broken.
     for (let j = 0; j < 2; j++) {
@@ -1730,6 +1783,18 @@ async function main() {
       wrecks.push({ g: pc.g, at: pieceMids[i], radius: (pc.xb - pc.xa) / 2 });
     });
     if (afresh) focus.set(afresh.x, 12, afresh.z);
+    if (lookingAt) {
+      if (!fleet.ships.includes(lookingAt)) {
+        // (She has gone, taken off the sea or out of reach: the camera comes back to her own ship.)
+        const gone = lookingAt.p.name;
+        lookingAt = null;
+        hud.toast(`${gone} has gone: the camera is back on your ship`);
+        rig.frame(midOf(ship), ship.p.lengthBP);
+      } else {
+        followed = lookingAt.group;
+        lookingAt.group.localToWorld(focus.set(lookingAt.p.lengthBP / 2, 12, 0));
+      }
+    }
     rig.update(frameDt, followed, focus, {
       wrecks,
       surface: (x, z) => waves.height(x, z, renderT),
@@ -1737,7 +1802,7 @@ async function main() {
       speed: Math.hypot(phys.main.body.linvel().x, phys.main.body.linvel().z),
       ground: cameraGround,
       hs: waves.state.significantHeight,
-      solids: fleet.ships.flatMap((o) => o.pieceRefs().map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb }))),
+      solids: fleet.ships.filter((o) => o !== lookingAt).flatMap((o) => o.pieceRefs().map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb }))),
     });
 
     const t1 = performance.now();
@@ -1935,8 +2000,17 @@ async function main() {
     }
     shipSounds.update(toWorld, camera.position, camFwd, sim.paused);
     for (const s of fleet.ships) {
-      if (!trafficSounds.has(s)) { listenForBlades(s); trafficSounds.set(s, new ShipSounds(audio, s.phys)); }
-      trafficSounds.get(s)!.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, sim.paused);
+      let t = trafficSounds.get(s);
+      if (!t) {
+        listenForBlades(s);
+        const before = new Set(audio.emitters), sounds = new ShipSounds(audio, s.phys), emitters = [...audio.emitters].filter((e) => !before.has(e));
+        for (const e of emitters) e.panner.panningModel = 'equalpower';
+        trafficSounds.set(s, t = { sounds, emitters, heard: true });
+      }
+      const m = s.phys.main.body.translation(), d = Math.hypot(m.x - camera.position.x, m.z - camera.position.z);
+      const heard = t.heard ? d < HEAR_OFF : d < HEAR_ON;
+      if (heard !== t.heard) { t.heard = heard; for (const e of t.emitters) e.setHeard(heard); }
+      t.sounds.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, sim.paused);
     }
     shipAmbience.update(toWorld, camera.position, sim.paused, music.onMenu);
     shipCard.update(frameDt);
@@ -1980,6 +2054,15 @@ async function main() {
     bridge.poll();
     if (bridge.visible) bridge.update(tel.speedKn, tel.headingDeg, tel.heelDeg);
     if (uiTimer > 0.2) {
+      {
+        const all = (focusList = nearShips()), pm = phys.main.body.translation(), seen = lookingAt ?? ship;
+        const entries = all.map((s, i) => {
+          const t = s.phys.main.body.translation(), m = Math.hypot(t.x - pm.x, t.z - pm.z);
+          const detail = i === 0 ? '' : m < 1000 ? `${Math.round(m / 50) * 50} m` : `${(m / 1000).toFixed(1)} km`;
+          return { label: i === 0 ? `${s.p.name} (you)` : s.p.name, detail, active: s === seen };
+        });
+        shipFocus.update(entries, entries.map((e) => `${e.label}|${e.detail}|${e.active}`).join(';'));
+      }
       stats.fps = fpsFrames / fpsAcc;
       fpsAcc = 0; fpsFrames = 0; uiTimer = 0;
       // A rate seen in play the display can do; "match display" follows what is known of it.

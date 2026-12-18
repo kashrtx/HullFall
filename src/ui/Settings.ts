@@ -7,7 +7,7 @@ import { DEFAULT_TERRAIN, type TerrainSettings } from '../world/Terrain';
 export type Action =
   | 'bothAhead' | 'bothAstern' | 'portAhead' | 'portAstern' | 'stbdAhead' | 'stbdAstern'
   | 'helmPort' | 'helmStbd' | 'helmCentre' | 'whistle'
-  | 'camera' | 'freeCamera' | 'watchBow' | 'watchStern' | 'wreckGuide' | 'realDark' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
+  | 'camera' | 'cycleShip' | 'freeCamera' | 'watchBow' | 'watchStern' | 'wreckGuide' | 'realDark' | 'cutaway' | 'pause' | 'hideAll' | 'toggleBridge' | 'toggleMetrics' | 'toggleHints' | 'wtDoors'
   | 'tool0' | 'tool1' | 'tool2' | 'tool3' | 'tool4' | 'tool5' | 'tool6' | 'tool7' | 'tool8' | 'tool9'
   | 'camForward' | 'camBack' | 'camLeft' | 'camRight' | 'camUp' | 'camDown';
 
@@ -23,6 +23,7 @@ export const ACTION_LABELS: Record<Action, string> = {
   helmCentre: 'Wheel — midships',
   whistle: 'Whistle (hold)',
   camera: 'Cycle camera',
+  cycleShip: 'Camera on the next ship (Shift: the one before)',
   freeCamera: 'Free camera on / off (WASD flies while it is on)',
   watchBow: 'Go to the bow',
   watchStern: 'Go to the stern',
@@ -77,7 +78,9 @@ export interface SettingsData {
     ultraFixedRes: boolean;
     /** How much lighter than true the night is shown, 0…1. */
     nightBrightness: number };
-  physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number };
+  physics: { instantEngines: boolean; helmOrders: 'modern' | 'tiller1912'; maxTimeScale: number;
+    /** Other ships that sail the sea on their own, in a normal voyage (not a scenario): none, a few, busy, or the sisters sailing with you. */
+    shipsAtSea: 'off' | 'few' | 'busy' | 'convoy' };
   /** The sea floor and the land. `keepMap`: the same place every visit; off: a new one each time. */
   world: TerrainSettings & { keepMap: boolean };
   controls: Record<Action, string>;
@@ -91,12 +94,12 @@ export interface SettingsData {
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
   graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, motionBlur: false, look: 'natural', lookStrength: 1, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
-  physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
+  physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60, shipsAtSea: 'off' },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
     bothAhead: 'KeyW', bothAstern: 'KeyS', portAhead: 'KeyR', portAstern: 'KeyF', stbdAhead: 'KeyT', stbdAstern: 'KeyG',
     helmPort: 'KeyA', helmStbd: 'KeyD', helmCentre: 'KeyC', whistle: 'KeyB',
-    camera: 'KeyV', freeCamera: 'KeyZ', watchBow: 'BracketLeft', watchStern: 'BracketRight', wreckGuide: 'KeyN', realDark: 'KeyL', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
+    camera: 'KeyV', cycleShip: 'Tab', freeCamera: 'KeyZ', watchBow: 'BracketLeft', watchStern: 'BracketRight', wreckGuide: 'KeyN', realDark: 'KeyL', cutaway: 'KeyX', pause: 'Space', hideAll: 'KeyH', toggleBridge: 'KeyU', toggleMetrics: 'KeyM', toggleHints: 'KeyK', wtDoors: 'KeyY',
     tool0: 'Digit0', tool1: 'Digit1', tool2: 'Digit2', tool3: 'Digit3', tool4: 'Digit4', tool5: 'Digit5', tool6: 'Digit6', tool7: 'Digit7', tool8: 'Digit8', tool9: 'Digit9',
     camForward: 'ArrowUp', camBack: 'ArrowDown', camLeft: 'ArrowLeft', camRight: 'ArrowRight', camUp: 'PageUp', camDown: 'PageDown',
   },
@@ -132,7 +135,7 @@ function merge<T>(base: T, over: unknown): T {
 /** Allowed values for every enumerated setting, and [min, max] for every numeric one. */
 const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
   graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [0, 30, 60, 90, 120, 144, 165, 240], underwaterView: ['clear', 'realistic'], look: ['natural', 'cinematic', 'widescreen', 'noir1912', 'vintage'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
-  physics: { helmOrders: ['modern', 'tiller1912'] },
+  physics: { helmOrders: ['modern', 'tiller1912'], shipsAtSea: ['off', 'few', 'busy', 'convoy'] },
   world: { kind: ['flat', 'dunes', 'hills', 'ridges', 'canyon', 'seamounts'], land: ['off', 'islands', 'coast', 'strait'] },
   interface: { units: ['nautical', 'metric', 'imperial'] },
 };

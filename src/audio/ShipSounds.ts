@@ -376,7 +376,10 @@ export class Whistle {
 
   setPosition(p: P3, listener: P3) {
     // From the valve opening until the last of the echo is out, the distance it was blown from stands.
-    this.em.holdDelay = this.blowing || this.audio.ctx.currentTime < this.quietAt;
+    const sounding = this.blowing || this.audio.ctx.currentTime < this.quietAt;
+    this.em.holdDelay = sounding;
+    // (Not rendered while it is silent: a whistle is a score of oscillators, a noise bed and a three-second echo, and every ship has one.)
+    this.em.setLevel(sounding ? 1 : 0, sounding ? 0.01 : 0.05);
     this.em.setPosition(p, listener);
   }
   private quietAt = 0;
