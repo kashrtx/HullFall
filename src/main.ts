@@ -55,6 +55,7 @@ import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { TerrainStage } from './render/TerrainView';
 import { ObstacleView } from './render/ObstacleView';
 import { WorldObjects } from './world/WorldObjects';
+import { Slipstream } from './render/Slipstream';
 import { shipStatus } from './ui/shipStatus';
 import { ShipDesigner } from './ui/ShipDesigner';
 import type { DamageVisual } from './sim/HullDamage';
@@ -166,6 +167,7 @@ async function main() {
   {
     const g = settings.data.graphics;
     postFx.setTier(g.postFx, g.ao, g.lens, g.upscale !== 'off' && (g.upscale !== 'auto' || g.adaptiveRes), g.motionBlur);
+    postFx.setLook(g.look, g.lookStrength);
     applyPixelRatio();
   }
   await loading.step(0.12, 'Filling the sea');
@@ -676,6 +678,7 @@ async function main() {
     dynRes.reset();
     renderer.shadowMap.enabled = d.graphics.shadows;
     if (postFx.setTier(d.graphics.postFx, d.graphics.ao, d.graphics.lens, d.graphics.upscale !== 'off' && (d.graphics.upscale !== 'auto' || d.graphics.adaptiveRes), d.graphics.motionBlur)) void regraph?.();
+    postFx.setLook(d.graphics.look, d.graphics.lookStrength);
     applyPixelRatio();
     env.setShadows(d.graphics.shadows);
     env.setNightBrightness(d.graphics.nightBrightness);
@@ -737,6 +740,9 @@ async function main() {
   ship.funnels.onSplash = (p, k) => { effects.splash(p, k * 1.65); worldSounds.splash(p, k / 3, camera.position); };
   ship.fittings.debris.onSplash = (p, k) => { effects.splash(p, k); worldSounds.splash(p, k / 5, camera.position); };
   ship.fittings.debris.waterY = (x, z) => waves.height(x, z, host.renderTime());
+  // The water she moves about her (her screws' draw and race, the pull along her side) carries what floats near her: boats, wreckage.
+  const slipstream = new Slipstream();
+  ship.fittings.debris.wash = (x, y, z, out) => slipstream.at(x, y, z, out);
   effects.screws = () => ship.screws();
   ship.fittings.onScrew = (label, what) => audio.caption(what === 'shakes' ? `[${label} shaking: out of balance]` : `[${label} throws a blade]`, 3);
   ship.funnels.onFall = (label, cause) => {
@@ -769,6 +775,7 @@ async function main() {
     effects.splash(p, 0.85);
     worldSounds.splash(p, 0.17, camera.position);
   });
+  evacuation.slipstream = slipstream;
   phys.damage.onVisual.push(event => {
     if (event.type === 'reset') music.resetIncident();
   });
@@ -1612,6 +1619,7 @@ async function main() {
     }
     const tel = phys.telemetry(sim.simTime);
     updateAnchors(camera.position,simAdvance,sim.paused,!designing && !fleet.previewing,(x,z)=>waves.height(x,z,renderT));
+    guard('slipstream', () => slipstream.update(ship, (x, z) => waves.height(x, z, renderT)));
     guard('evacuation', () => {
       evacuation.update(simAdvance, renderT, tel, (x, z) => waves.height(x, z, renderT),
         camera.position, sim.paused || designing || fleet.previewing, env.night, voyageMode);
@@ -1683,6 +1691,7 @@ async function main() {
       wrecks,
       surface: (x, z) => waves.height(x, z, renderT),
       canDive: sim.underwater,
+      speed: Math.hypot(phys.main.body.linvel().x, phys.main.body.linvel().z),
       ground: cameraGround,
       hs: waves.state.significantHeight,
       solids: fleet.ships.flatMap((o) => o.pieceRefs().map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb }))),
@@ -1749,6 +1758,7 @@ async function main() {
       worldSounds.groan(toWorld(phys.girder.criticalX, 16, 0), 0.25 + 0.6 * u, camera.position);
     }
     guard('wreck guide', () => guide.update(frameDt, pieces, camera, groundY, !allHidden && !title.isOpen && !designing, rig.underwater, rig.mode === 'free' ? 'free' : sim.follow));
+    effects.visualTime = ocean.visualTime;
     effects.update(simAdvance, renderT, phys, toWorld, camera, phys.wind, env.night, frameDt);
     guard('simulated water', () => dynWater.update(simAdvance, frameDt, renderT, camera, rig.underwater && clearView() ? Math.max(0.55, 1 - 0.85 * env.night) : 1 - 0.85 * env.night));
     sinkingFx.update(simAdvance, renderT);

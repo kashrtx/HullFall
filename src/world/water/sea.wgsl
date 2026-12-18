@@ -48,6 +48,12 @@ fn at(x: i32, z: i32) -> u32 {
   return u32(clamp(z, 0, last)) * N + u32(clamp(x, 0, last));
 }
 
+// The sea's slow eddies (the same field as SurfaceFlow.ts, which the foam and spray particles use): m/s.
+fn surfaceFlow(w: vec2<f32>, T: f32) -> vec2<f32> {
+  return 0.22 * vec2<f32>(sin(0.043 * w.y + 0.37 * T) + 0.6 * sin(0.113 * w.x - 0.29 * T + 2.0),
+                          cos(0.051 * w.x - 0.41 * T) + 0.6 * cos(0.127 * w.y + 0.33 * T + 1.0));
+}
+
 fn worldAt(id: vec2<u32>) -> vec2<f32> {
   return P.centre + (vec2<f32>(id) + 0.5 - f32(N) * 0.5) * (P.size / f32(N));
 }
@@ -107,10 +113,20 @@ fn prep(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inside = all(s >= vec2<i32>(0)) && all(s < vec2<i32>(i32(N)));
   var h = 0.0; var phi = 0.0; var slope = 0.0;
   var old = vec4<f32>(0.0, 0.0, hull.xy);
+  // What the four cells about it hold of the aerated water (the wake's body), for it to spread into.
+  var around = 0.0;
   if (inside) {
     let j = at(s.x, s.y);
     let here = field[j].xy;
     old = kept[j];
+    // The foam and the aerated water are carried by the sea's surface (wind, swell and its eddies), looked for where the water
+    // now here was a moment ago: a wake drifts, meanders and tears into patches as it ages, and is no ruler-straight lane.
+    let carried = vec2<f32>(P.count2.y, P.count2.z) + surfaceFlow(w, P.count2.w);
+    let back = vec2<f32>(s) - carried * (P.dt / cell);
+    let b0 = vec2<i32>(floor(back)); let bf = back - vec2<f32>(b0);
+    let adv = mix(mix(kept[at(b0.x, b0.y)], kept[at(b0.x + 1, b0.y)], bf.x), mix(kept[at(b0.x, b0.y + 1)], kept[at(b0.x + 1, b0.y + 1)], bf.x), bf.y);
+    old = vec4<f32>(adv.x, adv.y, old.z, old.w);
+    around = 0.25 * (kept[at(s.x - 1, s.y)].y + kept[at(s.x + 1, s.y)].y + kept[at(s.x, s.y - 1)].y + kept[at(s.x, s.y + 1)].y);
     let l = field[at(s.x - 1, s.y)].xy; let r = field[at(s.x + 1, s.y)].xy;
     let d = field[at(s.x, s.y - 1)].xy; let u = field[at(s.x, s.y + 1)].xy;
     slope = length(vec2<f32>(r.x - l.x, u.x - d.x)) / (2.0 * cell);
@@ -143,7 +159,9 @@ fn prep(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   var foam = old.x * exp(-P.dt / 8.0);
-  var milk = old.y * exp(-P.dt / 60.0);
+  // The wake's aerated water lasts the better part of a minute, and spreads as it goes (turbulence: ≈ 1.6 m²/s, so the lane a
+  // screw leaves a few metres wide is twice that a minute on, and thinner), and so it dies away by degrees.
+  var milk = mix(old.y, around, min(0.6, 4.0 * 1.6 * P.dt / (cell * cell))) * exp(-P.dt / 75.0);
   foam += smoothstep(0.17, 0.36, slope) * smoothstep(-0.2, 0.5, h) * P.dt * 1.6;
   // Water thrown against her plating.
   let thrown = max(pushed.x, 0.0) / max(P.dt, 0.001);
@@ -271,7 +289,7 @@ fn publish(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sx = (work[at(id.x + 1, id.y)].x - work[at(id.x - 1, id.y)].x) / (2.0 * cell);
   let sz = (work[at(id.x, id.y + 1)].x - work[at(id.x, id.y - 1)].x) / (2.0 * cell);
   let k = kept[i];
-  textureStore(output, id, vec4<f32>(here.x, max(min(k.x, 1.0), k.y * 0.5), sx, sz));
+  textureStore(output, id, vec4<f32>(here.x, max(min(k.x, 1.0), k.y * 0.72), sx, sz));
 }
 
 @compute @workgroup_size(48)

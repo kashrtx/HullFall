@@ -17,7 +17,7 @@ function tile(key: string, size: number, fill: (data: Uint8Array, size: number) 
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = 8;
+  t.anisotropy = 16;
   t.needsUpdate = true;
   made.set(key, t);
   return t;

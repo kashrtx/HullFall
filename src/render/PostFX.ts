@@ -43,6 +43,27 @@ import { LENS_K, lensWarp } from './LensWarp';
  */
 export type PostFxTier = 'off' | 'fast' | 'full';
 
+/**
+ * The picture's look: a film's grade and its flaws over the finished image. 'natural' leaves the picture as drawn.
+ * mono: share of the colour taken out for a tinted monochrome; sat, contrast; lift (added to the shadows) and gain (multiplied
+ * into the highlights); grain, scratches, dust specks and flicker (0…1 each, the film's own flaws); vig, the corners darkened; bars,
+ * a 2.39:1 frame.
+ */
+export type PostLook = 'natural' | 'cinematic' | 'widescreen' | 'noir1912' | 'vintage';
+interface LookSpec { mono: number; tint: [number, number, number]; sat: number; contrast: number; lift: [number, number, number]; gain: [number, number, number];
+  grain: number; scratch: number; dust: number; flicker: number; vig: number; bars: boolean }
+const NEUTRAL: LookSpec = { mono: 0, tint: [1, 1, 1], sat: 1, contrast: 1, lift: [0, 0, 0], gain: [1, 1, 1], grain: 0, scratch: 0, dust: 0, flicker: 0, vig: 0, bars: false };
+const CINEMA: LookSpec = { ...NEUTRAL, sat: 1.06, contrast: 1.1, lift: [0, 0.012, 0.022], gain: [1.07, 1, 0.9], grain: 0.03, vig: 0.28 };
+const LOOKS: Record<PostLook, LookSpec> = {
+  natural: NEUTRAL,
+  cinematic: CINEMA,
+  widescreen: { ...CINEMA, bars: true },
+  // Silent film: black and white with a warm silver in it, hard contrast, coarse grain, scratches, dust, a flickering lamp, dark corners.
+  noir1912: { mono: 1, tint: [1.04, 0.985, 0.9], sat: 0, contrast: 1.3, lift: [0.02, 0.017, 0.012], gain: [1, 1, 1], grain: 0.11, scratch: 0.7, dust: 1, flicker: 1, vig: 0.6, bars: false },
+  // An old colour print: faded, warm, a little dust.
+  vintage: { mono: 0, tint: [1, 1, 1], sat: 0.78, contrast: 1.06, lift: [0.045, 0.03, 0], gain: [1.08, 1, 0.86], grain: 0.045, scratch: 0.06, dust: 0.5, flicker: 0.12, vig: 0.38, bars: false },
+};
+
 /** Points of the aperture the soft parts of the picture are gathered over. */
 const BOKEH = Array.from({ length: 14 }, (_, i) => { const r = Math.sqrt((i + 0.5) / 14), a = i * 2.399963; return [Math.cos(a) * r, Math.sin(a) * r] as const; });
 
@@ -65,6 +86,13 @@ export class PostFX {
   private readonly lastInverse = new THREE.Matrix4();
   private lastFrame = 0;
   private frames = 0;
+  // ---- The look (see PostLook): all of it uniforms, so changing it rebuilds nothing ----
+  private look: PostLook = 'natural';
+  private readonly lk = {
+    mix: uniform(0), mono: uniform(0), tint: uniform(new THREE.Vector3(1, 1, 1)), sat: uniform(1), contrast: uniform(1),
+    lift: uniform(new THREE.Vector3()), gain: uniform(new THREE.Vector3(1, 1, 1)), grain: uniform(0), scratch: uniform(0), dust: uniform(0),
+    flicker: uniform(0), vig: uniform(0), bars: uniform(0), clock: uniform(0),
+  };
   private upscale = false;
   /** Share of the canvas's pixels across that the scene is drawn at (upscale). */
   private scale = 1;
@@ -108,6 +136,16 @@ export class PostFX {
   private readonly fwd = new THREE.Vector3();
 
   constructor(private renderer: THREE.WebGPURenderer, private scene: THREE.Scene, private camera: THREE.Camera) {}
+
+  /** Choose the look and how much of it, 0…1 (no shaders are rebuilt). */
+  setLook(look: PostLook, strength = 1): void {
+    this.look = LOOKS[look] ? look : 'natural';
+    const s = LOOKS[this.look], k = this.lk;
+    k.mix.value = this.look === 'natural' ? 0 : THREE.MathUtils.clamp(strength, 0, 1);
+    k.mono.value = s.mono; k.tint.value.set(...s.tint); k.sat.value = s.sat; k.contrast.value = s.contrast;
+    k.lift.value.set(...s.lift); k.gain.value.set(...s.gain);
+    k.grain.value = s.grain; k.scratch.value = s.scratch; k.dust.value = s.dust; k.flicker.value = s.flicker; k.vig.value = s.vig;
+  }
 
   /** Returns whether anything changed (the shaders are then built at the next draw). */
   setTier(tier: PostFxTier, ao = false, lens = false, upscale = false, motionBlur = false): boolean {
@@ -169,7 +207,10 @@ export class PostFX {
       // (What is well this side of it goes first; beyond, only the far distance, and only just.)
       const coc = (p: any) => {
         const r = this.focus.div(max(viewZ(p), 0.5));
-        return clamp(max(r.sub(2.2).mul(0.16), float(0.6).sub(r).mul(0.42)).mul(this.aperture), 0, 1);
+        // (The far distance softens only a little, and the sky not at all: smoke and spray draw no depth of their own, so they take
+        // the blur of whatever is behind them, and all of it going soft with the sky made her funnel smoke a fuzzy blot.)
+        const sky = step(0.99999, depth.sample(p).r);
+        return clamp(max(r.sub(2.2).mul(0.16), float(0.6).sub(r).mul(0.16).mul(float(1).sub(sky))).mul(this.aperture), 0, 1);
       };
       const own = coc(uv()).toVar();
       let sum: any = min(color.rgb, vec3(this.cap.mul(3))).mul(0.15), weight: any = float(0.15);
@@ -283,7 +324,7 @@ export class PostFX {
         const before = vec2(was.x.div(ahead).div(wide).mul(0.5).add(0.5), was.y.div(ahead).div(this.tanHalf).mul(this.ySign).add(1).mul(0.5));
         const moved: any = at.sub(before).mul(this.shutterOpen).toVar();
         const reach = moved.length().toVar();
-        const line = moved.mul(min(float(1), float(0.06).div(max(reach, 1e-6))));
+        const line = moved.mul(min(float(1), float(0.025).div(max(reach, 1e-6))));
         const px = floor(uv().div(this.outPx)).add(this.noiseAt);
         const jitter = fract(fract(dot(px, vec2(0.06711056, 0.00583715))).mul(52.9829189));
         const own = rawDepth(at);
@@ -305,6 +346,56 @@ export class PostFX {
         const l = clamp(dot(split, vec3(0.333)), 0, 1);
         final = vec4(split.add(n.mul(float(0.028).mul(float(1).sub(l)).add(0.006))), 1);
       } else if (smear) final = vec4(final.rgb.add(smear), 1);
+    }
+
+    // ---- The look: a film's grade and flaws over the finished picture ----
+    {
+      const k = this.lk, w = vec3(0.2126, 0.7152, 0.0722);
+      const hash = (p: any): any => fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453));
+      const px = floor(uv().div(this.outPx)), t = k.clock;   // (t: the frame of a 24-a-second film; it all changes with it)
+      let c: any = final.rgb;
+      // The projector's lamp: a little brighter or dimmer with every frame.
+      c = c.mul(float(1).add(hash(vec2(t, 3.1)).sub(0.5).mul(k.flicker).mul(0.2)));
+      let lum: any = dot(c, w);
+      c = mix(vec3(lum), c, k.sat);
+      c = mix(c, vec3(lum).mul(k.tint), k.mono);
+      c = clamp(c.sub(0.5).mul(k.contrast).add(0.5), 0, 1);
+      lum = dot(c, w);
+      c = c.add(k.lift.mul(float(1).sub(lum))).mul(mix(vec3(1), k.gain, lum));
+      // Grain: coarser than a pixel on a film, heavier in the shadows. (Two scales, so it is clumped rather than a fine hiss.)
+      const fine = hash(px.add(vec2(t.mul(13.7), t.mul(7.1)))).sub(0.5);
+      const coarse = hash(floor(px.div(2)).add(vec2(t.mul(5.3), t.mul(9.7)))).sub(0.5);
+      c = c.add(fine.mul(0.6).add(coarse.mul(0.7)).mul(k.grain).mul(float(1.2).sub(lum)));
+      // Scratches: thin vertical lines that last a frame or two, broken along their length, light and dark.
+      for (let n = 0; n < 3; n++) {
+        const x = hash(vec2(t, 11 + n * 3.7)), on = step(0.62, hash(vec2(t, 21 + n * 5.3)));
+        const broken = step(0.3, hash(vec2(floor(uv().y.mul(7)), t.add(n))));
+        const line = smoothstep(0.0016, 0.0, abs(uv().x.sub(x))).mul(on).mul(broken).mul(k.scratch);
+        c = n % 2 ? c.sub(line.mul(0.35)) : c.add(line.mul(0.4));
+      }
+      // Dust: what lies on a real print is mostly tiny and ragged, the odd one a hair, and it is rare. It stays on the frame for a
+      // few frames (not a new scatter every time: that is a swarm of insects), sized by the picture's height so it is the same at any
+      // resolution, and a few are light (a speck on the negative), most dark.
+      const scale = float(1).div(this.outPx.y.mul(1080)), pos = px.mul(scale);          // (pixels as at 1080 high)
+      const stay = floor(t.div(3)), CELL = 18;
+      const cell = floor(pos.div(CELL)), seed = cell.add(stay.mul(5.17));
+      const own = hash(seed), r1 = hash(seed.add(3.3)), r2 = hash(seed.add(8.1)), r3 = hash(seed.add(21.7)), r4 = hash(seed.add(34.2));
+      const here = pos.sub(cell.mul(CELL)), centre = vec2(r1, r2).mul(CELL * 0.8).add(CELL * 0.1);
+      // A speck: an irregular blot a pixel or three across, its edge torn by noise, mostly a little long one way.
+      const rag = hash(px.add(stay)).sub(0.5).mul(1.1), along = vec2(r3.mul(1.6).add(0.7), float(1));
+      const blot = step(here.sub(centre).mul(along).length().add(rag), r4.mul(r4).mul(2.6).add(0.7));
+      const speck = blot.mul(step(0.9984, own));
+      // A hair: a short curved line, a pixel wide, of a dozen pixels or two.
+      const hairOn = step(0.99935, hash(seed.add(55.5))), dir = vec2(r3.sub(0.5), r4.sub(0.5)).normalize().mul(r1.mul(14).add(8));
+      const bend = vec2(dir.y, dir.x.negate()).mul(0.25), mid = centre.add(dir.mul(0.5)).add(bend);
+      const toEnd = (q: any, a: any, b: any) => { const ab = b.sub(a), u = clamp(dot(q.sub(a), ab).div(max(dot(ab, ab), 1e-4)), 0, 1); return q.sub(a.add(ab.mul(u))).length(); };
+      const hair = smoothstep(1.0, 0.35, min(toEnd(here, centre, mid), toEnd(here, mid, centre.add(dir)))).mul(hairOn);
+      const light = step(0.82, hash(seed.add(77.7)));                                    // (one in six is light)
+      const mark = speck.add(hair).mul(k.dust);
+      c = c.add(mark.mul(light.mul(0.4)).sub(mark.mul(float(1).sub(light)).mul(0.5)));
+      // The corners fall away.
+      c = c.mul(float(1).sub(smoothstep(0.38, 1.1, uv().sub(0.5).length().mul(1.41)).mul(k.vig)));
+      final = vec4(mix(final.rgb, clamp(c, 0, 1), k.mix).mul(step(k.bars, uv().y)).mul(step(uv().y, float(1).sub(k.bars))), final.a);
     }
 
     const pp = new THREE.RenderPipeline(this.renderer);
@@ -333,13 +424,17 @@ export class PostFX {
         const m = this.reproj.value.multiplyMatrices(this.lastInverse, cam.matrixWorld), e = m.elements;
         // A cut (the camera put somewhere else, a floating-origin shift, a new view) is not motion: no streak across it.
         const cut = Math.hypot(e[12], e[13], e[14]) > 40 || e[0] + e[5] + e[10] < 2.4;
-        // The shutter is open for about a hundredth of a second, however fast the frames come (the share of a frame's motion).
-        if (!cut) open = Math.min(0.85, 10 / elapsed);
+        // The shutter is open for a hundred-and-sixtieth of a second or so, however fast the frames come (the share of a
+        // frame's motion): enough to take the edge off a pan, never enough to smear the picture.
+        if (!cut) open = Math.min(0.6, 6 / elapsed);
       }
       this.shutterOpen.value = open;
       this.lastInverse.copy(cam.matrixWorldInverse);
       this.lastFrame = now;
     }
+    // The look: the film's frame clock (24 a second) and, for a 2.39:1 print, the bars the screen's shape leaves.
+    this.lk.clock.value = Math.floor(performance.now() / (1000 / 24)) % 997;
+    this.lk.bars.value = LOOKS[this.look].bars && this.lk.mix.value > 0 ? Math.max(0, (1 - (cam.aspect || 1.78) / 2.39) / 2) : 0;
     this.range.value.set(cam.near, cam.far);
     this.renderer.getDrawingBufferSize(this.size);
     const W = Math.max(1, this.size.x), H = Math.max(1, this.size.y), s = this.upscale ? this.scale : 1;
@@ -350,7 +445,7 @@ export class PostFX {
       // but the far distance, just.
       this.focus.value += (lookingAt - this.focus.value) * 0.12;
       const f = this.focus.value;
-      this.aperture.value = underwater ? 0 : (0.1 + 0.9 * (1 - THREE.MathUtils.smoothstep(f, 25, 150))) * (1 - THREE.MathUtils.smoothstep(f, 450, 900));
+      this.aperture.value = underwater ? 0 : (0.1 + 0.6 * (1 - THREE.MathUtils.smoothstep(f, 25, 150))) * (1 - THREE.MathUtils.smoothstep(f, 450, 900));
       this.blurPx.value.set((0.006 * H) / W, 0.006);
       if (this.defocus) this.defocus.autoUpdate = this.aperture.value > 0;
       this.night.value = night;

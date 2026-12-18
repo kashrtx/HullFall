@@ -472,7 +472,8 @@ export class Ocean {
     // The bow wave breaks white along its crest.
     foam = max(foam, smoothstep(0.45, 0.8, vShip.x.div(max(this.uShipH, 0.05)).add(fnoise.mul(0.35)).sub(0.1))
       .mul(smoothstep(0.15, 0.6, this.uShipH)));
-    foam = max(foam, simHere.g.mul(simOn).mul(smoothstep(0.1, 0.7, fnoise.add(0.25))));
+    // (Where the wake is thick the noise only breaks it up at its edges: no holes in it like footprints.)
+    foam = max(foam, simHere.g.mul(simOn).mul(smoothstep(0.1, 0.7, fnoise.add(0.25).add(simHere.g.mul(0.5)))));
     foam = clamp(foam, 0, 1).toVar();
     // Air beaten into the water whitens it from within, wider and longer than the foam lies on it.
     const aerated = foam;
@@ -789,6 +790,9 @@ export class Ocean {
   /** Once a frame, after setHullPose. */
   stepSim(dt: number, t: number): void {
     if (!this.sim) return;
+    // The wind drags the surface along at a few hundredths of its own speed.
+    this.sim.visualClock = this.visualTime;
+    this.sim.surfaceDrift?.set(Math.cos((this.windToDeg * Math.PI) / 180), Math.sin((this.windToDeg * Math.PI) / 180)).multiplyScalar(0.035 * this.windSpeed);
     this.sim.step(dt, t, this.pieces);
     this.uSim.value.set(this.sim.centre.x, this.sim.centre.y, this.sim.size);
   }
@@ -834,7 +838,29 @@ export class Ocean {
 
   reflectDue = true;
 
+  /**
+   * The clock of what the sea does that is only for show: the ripples, the gusts, the fine chop on the swell and (with the
+   * foam) the surface's eddies. It runs with simulated time up to a few times real time, and no faster. The swell and the ship
+   * keep simulated time (she must rise on the waves the physics has), but at 60 times speed all that detail ran 60 times
+   * faster in the wind's direction while she crossed the same ground: the sea poured sideways past her, and she looked to be
+   * crabbing. Slowed to this, the water streams by astern as it does for a ship making way.
+   */
+  visualTime = 0;
+  private lastSim = NaN;
+  private lastReal = 0;
+  /** The most it runs ahead of real time. */
+  static readonly VISUAL_RATE = 3;
+
+  private advanceVisual(t: number) {
+    const now = performance.now(), real = Math.min(0.5, Math.max(0, (now - this.lastReal) / 1000)), sim = t - this.lastSim;
+    this.lastReal = now; this.lastSim = t;
+    // (Time going back is not time passing; a jump forward adds no more than the cap lets through.)
+    if (Number.isFinite(sim) && sim > 0) this.visualTime += Math.min(sim, Ocean.VISUAL_RATE * real);
+  }
+
   update(cameraX: number, cameraZ: number, t: number, ports: readonly Port[] = []) {
+    this.advanceVisual(t);
+    const tv = this.visualTime;
     const origin = this.waves.origin;
     this.waterfront.value.set(1e5, 1e5, 1, 0);
     let nearest = Infinity;
@@ -852,7 +878,7 @@ export class Ocean {
     // Ripple detail drifts with the waves; strength follows the wind and the sea state.
     const hs = this.waves.state.significantHeight;
     this.uHs.value = hs;
-    this.surfPhase.value = (t * 1.16) % (2 * Math.PI);
+    this.surfPhase.value = (tv * 1.16) % (2 * Math.PI);
     const dir = (this.waves.state.directionDeg * Math.PI) / 180;
     const wind = Math.max(this.windSpeed, 0), o = this.waves.origin;
     // (The wind's own direction once there is one; on a calm sea that of the swell.)
@@ -861,9 +887,9 @@ export class Ocean {
     RIPPLES.forEach(({ tile, ang }, i) => {
       // Fixed to the map across floating-origin shifts (mod one tile), and moving at the speed of its own waves (≈ a fifth of a tile long).
       const c = Math.cos(ang), s = Math.sin(ang), ax = wx * c - wz * s, az = wz * c + wx * s, v = Math.sqrt((G * tile) / 5 / (2 * Math.PI));
-      this.ripOff[i].value.set((o.x * ax + o.z * az - v * t) % tile, (o.z * ax - o.x * az) % tile);
+      this.ripOff[i].value.set((o.x * ax + o.z * az - v * tv) % tile, (o.z * ax - o.x * az) % tile);
     });
-    this.uGust.value.set((o.x - wx * t * (1 + wind * 0.4)) % (2900 * 710), (o.z - wz * t * (1 + wind * 0.4)) % (2900 * 710), 1 / (1 + wind * 0.045));
+    this.uGust.value.set((o.x - wx * tv * (1 + wind * 0.4)) % (2900 * 710), (o.z - wz * tv * (1 + wind * 0.4)) % (2900 * 710), 1 / (1 + wind * 0.045));
     this.uRipple.value = Math.min(0.9, 0.03 + wind * 0.05 + hs * 0.05);
     this.uRough.value = 0.0006 + 0.0032 * wind + 0.0015 * Math.min(hs, 4);
     this.uFoamOff.value.set(o.x % (FOAM_TILE_M * 100), o.z % (FOAM_TILE_M * 100));
@@ -882,7 +908,7 @@ export class Ocean {
     for (const c of this.detail) {
       if (m >= MAX_COMPONENTS) break;
       this.compA[m].set(c.amp, c.k, c.dx, c.dz);
-      this.compP[m].x = (c.k * (c.dx * (cx + o.x) + c.dz * (cz + o.z)) - c.omega * t + c.phase) % TWO_PI;
+      this.compP[m].x = (c.k * (c.dx * (cx + o.x) + c.dz * (cz + o.z)) - c.omega * tv + c.phase) % TWO_PI;
       m++;
     }
     this.uCount.value = m;

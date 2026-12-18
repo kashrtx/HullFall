@@ -396,7 +396,7 @@ function noiseMap(S = 256) {
   const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+  t.generateMipmaps = true; t.anisotropy = 16; t.needsUpdate = true;
   return t;
 }
 

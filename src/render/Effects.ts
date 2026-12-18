@@ -7,6 +7,7 @@ import type { ShipPhysics } from '../ship/ShipPhysics';
 import { machinery } from '../ship/titanic/machinery';
 import { clamp, rng } from '../core/math';
 import { WreckFx } from './WreckFx';
+import { FLOW_PERIOD, surfaceFlow } from '../world/water/SurfaceFlow';
 
 /** A screw as it is now (ShipEntity.screws): `load` is its speed against Full Ahead's, `tips` are in its own turning frame. */
 export interface ScrewNow {
@@ -176,8 +177,9 @@ export class ParticlePool {
    * the velocity toward the ambient flow.
    */
   update(dt: number, alphaCurve: (t: number) => number,
-    surface: ((x: number, z: number) => number) | null, drag: number, wind: { x: number; z: number }, rise = 0) {
-    const k = Math.exp(-drag * dt);
+    surface: ((x: number, z: number) => number) | null, drag: number, wind: { x: number; z: number }, rise = 0,
+    flow: ((x: number, z: number, out: { x: number; z: number }) => void) | null = null) {
+    const k = Math.exp(-drag * dt), carried = { x: 0, z: 0 };
     const { px, py, pz, vx, vy, vz, age, life, a0, spin, alpha, all } = this;
     for (let i = 0; i < this.count;) {
       age[i] += dt;
@@ -188,8 +190,11 @@ export class ParticlePool {
         continue;
       }
       // Velocity relaxes toward the ambient flow (still water / wind) — particles stay in the world frame.
-      vx[i] = wind.x + (vx[i] - wind.x) * k;
-      vz[i] = wind.z + (vz[i] - wind.z) * k;
+      // (Carried, as well, by the surface's own flow where there is one: its drift and eddies, as the simulated sea's foam is.)
+      let ax = wind.x, az = wind.z;
+      if (flow) { flow(px[i], pz[i], carried); ax += carried.x; az += carried.z; }
+      vx[i] = ax + (vx[i] - ax) * k;
+      vz[i] = az + (vz[i] - az) * k;
       vy[i] = rise + (vy[i] - rise) * k;
       px[i] += vx[i] * dt; pz[i] += vz[i] * dt;
       py[i] = surface ? surface(px[i], pz[i]) + this.lift + spin[i] * 0.012 : py[i] + vy[i] * dt;
@@ -330,7 +335,7 @@ export class Effects {
     this.steam = new ParticlePool(1500, softTexture('smoke'), new THREE.Color(0.95, 0.95, 0.95), { flat: false, shaded: true });
     this.fire = new ParticlePool(400, softTexture('smoke'), new THREE.Color(1.0, 0.55, 0.18), { flat: false, blending: THREE.AdditiveBlending });
     this.spray = new ParticlePool(2500, softTexture('spray'), new THREE.Color(0.8, 0.85, 0.88), { flat: false });
-    this.bowFoam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.97, 0.99, 1.0), { flat: true, lift: 0.4 });
+    this.bowFoam = new ParticlePool(5000, softTexture('foam'), new THREE.Color(0.97, 0.99, 1.0), { flat: true, lift: 0.15 });
     this.foam.mesh.renderOrder = 2;
     this.bowFoam.mesh.renderOrder = 2;
     this.bubbles = new ParticlePool(1800, softTexture('foam'), new THREE.Color(0.62, 0.82, 0.88), { flat: false });
@@ -597,6 +602,8 @@ export class Effects {
     }
   }
 
+  /** The ocean's visual clock (set each frame from main): what the foam's eddies turn on. */
+  visualTime = 0;
   private readonly eye: Eye = { p: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(), fwd: new THREE.Vector3(), f: 1, aspect: 1 };
 
   update(dt: number, simTime: number, phys: ShipPhysics, toWorld: (x: number, y: number, z: number) => THREE.Vector3,
@@ -698,7 +705,7 @@ export class Effects {
         const w = toWorld(x, 10.5, side * (hb + 0.6 + Math.random() * 1.2));
         const outS = side * u * (0.06 + 0.08 * Math.random());
         const rise = (0.8 + 1.6 * Math.random()) * sp * (1 - 0.6 * along);
-        this.spray.emit(w.x, surf(w.x, w.z) + 0.3, w.z, v.x * 0.92 + latX * outS, rise, v.z * 0.92 + latZ * outS,
+        this.spray.emit(w.x, surf(w.x, w.z) + 0.3, w.z, v.x * 0.55 + latX * outS, rise, v.z * 0.55 + latZ * outS,
           0.7 + Math.random() * 0.8, 2.2 + Math.random() * 2 + 1.5 * sp, 1.5, 0.8 - 0.35 * along);
       }
       // Spray thrown up and forward at the stem.
@@ -709,7 +716,7 @@ export class Effects {
         const w = toWorld(x, 10.8 - stemDepth * 0.2, side * phys.hull.halfBreadth(x, 10.5));
         const outS = side * u * (0.25 + 0.2 * Math.random());
         const upS = (1.5 + 3 * Math.random()) * sp;
-        this.spray.emit(w.x, surf(w.x, w.z) + 0.4, w.z, v.x * 0.7 + latX * outS, upS, v.z * 0.7 + latZ * outS,
+        this.spray.emit(w.x, surf(w.x, w.z) + 0.4, w.z, v.x * 0.5 + latX * outS, upS, v.z * 0.5 + latZ * outS,
           0.7 + Math.random() * 0.8, 0.8 + Math.random() * 1.2, 1.4, 0.55);
       }
     }
@@ -743,14 +750,20 @@ export class Effects {
             const out = 0.5 + Math.random() * 1.8;
             const dx = (Math.random() + Math.random() - 1) * (xb - xa) / N;
             const fx = fwd.x * dx, fz = fwd.z * dx;
-            this.spray.emit(px + fx + ox * 0.3, surf(px, pz) + 0.2, pz + fz + oz * 0.3, pv.x + ox * out, up, pv.z + oz * out,
+            // (Thrown out and up, and left behind by the hull: it has no business keeping up with her as a cloud at her side.)
+            this.spray.emit(px + fx + ox * 0.3, surf(px, pz) + 0.2, pz + fz + oz * 0.3, pv.x * 0.25 + ox * out, up, pv.z * 0.25 + oz * out,
               0.7 + Math.random() * 0.9 + high * 0.6, 0.5 + Math.random() * 0.8, 2.4, 0.2 + 0.25 * Math.random());
           }
         }
       }
     }
-    this.bowFoam.update(dt, (t) => (t < 0.03 ? t / 0.03 : Math.pow(1 - t, 0.9)), surf, 0.35, { x: 0, z: 0 });
-    this.foam.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.6)), surf, 0.25, { x: 0, z: 0 });
+    // The foam lies on the sea and goes where its surface goes: the wind's drag and the slow eddies (the same field the
+    // simulated sea carries its own wake by), so a wake drifts, meanders and breaks into patches instead of standing still.
+    const flowT = this.visualTime % FLOW_PERIOD, wdr = (wind.fromDeg * Math.PI) / 180, drag = 0.035 * wind.speed;
+    const driftX = -Math.cos(wdr) * drag, driftZ = -Math.sin(wdr) * drag;
+    const onSurface = (x: number, z: number, out: { x: number; z: number }) => { surfaceFlow(x, z, flowT, out); out.x += driftX; out.z += driftZ; };
+    this.bowFoam.update(dt, (t) => (t < 0.03 ? t / 0.03 : Math.pow(1 - t, 0.9)), surf, 0.35, { x: 0, z: 0 }, 0, onSurface);
+    this.foam.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.6)), surf, 0.25, { x: 0, z: 0 }, 0, onSurface);
 
     this.splashBudget = 280;
     // ---- Funnel smoke (funnels 1–3) ----
@@ -785,7 +798,7 @@ export class Effects {
     this.fire.update(dt, (t) => Math.pow(1 - t, 2), null, 2.5, windV, 3);
     this.spray.setLight(light);
     this.sprayGravity(dt, simTime);
-    this.spray.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.2)), null, 0.4, windV, -6);
+    this.spray.update(dt, (t) => (t < 0.05 ? t / 0.05 : Math.pow(1 - t, 1.2)), null, 0.9, windV, -6);
   }
 
   /** What drifts under water, lit as the water there is (`light` 0…1). Call before update, which draws it. */

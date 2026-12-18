@@ -5,9 +5,13 @@ import type { WaterSim } from '../WaterSim';
 import type { ScrewNow } from '../../render/Effects';
 import { SeaCompute, MAX, type SeaStep } from './SeaCompute';
 import code from './sea.wgsl?raw';
+import { FLOW_PERIOD } from './SurfaceFlow';
 
-/** Cells and side (m) of the square: 1.25 m cells. 1024 cells cost nine times as much for a bow wave 7 % higher. */
-const N = 512, SIZE = 640;
+/**
+ * Cells and side (m) of the square: 1.56 m cells. (1024 cells cost nine times as much for a bow wave 7 % higher.) The wake lies
+ * astern of her, most of the square's length (see step): 800 m leaves almost 600 m of it clear, over a minute at 20 knots.
+ */
+const N = 512, SIZE = 800;
 /** Most steps a second: a wave 2.5 m long takes over a second to pass, so every frame would be waste at 120 fps. */
 const RATE = 64;
 /** Longest step (simulated s): the waves are exact at any step, the hull's push is smeared past this. */
@@ -28,11 +32,18 @@ export interface HullTable { data: Float32Array; version: number; xMin: number; 
 export class WaveGrid implements WaterSim {
   readonly centre = new THREE.Vector2();
   readonly size = SIZE;
+  /** What the wind drags the surface along at (m/s, world): set by the ocean from the wind. */
+  readonly surfaceDrift = new THREE.Vector2();
+  /** The rudder's angle (rad, + = trailing edge to starboard): it turns the centre screw's race, which runs straight at it. */
+  rudder = 0;
+  /** The ocean's visual clock (s): the eddies that carry the foam turn on it, not on simulated time (at 60× they would race). */
+  visualClock = 0;
   private sea: SeaCompute | null = null;
   private tableVersion = -1;
   private started = false;
   private pending = 0;
   private steppedAt = 0;
+  private lastStepAt = performance.now();
   private readonly lastAt = new THREE.Vector3();
   private speed = 0;
   private impulses: { x: number; z: number; radius: number; height: number }[] = [];
@@ -141,8 +152,17 @@ export class WaveGrid implements WaterSim {
       const wet = wetDisk(depth, radius);
       const shown = wet * clamp01(1.35 - depth / 13), dir = Math.sign(s.rpm), far = 4 + (10 + 10 * load) * wet;
       if (!shown) continue;
+      // The centre screw's race meets the rudder just astern of it and is turned by it, to leave at about three quarters of its angle:
+      // slid past the blade, not through it.
+      let x1 = hub.x - e[0] * dir * far, z1 = hub.z - e[2] * dir * far;
+      if (s.key === 'centre' && dir > 0 && Math.abs(this.rudder) > 1e-3) {
+        const f = Math.hypot(e[0], e[2]) || 1, fx = e[0] / f, fz = e[2] / f, a = 0.75 * this.rudder, along = Math.min(far, 9);
+        const qx = hub.x - fx * along, qz = hub.z - fz * along;
+        x1 = qx + (-fx * Math.cos(a) - fz * Math.sin(a)) * (far - along);
+        z1 = qz + (-fz * Math.cos(a) + fx * Math.sin(a)) * (far - along);
+      }
       races.push({
-        x0: hub.x - e[0] * dir * 3, z0: hub.z - e[2] * dir * 3, x1: hub.x - e[0] * dir * far, z1: hub.z - e[2] * dir * far,
+        x0: hub.x - e[0] * dir * 3, z0: hub.z - e[2] * dir * 3, x1, z1,
         radius: s.at.diameter * (0.28 + 0.28 * wet), foam: 0.54 * load * shown, milk: 0.18 * load * shown,
       });
     }
@@ -163,7 +183,14 @@ export class WaveGrid implements WaterSim {
       amp: c.amp, k: c.k, dx: c.dx, dz: c.dz, omega: c.omega,
       phase: (c.k * (c.dx * cx + c.dz * cz) - c.omega * t + c.phase) % (2 * Math.PI),
     }));
-    sea.step({ x: cx, z: cz, moveX, moveZ, dt: Math.min(took, LONGEST), restart, reflect: 1 / (1 + (this.speed / REFLECT_SPEED) ** 2), pieces, races, impulses: this.impulses, waves, probes });
+    // The surface drifts with the wind, and with the swell (Stokes drift: ω k a² along each wave, the sum of them all).
+    let dx = this.surfaceDrift.x, dz = this.surfaceDrift.y;
+    for (const c of this.waves.comps) { const u = c.omega * c.k * c.amp * c.amp; dx += u * c.dx; dz += u * c.dz; }
+    // (At high time scales each step covers many seconds: the drift is held to a few times real speed, or the wake is flung sideways.)
+    const real = Math.max(0.004, (now - this.lastStepAt) / 1000), pace = took / real, tame = Math.min(1, 3 / Math.max(pace, 1));
+    this.lastStepAt = now;
+    dx *= tame; dz *= tame;
+    sea.step({ driftX: dx, driftZ: dz, clock: this.visualClock % FLOW_PERIOD, x: cx, z: cz, moveX, moveZ, dt: Math.min(took, LONGEST), restart, reflect: 1 / (1 + (this.speed / REFLECT_SPEED) ** 2), pieces, races, impulses: this.impulses, waves, probes });
     this.impulses.length = 0;
   }
 

@@ -11,7 +11,11 @@ const ORDER: CameraMode[] = ['orbit', 'chase', 'bridge', 'free'];
 /** Seconds a switch between camera modes takes (eased, never a jump). */
 const BLEND_TIME = 0.9;
 /** Smoothing of the followed point (critically damped, s): filters jitter, never overshoots. */
-const FOLLOW_TIME = 0.28;
+const FOLLOW_TIME = 0.5;
+/** The view widens by this many degrees at speed (reached by 13 m/s ≈ 25 kn), over this many seconds: the sea rushes at the edges. */
+const SPEED_FOV = 6, SPEED_FOV_TIME = 1.8;
+/** How much of the ship's heel and pitch the drawn view takes up (a camera on a heavy ship leans with her, slowly), over this long (s). */
+const SWAY_SHARE = 0.7, SWAY_TIME = 0.8;
 /** Hysteresis (m) on the above/below-water switch, so waves passing the lens don't flicker it. */
 const SURFACE_HYSTERESIS = 0.35;
 /** The orbit's first view of her, from her middle (m), and how far off (m) the camera is too far to travel: it cuts. */
@@ -29,6 +33,8 @@ export interface CameraWorld {
   hs: number;
   /** Pieces that may be flown round as they fall: each one's group, its middle and half its length. */
   wrecks?: { g: THREE.Object3D; at: THREE.Vector3; radius: number }[];
+  /** The followed piece's speed through the water (m/s): the view widens with it. */
+  speed?: number;
   /** Hulls the orbit and chase cameras keep out of (the other ships, piece by piece): world matrix of the piece, its ship-frame x range. */
   solids?: { m: THREE.Matrix4; xa: number; xb: number }[];
 }
@@ -80,6 +86,12 @@ export const CAMERA_SHIFT_CODES = Object.keys(SHIFT_KEYS);
  * the view.
  */
 export class CameraRig {
+  private fovBoost = 0;
+  private sway = 0;
+  private readonly swayUp = new THREE.Vector3();
+  private readonly swayRight = new THREE.Vector3();
+  private readonly swayQ = new THREE.Quaternion();
+  private readonly swayAxis = new THREE.Vector3(0, 0, 1);
   mode: CameraMode = 'orbit';
   /** With a damage tool selected the left button belongs to the tool; look with the right button. */
   toolActive = false;
@@ -542,7 +554,19 @@ export class CameraRig {
       cam.position.copy(rc.position);
       cam.quaternion.copy(rc.quaternion);
     }
-    if (!this.cinema) this.unblock(cam, this.mode === 'orbit' ? c.target : this.focus, world.solids, dt);
+    if (!this.cinema) {
+      // Speed: the view opens a little as she gathers way, and closes as she slows (eased, never a pump).
+      this.fovBoost += (SPEED_FOV * THREE.MathUtils.smoothstep(world.speed ?? 0, 2, 13) - this.fovBoost) * (1 - Math.exp(-dt / SPEED_FOV_TIME));
+      const fov = settings.data.camera.fov + this.fovBoost;
+      if (Math.abs(cam.fov - fov) > 0.004) { cam.fov = fov; cam.updateProjectionMatrix(); }
+      // Weight: the view leans with her heel, slowly, so a roll in a turn or a sea is felt by the camera as a heavy thing's.
+      if (this.mode === 'orbit' || this.mode === 'chase') {
+        const up = this.swayUp.set(0, 1, 0).applyQuaternion(ship.quaternion), right = this.swayRight.set(1, 0, 0).applyQuaternion(cam.quaternion);
+        this.sway += (-SWAY_SHARE * up.dot(right) - this.sway) * (1 - Math.exp(-dt / SWAY_TIME));
+        cam.quaternion.multiply(this.swayQ.setFromAxisAngle(this.swayAxis, this.sway));
+      } else this.sway += (0 - this.sway) * (1 - Math.exp(-dt / SWAY_TIME));
+      this.unblock(cam, this.mode === 'orbit' ? c.target : this.focus, world.solids, dt);
+    }
     cam.updateMatrixWorld();
 
     // Above or below the surface, with hysteresis.

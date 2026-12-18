@@ -456,6 +456,6 @@ function letteringTexture(text: string): THREE.Texture {
   tex.flipY = true;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   return tex;
 }

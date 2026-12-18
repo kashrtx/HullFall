@@ -31,6 +31,8 @@ export interface SeaStep {
   /** The sea's waves: `phase` is the whole argument at (x, z) now. */
   waves: readonly { amp: number; k: number; dx: number; dz: number; phase: number; omega: number }[];
   probes: readonly { x: number; z: number }[];
+  /** The surface's drift (m/s: wind and swell) and the clock of its eddies (s, wrapped): what carries foam. */
+  driftX?: number; driftZ?: number; clock?: number;
 }
 
 export class SeaCompute {
@@ -113,7 +115,7 @@ export class SeaCompute {
     P.set([s.x, s.z, this.size, s.dt, s.moveX, s.moveZ, s.restart ? 1 : 0, s.reflect], 0);
     const np = Math.min(s.pieces.length, MAX.pieces), nr = Math.min(s.races.length, MAX.races), ni = Math.min(s.impulses.length, MAX.impulses);
     const nw = Math.min(s.waves.length, MAX.waves), nq = Math.min(s.probes.length, MAX.probes);
-    P.set([np, nr, ni, nw, nq], 12);
+    P.set([np, nr, ni, nw, nq, s.driftX ?? 0, s.driftZ ?? 0, s.clock ?? 0], 12);
     for (let i = 0; i < np; i++) { const p = s.pieces[i], o = PIECES + i * 20; P.set(p.inv, o); P[o + 16] = p.xa; P[o + 17] = p.xb; }
     for (let i = 0; i < nr; i++) { const r = s.races[i]; P.set([r.x0, r.z0, r.x1, r.z1, r.radius, r.foam, r.milk, r.pull ?? 0], RACES + i * 8); }
     for (let i = 0; i < ni; i++) { const m = s.impulses[i]; P.set([m.x, m.z, m.radius, m.height], IMPULSES + i * 4); }

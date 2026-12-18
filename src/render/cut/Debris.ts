@@ -40,6 +40,9 @@ export class Debris {
   waterY: (x: number, z: number) => number = () => 0;
   /** Where wind and waves carry what is afloat (m/s, world). */
   readonly drift = new THREE.Vector3();
+  /** The water the ship moves about her (her screws' draw and race, the pull along her side): adds its velocity at a place; what floats is carried by it. */
+  wash: ((x: number, y: number, z: number, out: THREE.Vector3) => boolean) | null = null;
+  private readonly washed = new THREE.Vector3();
   /** What stands on the decks between two ship-frame x, as boxes in her frame (houses, stumps, boats). */
   solids: (x0: number, x1: number) => THREE.Box3[] = () => [];
   /** Everything heavier than this many at once is dropped, oldest first. */
@@ -216,6 +219,7 @@ export class Debris {
       if (b.density < 1 && sub < 0.95) {
         // Afloat: carried along by wind and waves, and lying on its flat side (a boat on her keel).
         b.v.addScaledVector(this.drift, 1 - k);
+        if (this.wash && this.wash(b.C.x, b.C.y, b.C.z, this.washed.set(0, 0, 0))) b.v.addScaledVector(this.washed, 1 - k);
         const u = n.set(0, 1, 0).applyQuaternion(b.q), s = b.h.y > 0.4 || u.y >= 0 ? 1 : -1, a = 3 * h * s;
         b.w.x -= u.z * a; b.w.z += u.x * a;
       }

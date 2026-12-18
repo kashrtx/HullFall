@@ -99,7 +99,7 @@ export class DynamicWater {
     }
   }
 
-  shiftOrigin(dx: number, dz: number) { this.spill.shiftOrigin(dx, dz); }
+  shiftOrigin(dx: number, dz: number) { this.spill.shiftOrigin(dx, dz); this.trails.shiftOrigin(dx, dz); }
 
   /**
    * Once a frame, after Effects.update (whose view of the camera the particles use).
@@ -142,6 +142,7 @@ export class DynamicWater {
     this.sheet.update();
     this.streamsView.update(simDt, this.streams, pieceOf);
     this.sea?.setInflows(this.rushing);
+    if (this.sea) this.sea.rudder = (phys.propulsion.rudderAngle * Math.PI) / 180;
 
     if (simDt > 0) this.surface.update(simDt, (c) => f.state[c].volume, up, this.inlets);
     if (this.strip.visible) this.strip.animate(simDt > 0 ? frameDt : 0, (c) => f.state[c].volume / phys.compartments[c].capacity, up, this.inlets, f.openings);
@@ -149,7 +150,8 @@ export class DynamicWater {
     const frames = (x: number) => this.ship.groupAt(x), aft = segs[segs.length - 1].body.linvel();
     v.set(1, 0, 0).transformDirection(frames(2).matrixWorld);
     const speed = v.x * aft.x + v.y * aft.y + v.z * aft.z;
-    this.trails.update(simDt, this.ship.screws(), frames, speed, camera.position, (x, z) => this.waves.height(x, z, renderT), light);
+    this.trails.update(simDt, this.ship.screws(), frames, speed, camera.position, (x, z) => this.waves.height(x, z, renderT), light,
+      { halfBreadth: (x, y) => phys.hull.halfBreadth(x, y), rudder: (phys.propulsion.rudderAngle * Math.PI) / 180 });
 
     // Falling water is shown at its own pace, but has to keep up with her at any time scale.
     const real = simDt > 0 ? Math.min(frameDt, 0.05) : 0, pace = real > 0 ? simDt / real : 0, main = phys.main.body.linvel();

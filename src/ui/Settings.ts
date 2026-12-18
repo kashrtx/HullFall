@@ -68,6 +68,9 @@ export interface SettingsData {
     /** The camera's lens: focus, film grading and grain. */
     lens: boolean;
     motionBlur: boolean;
+    /** The picture's look, a film's grade and its flaws (needs post-processing), and how much of it, 0…1. */
+    look: 'natural' | 'cinematic' | 'widescreen' | 'noir1912' | 'vintage';
+    lookStrength: number;
     /** FSR 1: the share of the resolution drawn and scaled up from. 'auto': all of it, less only as dynamic resolution needs. */
     upscale: 'off' | 'auto' | 'quality' | 'balanced' | 'performance';
     /** Not a setting: saved since Ultra's dynamic resolution became off by default (older saves are given that once). */
@@ -85,7 +88,7 @@ export interface SettingsData {
 
 export const DEFAULT_SETTINGS: SettingsData = {
   audio: { master: 0.8, engines: 1, water: 0.9, collisions: 1, horns: 0.9, ambience: 0.7, people: 1, ui: 0.6, music: 0.7, muteWhenHidden: true },
-  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, motionBlur: false, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
+  graphics: { preset: 'high', pixelRatio: 2, shadows: true, particles: 1, stars: true, shadowRes: 4096, oceanDetail: 384, reflections: 0.5, postFx: 'full', adaptiveRes: true, targetFps: 0, underwaterView: 'clear', water: 'simulated', ao: true, lens: true, motionBlur: false, look: 'natural', lookStrength: 1, upscale: 'quality', ultraFixedRes: true, nightBrightness: 0 },
   physics: { instantEngines: false, helmOrders: 'modern', maxTimeScale: 60 },
   world: { ...DEFAULT_TERRAIN, keepMap: true },
   controls: {
@@ -126,14 +129,14 @@ function merge<T>(base: T, over: unknown): T {
 
 /** Allowed values for every enumerated setting, and [min, max] for every numeric one. */
 const ENUMS: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], readonly (string | number)[]>> } = {
-  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [0, 30, 60, 90, 120, 144, 165, 240], underwaterView: ['clear', 'realistic'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
+  graphics: { preset: ['low', 'medium', 'high', 'ultra'], shadowRes: [1024, 2048, 4096, 8192], oceanDetail: [192, 256, 384, 512], reflections: [0, 0.35, 0.5, 0.75], postFx: ['off', 'fast', 'full'], targetFps: [0, 30, 60, 90, 120, 144, 165, 240], underwaterView: ['clear', 'realistic'], look: ['natural', 'cinematic', 'widescreen', 'noir1912', 'vintage'], water: ['drawn', 'simulated'], upscale: ['off', 'auto', 'quality', 'balanced', 'performance'] },
   physics: { helmOrders: ['modern', 'tiller1912'] },
   world: { kind: ['flat', 'dunes', 'hills', 'ridges', 'canyon', 'seamounts'], land: ['off', 'islands', 'coast', 'strait'] },
   interface: { units: ['nautical', 'metric', 'imperial'] },
 };
 const RANGES: { [G in keyof SettingsData]?: Partial<Record<keyof SettingsData[G], [number, number]>> } = {
   audio: { master: [0, 1], engines: [0, 1.5], water: [0, 1.5], collisions: [0, 1.5], horns: [0, 1.5], ambience: [0, 1.5], people: [0, 1.5], ui: [0, 1.5], music: [0, 1] },
-  graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5], nightBrightness: [0, 1] },
+  graphics: { pixelRatio: [0.5, 2], particles: [0.1, 1.5], nightBrightness: [0, 1], lookStrength: [0, 1] },
   physics: { maxTimeScale: [1, 60] },
   world: { relief: [0, 1], roughness: [0, 1], detail: [0, 1], scale: [250, 3000], landBearing: [0, 359], landDistance: [700, 8000], landHeight: [15, 600], seed: [1, 999999] },
   accessibility: { uiScale: [0.7, 1.5] },

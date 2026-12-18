@@ -2,6 +2,7 @@ import { Distress } from '../sim/Distress';
 import * as T from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ShipEntity } from '../ship/ShipEntity';
+import type { Slipstream } from './Slipstream';
 import { Emitter, type AudioEngine } from '../audio/AudioEngine';
 import { lifeboatParts } from './ship/ExteriorBuilder';
 
@@ -20,6 +21,8 @@ interface Boat {
   position: T.Vector3;
   heading: number;
   distance: number;
+  /** The speed the water about the ship carries it at just now (m/s, world; see Slipstream). */
+  swept: T.Vector3;
 }
 export interface EvacuationSave {
   distress?: Partial<Omit<Distress, 'observe'>>;
@@ -93,6 +96,7 @@ function schedule(stations: Station[]): Boat[] {
       position: new T.Vector3(),
       heading: 0,
       distance: 0,
+      swept: new T.Vector3(),
       occupants: 27,
       status: 'waiting',
     };
@@ -269,6 +273,10 @@ export class Evacuation {
     mesh.setMatrixAt(mesh.count++, o.matrix);
   }
 
+  /** The water the ship moves about her (see Slipstream): lifeboats afloat are carried by it, and drawn into her screws. */
+  slipstream: Slipstream | null = null;
+  private readonly washed = new T.Vector3();
+
   update(
     dt: number,
     time: number,
@@ -441,6 +449,22 @@ export class Evacuation {
             const delta = Math.atan2(-z, x) - course;
             course += T.MathUtils.clamp(Math.atan2(Math.sin(delta), Math.cos(delta)), -dt * 0.35, dt * 0.35);
             b.course = course;
+          }
+        }
+        // The water she moves: her screws draw a boat in and throw it astern, the pull along her side holds it to her. A
+        // boat that is drawn into the blades is struck as one was in the Kea Channel; one that is pulled can pull away by oar.
+        if (!paused && dt > 0 && this.slipstream) {
+          if (this.slipstream.at(p.x, p.y, p.z, this.washed.set(0, 0, 0))) {
+            const k = Math.min(1, dt * 1.5);
+            b.swept.x += (this.washed.x - b.swept.x) * k; b.swept.z += (this.washed.z - b.swept.z) * k;
+          } else { const k = Math.min(1, dt * 1.5); b.swept.x -= b.swept.x * k; b.swept.z -= b.swept.z * k; }
+          p.x += b.swept.x * dt; p.z += b.swept.z * dt;
+          if (!premature && this.slipstream.strikes(p.x, p.y, p.z)) {
+            b.status = 'lost';
+            this.impacts.push({ at: p.clone(), time });
+            this.splash(p.clone());
+            this.onImpact?.(p.clone());
+            continue;
           }
         }
         const stride = paused || (premature && b.distance === 0 && this.incident < 85)

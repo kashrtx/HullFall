@@ -3,6 +3,19 @@ import { settings, ACTION_LABELS, applyPreset, keyLabel, type Action, type Graph
 const CSS = `
 #settings { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.55); font: 14px var(--ui-font); color: #e8eef2; }
 #settings.open { display: flex; }
+/* Choosing a look: the menus step right out of the way and a small picker floats over the live picture. */
+body.looking #settings, body.looking #menu { visibility: hidden !important; }
+#lookpick { position: fixed; left: 50%; bottom: 6vh; transform: translateX(-50%); z-index: 40; display: none; flex-direction: column; gap: 8px; width: min(640px, 94vw); box-sizing: border-box; padding: 12px 14px 12px; background: rgba(11,19,27,.88); backdrop-filter: blur(8px); border: 1px solid rgba(224,196,140,.4); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.55); font: 14px var(--ui-font); color: #e8eef2; }
+#lookpick.open { display: flex; }
+#lookpick .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+#lookpick .chip { flex: 1 1 100px; background: #1d2833; color: #cfdbe4; border: 1px solid #39495a; border-radius: 7px; padding: 8px 6px; cursor: pointer; font: inherit; text-align: center; }
+#lookpick .chip:hover { border-color: #e0b85a; }
+#lookpick .chip.on { background: rgba(90,64,24,.75); border-color: #e0b85a; color: #fff; }
+#lookpick .desc { color: #aab9c4; min-height: 1.3em; }
+#lookpick .line { display: flex; align-items: center; gap: 10px; } #lookpick .line label { color: #cfdbe4; }
+#lookpick input[type=range] { flex: 1; accent-color: #e0b85a; } #lookpick .val { width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
+#lookpick .done { background: var(--ui-btn); color: #f6e6c2; border: 1px solid var(--ui-line); border-radius: 6px; padding: 6px 16px; cursor: pointer; font: inherit; }
+#lookpick .hint { color: #7f95a5; font-size: 12px; }
 #settings .box { width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: rgba(11,19,27,.97); border: 1px solid rgba(224,196,140,.35); border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
 #settings header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--ui-line); }
 #settings header h3 { margin: 0; font: 22px var(--ui-serif); color: var(--ui-brass); }
@@ -32,6 +45,67 @@ export class SettingsMenu {
   readonly el: HTMLDivElement;
   private tab: Tab = 'world';
   private body: HTMLDivElement;
+  private picker: HTMLDivElement | null = null;
+  private static readonly LOOKS: [SettingsData['graphics']['look'], string, string][] = [
+    ['natural', 'Natural', 'The picture as drawn: realism'],
+    ['cinematic', 'Cinematic', 'Warm highlights, cool shadows, a little film grain'],
+    ['widescreen', 'Widescreen', 'The cinematic grade in a 2.39:1 frame'],
+    ['noir1912', '1912', 'Silent film: black and white, grain, scratches, dust and flicker'],
+    ['vintage', 'Vintage', 'A faded, warm colour print'],
+  ];
+  /** The picker for the look: the menus hide, and a small bar floats over the live picture, so each choice is seen as it is made. */
+  private openLookPicker() {
+    const g = settings.data.graphics;
+    if (!this.picker) {
+      const p = (this.picker = document.createElement('div'));
+      p.id = 'lookpick'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'Choose a look');
+      p.innerHTML = `<div class="chips">${SettingsMenu.LOOKS.map(([k, n]) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+        <div class="desc"></div>
+        <div class="line"><label>Strength</label><input type="range" min="0" max="1" step="0.05"><span class="val"></span><button class="done">Done</button></div>
+        <div class="hint">← → to change the look, Esc or Enter when done</div>`;
+      document.body.appendChild(p);
+      const sync = () => {
+        const cur = settings.data.graphics;
+        p.querySelectorAll<HTMLElement>('.chip').forEach((c) => c.classList.toggle('on', c.dataset.k === cur.look));
+        p.querySelector('.desc')!.textContent = SettingsMenu.LOOKS.find(([k]) => k === cur.look)?.[2] ?? '';
+        const r = p.querySelector('input')!; r.value = String(cur.lookStrength);
+        p.querySelector('.val')!.textContent = `${Math.round(cur.lookStrength * 100)}%`;
+      };
+      (p as unknown as { sync: () => void }).sync = sync;
+      p.querySelector('.chips')!.addEventListener('click', (e) => {
+        const k = (e.target as HTMLElement).dataset.k as SettingsData['graphics']['look'] | undefined;
+        if (!k) return;
+        settings.data.graphics.look = k;
+        // (Choosing a look from "natural" with the strength at nothing would show nothing: bring it up.)
+        if (settings.data.graphics.lookStrength < 0.05) settings.data.graphics.lookStrength = 1;
+        settings.commit(); sync();
+      });
+      p.querySelector('input')!.addEventListener('input', (e) => { settings.data.graphics.lookStrength = Number((e.target as HTMLInputElement).value); settings.commit(); sync(); });
+      p.querySelector('.done')!.addEventListener('click', () => this.closeLookPicker());
+      window.addEventListener('keydown', (e) => {
+        if (!p.classList.contains('open')) return;
+        if (e.code === 'Escape' || e.code === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); this.closeLookPicker(); return; }
+        if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+          e.preventDefault(); e.stopImmediatePropagation();
+          const i = SettingsMenu.LOOKS.findIndex(([k]) => k === settings.data.graphics.look), n = SettingsMenu.LOOKS.length;
+          settings.data.graphics.look = SettingsMenu.LOOKS[(i + (e.code === 'ArrowRight' ? 1 : n - 1)) % n][0];
+          if (settings.data.graphics.lookStrength < 0.05) settings.data.graphics.lookStrength = 1;
+          settings.commit(); sync();
+        }
+      }, { capture: true });
+    }
+    void g;
+    (this.picker as unknown as { sync: () => void }).sync();
+    this.picker.classList.add('open');
+    document.body.classList.add('looking');
+    (this.picker.querySelector('.chip.on') as HTMLElement | null)?.focus();
+  }
+  private closeLookPicker() {
+    if (!this.picker?.classList.contains('open')) return;
+    this.picker.classList.remove('open');
+    document.body.classList.remove('looking');
+    if (this.isOpen) this.render();
+  }
   private waitingFor: Action | null = null;
   /** Play the collision of 1912. */
   onNight1912: (() => void) | null = null;
@@ -86,6 +160,7 @@ export class SettingsMenu {
     if (tab) this.tab = tab;
     // Closing cancels a key capture in progress (otherwise the next key would bind out of sight).
     this.waitingFor = null;
+    if (!open) this.closeLookPicker();
     if (open === this.isOpen) return;
     this.el.classList.toggle('open', open);
     if (open) {
@@ -193,6 +268,13 @@ export class SettingsMenu {
         select('graphics', 'postFx', 'Post-processing', [['off', 'Off'], ['fast', 'Bloom + FXAA'], ['full', 'Bloom + 4× MSAA']], 'Glare from the sun and lamps, anti-aliasing, lens vignette');
         slider('graphics', 'particles', 'Particle density', 0.1, 1.5, 0.05, 'Wake foam, smoke, steam');
         check('graphics', 'motionBlur', 'Motion blur', 'Softens camera pans. Requires post-processing and respects Reduce motion.');
+        {
+          const lb = document.createElement('button'); lb.className = 'key';
+          const cur = SettingsMenu.LOOKS.find(([k]) => k === d.graphics.look);
+          lb.textContent = `${cur?.[1] ?? 'Natural'} ▸`;
+          lb.addEventListener('click', () => this.openLookPicker());
+          row('Look', 'A film\'s grade and its flaws over the picture: colour, grain, dust, scratches, flicker. Opens a picker over the live picture. Needs post-processing', lb);
+        }
         check('graphics', 'lens', 'Cinematic lens', 'Focus on what you are looking at, film colour and grain, as through a camera (needs post-processing)');
         select('graphics', 'upscale', 'Upscaling (AMD FSR 1)', [['off', 'Off'], ['auto', 'Auto: full, less when slow'], ['quality', 'Quality (77 %)'], ['balanced', 'Balanced (67 %)'], ['performance', 'Performance (59 %)']], 'Draws at a lower resolution and scales up with sharp edges: higher frame rates for a little fine detail (needs post-processing)');
         check('graphics', 'ao', 'Ambient occlusion', 'Soft shade where surfaces meet: under the boats, in corners, along the waterline (needs post-processing)');
