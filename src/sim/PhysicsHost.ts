@@ -34,6 +34,7 @@ export class PhysicsHost {
   private worker: Worker | null = null;
   private outbox: Command[] = [];
   private seq = 0;
+  private resetSeq = 0;
   /** The last command whose effect no older state may undo (see BARRIERS). */
   private barrier = 0;
   /** Damage tables received while commands were still on their way: applied once they have settled. */
@@ -84,7 +85,7 @@ export class PhysicsHost {
       w.onmessage = (e: MessageEvent<FromWorker>) => {
         const m = e.data;
         if (m.type === 'error') { this.onError?.(m.message); return; }
-        if (m.type !== 'state') return;
+        if (m.type !== 'state' || m.ack < this.resetSeq) return;
         this.pendingEvents.push(m.events);
         // The worker sends the damage-cell table only when it changes: if the state it came with is
         // replaced before we apply it, carry the table forward instead of losing it.
@@ -122,6 +123,13 @@ export class PhysicsHost {
         if ((depth === 0 || NESTED.has(path)) && !this.suppress) {
           this.outbox.push({ path, args: structuredClone(args) });
           this.seq++;
+          if (path === 'reset') {
+            // Do not replay the previous voyage's blasts, tears or damage on a reused hull.
+            this.resetSeq = this.seq;
+            this.pendingEvents.length = 0;
+            this.latest = null;
+            this.held.cells = this.held.openings = null;
+          }
           if (BARRIERS.has(path)) this.barrier = this.seq;
         }
         const pieces = this.phys.breaks.length;

@@ -70,7 +70,7 @@ export interface ShipStateMsg {
     /** Only sent when they have changed (a hull in many pieces has hundreds). */
     openings: Opening[] | null;
     /** The ship's own doors (open?), then the bulkheads torn by damage. */
-    doors: boolean[]; ruptures: Door[];
+    doors: boolean[]; jammed?: boolean[]; ruptures: Door[];
     /** Numbering of the next opening, so both sides name new ones alike. */
     seq: number; damageTime: number | null; inflow: number; segOf: number[] | null;
   };
@@ -128,6 +128,13 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
   for (const k of GIRDER_SCALARS) girder[k] = g[k];
   for (const k of GIRDER_ARRAYS) girder[k] = (g[k] as Float64Array).slice();
   const pr = phys.propulsion;
+  const doors: boolean[] = [], ruptures: Door[] = [];
+  let jammed: boolean[] | undefined;
+  for (const d of f.doors) {
+    if (d.rupture) { ruptures.push(d); continue; }
+    if (d.jammed) (jammed ??= [])[doors.length] = true;
+    doors.push(d.open);
+  }
   return {
     segs: phys.segments.map((sg) => ({
       pos: vec(sg.body.translation()), rot: { ...(sg.body.rotation() as Quat) },
@@ -140,8 +147,7 @@ export function captureState(phys: ShipPhysics, withCells: boolean, withOpenings
     })),
     flood: {
       wing: Array.from(f.wing), flows: f.flows.slice(), vol, net, sol, over: f.state.map((s) => s.overtopping),
-      openings: withOpenings ? f.openings : null, doors: f.doors.filter((d) => !d.rupture).map((d) => d.open),
-      ruptures: f.doors.filter((d) => d.rupture), seq: f.nextId, damageTime: f.damageTime, inflow: f.totalInflowRate, segOf: f.segOf,
+      openings: withOpenings ? f.openings : null, doors, jammed, ruptures, seq: f.nextId, damageTime: f.damageTime, inflow: f.totalInflowRate, segOf: f.segOf,
     },
     cells: withCells ? phys.damage.cells.map((c) => ({
       energy: c.energy, span: c.span, dent: c.dent, strain: c.strain, seamLen: c.seamLen, seamGap: c.seamGap,
@@ -206,7 +212,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   });
   if (settled) {
     const own = f.doors.filter((d) => !d.rupture);
-    own.forEach((d, i) => { d.open = fl.doors[i] ?? d.open; });
+    own.forEach((d, i) => { d.open = fl.doors[i] ?? d.open; d.jammed = fl.jammed?.[i] ?? false; });
     if (fl.ruptures.length || own.length !== f.doors.length) f.doors = [...own, ...fl.ruptures];
   }
   if (fl.wing) f.wing.set(fl.wing);
@@ -264,6 +270,7 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   phys.anchor.length = s.ship.rode;
   phys.anchor.status = s.ship.anchorStatus;
   phys.founderedAt = s.ship.founderedAt;
+  phys.seabedY = s.ship.seabedY;
   phys.beachedAt = s.ship.beachedAt ?? null;
   phys.verdict = s.ship.verdict ?? null;
   f.pumps = s.ship.pumps ?? 0;
@@ -272,7 +279,6 @@ export function applyState(phys: ShipPhysics, s: ShipStateMsg, settled = true) {
   phys.dbPull = s.ship.dbPull;
   phys.groundDrag = s.ship.groundDrag;
   phys.bowStrike1916 = s.ship.bowStrike1916 ?? false;
-  phys.seabedY = s.ship.seabedY;
   phys.obstacles.apply(s.obstacles, settled);
   phys.crack = s.ship.crack ? { ...s.ship.crack } : null;
   const forces = new Map(s.pullForces);

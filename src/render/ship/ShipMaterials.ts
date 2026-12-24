@@ -38,6 +38,8 @@ export function reflectionMask(): any {
 export const { flagWind, shipLights } = playerShader;
 /** 0 by day … 1 at night: lit windows only show up once it is dark enough. */
 export const darkness = uniform(0);
+/** Surface water left by rain, shared by the liners in the same weather. */
+export const rainFilm = uniform(0);
 
 const WARM = color(0xffd9a0);
 
@@ -183,7 +185,7 @@ function paintMaterial(shipLights: typeof playerShader.lampPower, side: THREE.Si
   const m = new THREE.MeshStandardNodeMaterial({ side });
   const tint = attribute('tint', 'vec4') as any, finish = attribute('finish', 'vec4') as any, glow = attribute('glow', 'vec3') as any;
   const g = grime();
-  m.colorNode = tint.xyz.mul(float(1).sub(g.patch.mul(tint.w.mul(2.2)))).mul(g.patch.mul(-0.1).add(g.fine.mul(0.06)).add(1.02)).mul(mix(vec3(1), vec3(0.72, 0.65, 0.56), g.run.mul(0.42)));
+  m.colorNode = tint.xyz.mul(float(1).sub(min(0.92, g.patch.mul(tint.w.mul(2.2))))).mul(g.patch.mul(-0.1).add(g.fine.mul(0.06)).add(1.02)).mul(mix(vec3(1), vec3(0.72, 0.65, 0.56), g.run.mul(0.42)));
   m.roughnessNode = clamp(finish.x.add(g.patch.sub(0.5).mul(0.16)), 0.05, 1);
   m.metalnessNode = finish.y;
   // Spill is marked by a negative day glow (see GeoBuilder): a warm pool at the funnel's foot, brighter on the sides
@@ -248,13 +250,22 @@ export function makeShipMaterials(shader = playerShader) {
     // Fade seams with distance (fwidth large) to the average tone.
     const fade = clamp(float(1).sub(aaz.mul(3)), 0, 1);
     // Holystoned yellow pine: warm tan, plank to plank variation, black pitch in the seams.
-    const tone = hash(plank.add(floor(xq).mul(131))).mul(0.22).add(0.86);
+    const board = hash(plank.add(floor(xq).mul(131)));
+    const resolved = smoothstep(1.1, 0.18, aaz);
+    const tone = mix(0.97, board.mul(0.22).add(0.86), resolved);
     // Grain along each plank (its own piece of the pattern), and the wear and damp of a whole deck.
     const fibre = texture(noiseMap(), vec2(positionGeometry.x.div(2.6).add(hash(plank).mul(7)), positionGeometry.z.div(0.31))), worn = texture(noiseMap(), positionGeometry.xz.div(21)).toVar();
     const grain = fibre.r.mul(0.16).add(0.92).mul(worn.r.mul(0.2).add(0.88));
     const wood = mix(color(0xa1805a), color(0x8f8674), worn.g.mul(0.55)).mul(tone).mul(grain);
-    deck.colorNode = mix(wood, color(0x2a2119), max(seamZ, seamX).mul(fade).mul(0.85));
-    deck.roughnessNode = float(0.6).add(hash(plank).mul(0.1)).add(worn.r.mul(0.25));
+    // Water collects first in caulking and low spots. Reuse the grain
+    // and wear maps so highlights follow the boards without another pass.
+    const joint = max(seamZ, seamX).mul(fade);
+    const damp = clamp(rainFilm.mul(worn.b.mul(0.8).add(0.65)).add(joint.mul(rainFilm).mul(0.4)), 0, 1).toVar();
+    deck.colorNode = mix(wood, color(0x2a2119), joint.mul(0.85)).mul(float(1).sub(damp.mul(0.29)));
+    const dry = float(0.65).add(board.sub(0.5).mul(0.1).mul(resolved)).add(worn.r.mul(0.25));
+    deck.roughnessNode = mix(dry, fibre.g.mul(0.11).add(0.2), damp);
+    const across = fibre.g.sub(0.5).mul(0.045).add(fract(zq).sub(0.5).mul(seamZ).mul(0.13)).mul(resolved);
+    deck.normalNode = shader.bentNormal(normalLocal.add(vec3(0, 0, across.mul(abs(normalLocal.y)))).normalize().mul(faceDirection));
   }
 
   // Railings: one alpha-tested quad per run, the stanchions and rails drawn by the shader.
@@ -279,7 +290,7 @@ export function makeShipMaterials(shader = playerShader) {
   // Everything built in the ship frame follows the hull girder's bending.
   for (const m of Object.values(all)) {
     m.positionNode = shader.bentPosition();
-    m.normalNode = shader.bentNormal(normalLocal.mul(faceDirection));
+    if (m !== deck) m.normalNode = shader.bentNormal(normalLocal.mul(faceDirection));
     m.maskNode = reflectionMask();
   }
   const cloth = attribute('win', 'vec4');

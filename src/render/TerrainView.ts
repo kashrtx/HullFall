@@ -171,11 +171,16 @@ export class TerrainView {
   lead() { if (this.made) this.uSnow.value = Math.max(95, 0.85 * this.made.s.landHeight); }
   /** Left as it stands, but where the floating origin now puts it. */
   hold() {
-    this.group.position.set(-this.ground.origin.x, 0, -this.ground.origin.z);
+    const { x, z } = this.ground.origin;
+    if (this.group.position.x === -x && this.group.position.z === -z) return;
+    this.group.position.set(-x, 0, -z);
     this.group.updateMatrixWorld();
   }
 
-  shiftOrigin() { this.rockAt.set(1e9, 0); this.treeAt.set(1e9, 0); this.planting = null; }
+  private lastView = new THREE.Vector3();
+  private lastRange = -1;
+  private lastBelow = false;
+  shiftOrigin() { this.lastRange = -1; this.rockAt.set(1e9, 0); this.treeAt.set(1e9, 0); this.planting = null; }
 
   private key(l: number, i: number, j: number) { return `${l}|${i}|${j}`; }
 
@@ -245,8 +250,7 @@ export class TerrainView {
   update(cam: THREE.Vector3, below: boolean, fog: number, t: number, sun: number, budget = 2.5) {
     const g = this.ground, o = g.origin;
     this.tick++;
-    this.group.position.set(-o.x, 0, -o.z);
-    this.group.updateMatrixWorld();
+    this.hold();
     if (this.version !== g.version) {
       this.version = g.version;
       this.made = g.terrain;
@@ -265,11 +269,18 @@ export class TerrainView {
     this.uTime.value = t % 3600;
     this.uSun.value = sun;
     const x = cam.x + o.x, z = cam.z + o.z, land = g.terrain.s.land !== 'off';
+    const range = Math.min(FAR, fog);
+    this.uReach.value = range - TREE_TOP;
+    // Visibility and LOD are radial. Camera rotation and tiny bobbing motions
+    // need no tree traversal. Always finish queued terrain, ports and planting.
+    if (this.ready && below === this.lastBelow && Math.abs(range - this.lastRange) < 1 &&
+        this.lastView.distanceToSquared(cam) < 1) return;
+    this.lastView.copy(cam);
+    this.lastRange = range;
+    this.lastBelow = below;
     for (const s of this.shown) s.mesh.visible = false;
     this.shown.length = 0;
     this.want.length = 0;
-    const range = Math.min(FAR, below ? fog : Math.min(fog, FAR));
-    this.uReach.value = range - TREE_TOP;
     // Stream at most one batch per frame. Origin shifts move the parent
     // exactly as they do for the terrain. Never rebuild on camera motion.
     let built = false;

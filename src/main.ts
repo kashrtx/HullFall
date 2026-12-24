@@ -19,7 +19,7 @@ import { SHORE_DEPTH, type ShipTelemetry } from './ship/ShipPhysics';
 import { WaveField, seaStateLabel } from './world/Waves';
 import { Ocean } from './world/Ocean';
 import { SinkingFx } from './render/SinkingFx';
-import { flagWind, darkness, mainCameraAbove, shipLights } from './render/ship/ShipMaterials';
+import { flagWind, rainFilm, darkness, mainCameraAbove, shipLights } from './render/ship/ShipMaterials';
 import { Environment } from './world/Environment';
 import { loading } from './ui/LoadingScreen';
 import { setWaterLight } from './world/WaterLight';
@@ -902,6 +902,7 @@ async function main() {
   // ---------- Damage tools ----------
   const toolsUi = (tools = new Tools(ship, camera, controls, renderer.domElement, scene, waves, effects, worldSounds, () => sim.simTime, objects, obstacles, fleet.ships));
   fleet.onRemove = s => {
+    traffic.forget(s);
     toolsUi.forget(s);
     trafficSounds.get(s)?.sounds.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, true);
   };
@@ -1968,6 +1969,9 @@ async function main() {
       if (fog) { fog.near = 1e8; fog.far = 1e9; }
     }
     darkness.value = env.night;
+    const rain = Math.sqrt(THREE.MathUtils.clamp(env.settings.rain, 0, 1));
+    const soak = rain > rainFilm.value ? 5 : 65;
+    rainFilm.value += (rain - rainFilm.value) * (title.isOpen ? 1 : -Math.expm1(-simAdvance / soak));
     // Ship's lights follow the dynamos; they flicker as the steam fails (as survivors described).
     shipLights.value = phys.lampLevel(renderT, settings.data.accessibility.reduceMotion);
     postFx.update(env.night, rig.underwater, ocean.clarity.value, camera.position.distanceTo(controls.target), !sim.paused && !settings.data.accessibility.reduceMotion);

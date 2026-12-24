@@ -31,3 +31,19 @@ it('a reset ship answers to the water after a wreck that had been bedded down', 
   expect(Math.hypot(v.x, v.z) / 0.514444).toBeLessThan(11.9);   // the water has slowed her
   ship.events.free(); world.free();
 }, 60000);
+
+it('keeps a grounded hull locked until the seabed actually moves', async () => {
+  await RAPIER.init();
+  const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
+  const ship = new ShipPhysics(linerSpec('RMS Titanic', true), world, { renderMeshes: false });
+  ship.reset(120);
+  const lock = ship as unknown as { hung: Set<number> };
+  const b = ship.main.body;
+  b.setEnabledTranslations(false, true, false, true);
+  lock.hung.add(b.handle);
+  ship.seabedY = -120;
+  expect(lock.hung.has(b.handle)).toBe(true);
+  ship.seabedY = -300;
+  expect(lock.hung.has(b.handle)).toBe(false);
+  ship.events.free(); world.free();
+});

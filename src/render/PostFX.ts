@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { pass, renderOutput, uniform, uv, float, floor, fract, sin, dot, clamp, smoothstep, vec2, vec3, vec4, min, max, mix, log, exp, abs, cos, atan, pow, step, select, rtt, int } from 'three/tsl';
+import { Fn, If, pass, renderOutput, uniform, uv, float, floor, fract, sin, dot, clamp, smoothstep, vec2, vec3, vec4, min, max, mix, log, exp, abs, cos, atan, pow, step, select, rtt, int } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
@@ -149,6 +149,7 @@ export class PostFX {
 
   /** Returns whether anything changed (the shaders are then built at the next draw). */
   setTier(tier: PostFxTier, ao = false, lens = false, upscale = false, motionBlur = false): boolean {
+    upscale = upscale && tier !== 'off';
     if (tier === this.tier && ao === this.ao && lens === this.lens && upscale === this.upscale && motionBlur === this.motionBlur) return false;
     this.dispose();
     this.tier = tier;
@@ -156,7 +157,7 @@ export class PostFX {
     this.lens = lens;
     this.motionBlur = motionBlur;
     this.lastFrame = 0;
-    this.upscale = upscale && tier !== 'off';
+    this.upscale = upscale;
     lensWarp.k = lens && tier !== 'off' ? LENS_K : 0;
     const sized = (node: any, of = 1) => { this.scaled.push({ node, of }); node.setResolutionScale(of * (this.upscale ? this.scale : 1)); return node; };
     if (tier === 'off') return true;
@@ -316,26 +317,33 @@ export class PostFX {
         // It is gathered along that line over the time the shutter is open, the taps staggered by a noise that is the
         // same from pixel to pixel but not frame to frame (so it averages out, instead of showing as stepped copies),
         // and what is nearer than the pixel itself is not gathered (the ship's rail never smears into the sea behind it).
-        const rawDepth = (p: any) => depth.sample(clamp(p, 0, 1)).r;
-        const here = viewZ(at), nx = at.x.mul(2).sub(1), ny = at.y.mul(2).sub(1).mul(this.ySign);
-        const wide = this.tanHalf.mul(this.aspect);
-        const was = this.reproj.mul(vec4(nx.mul(wide).mul(here), ny.mul(this.tanHalf).mul(here), here.negate(), 1));
-        const ahead = max(was.z.negate(), 0.05);
-        const before = vec2(was.x.div(ahead).div(wide).mul(0.5).add(0.5), was.y.div(ahead).div(this.tanHalf).mul(this.ySign).add(1).mul(0.5));
-        const moved: any = at.sub(before).mul(this.shutterOpen).toVar();
-        const reach = moved.length().toVar();
-        const line = moved.mul(min(float(1), float(0.025).div(max(reach, 1e-6))));
-        const px = floor(uv().div(this.outPx)).add(this.noiseAt);
-        const jitter = fract(fract(dot(px, vec2(0.06711056, 0.00583715))).mul(52.9829189));
-        const own = rawDepth(at);
-        const TAPS = 12;
-        let sum: any = final.rgb, weight: any = float(1);
-        for (let i = 0; i < TAPS; i++) {
-          const p = at.add(line.mul(jitter.add(i).div(TAPS).sub(0.5)));
-          const w = smoothstep(own.sub(0.02), own.sub(0.004), rawDepth(p));
-          sum = sum.add(shown.sample(inside(p)).rgb.mul(w)); weight = weight.add(w);
-        }
-        smear = sum.div(weight).sub(final.rgb);
+        const centre = final.rgb;
+        smear = Fn(() => {
+          const delta = vec3(0).toVar();
+          If(this.shutterOpen.greaterThan(0), () => {
+            const rawDepth = (p: any) => depth.sample(clamp(p, 0, 1)).r;
+            const here = viewZ(at), nx = at.x.mul(2).sub(1), ny = at.y.mul(2).sub(1).mul(this.ySign);
+            const wide = this.tanHalf.mul(this.aspect);
+            const was = this.reproj.mul(vec4(nx.mul(wide).mul(here), ny.mul(this.tanHalf).mul(here), here.negate(), 1));
+            const ahead = max(was.z.negate(), 0.05);
+            const before = vec2(was.x.div(ahead).div(wide).mul(0.5).add(0.5), was.y.div(ahead).div(this.tanHalf).mul(this.ySign).add(1).mul(0.5));
+            const moved: any = at.sub(before).mul(this.shutterOpen).toVar();
+            const reach = moved.length().toVar();
+            const line = moved.mul(min(float(1), float(0.025).div(max(reach, 1e-6))));
+            const px = floor(uv().div(this.outPx)).add(this.noiseAt);
+            const jitter = fract(fract(dot(px, vec2(0.06711056, 0.00583715))).mul(52.9829189));
+            const own = rawDepth(at);
+            const TAPS = 12;
+            let sum: any = centre, weight: any = float(1);
+            for (let i = 0; i < TAPS; i++) {
+              const p = at.add(line.mul(jitter.add(i).div(TAPS).sub(0.5)));
+              const w = smoothstep(own.sub(0.02), own.sub(0.004), rawDepth(p));
+              sum = sum.add(shown.sample(inside(p)).rgb.mul(w)); weight = weight.add(w);
+            }
+            delta.assign(sum.div(weight).sub(centre));
+          });
+          return delta;
+        })();
       }
       if (lens) {
         // Colour fringing, growing toward the corners as a real lens's lateral chromatic aberration does.
@@ -351,51 +359,61 @@ export class PostFX {
     // ---- The look: a film's grade and flaws over the finished picture ----
     {
       const k = this.lk, w = vec3(0.2126, 0.7152, 0.0722);
-      const hash = (p: any): any => fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453));
-      const px = floor(uv().div(this.outPx)), t = k.clock;   // (t: the frame of a 24-a-second film; it all changes with it)
-      let c: any = final.rgb;
-      // The projector's lamp: a little brighter or dimmer with every frame.
-      c = c.mul(float(1).add(hash(vec2(t, 3.1)).sub(0.5).mul(k.flicker).mul(0.2)));
-      let lum: any = dot(c, w);
-      c = mix(vec3(lum), c, k.sat);
-      c = mix(c, vec3(lum).mul(k.tint), k.mono);
-      c = clamp(c.sub(0.5).mul(k.contrast).add(0.5), 0, 1);
-      lum = dot(c, w);
-      c = c.add(k.lift.mul(float(1).sub(lum))).mul(mix(vec3(1), k.gain, lum));
-      // Grain: coarser than a pixel on a film, heavier in the shadows. (Two scales, so it is clumped rather than a fine hiss.)
-      const fine = hash(px.add(vec2(t.mul(13.7), t.mul(7.1)))).sub(0.5);
-      const coarse = hash(floor(px.div(2)).add(vec2(t.mul(5.3), t.mul(9.7)))).sub(0.5);
-      c = c.add(fine.mul(0.6).add(coarse.mul(0.7)).mul(k.grain).mul(float(1.2).sub(lum)));
-      // Scratches: thin vertical lines that last a frame or two, broken along their length, light and dark.
-      for (let n = 0; n < 3; n++) {
-        const x = hash(vec2(t, 11 + n * 3.7)), on = step(0.62, hash(vec2(t, 21 + n * 5.3)));
-        const broken = step(0.3, hash(vec2(floor(uv().y.mul(7)), t.add(n))));
-        const line = smoothstep(0.0016, 0.0, abs(uv().x.sub(x))).mul(on).mul(broken).mul(k.scratch);
-        c = n % 2 ? c.sub(line.mul(0.35)) : c.add(line.mul(0.4));
-      }
-      // Dust: what lies on a real print is mostly tiny and ragged, the odd one a hair, and it is rare. It stays on the frame for a
-      // few frames (not a new scatter every time: that is a swarm of insects), sized by the picture's height so it is the same at any
-      // resolution, and a few are light (a speck on the negative), most dark.
-      const scale = float(1).div(this.outPx.y.mul(1080)), pos = px.mul(scale);          // (pixels as at 1080 high)
-      const stay = floor(t.div(3)), CELL = 18;
-      const cell = floor(pos.div(CELL)), seed = cell.add(stay.mul(5.17));
-      const own = hash(seed), r1 = hash(seed.add(3.3)), r2 = hash(seed.add(8.1)), r3 = hash(seed.add(21.7)), r4 = hash(seed.add(34.2));
-      const here = pos.sub(cell.mul(CELL)), centre = vec2(r1, r2).mul(CELL * 0.8).add(CELL * 0.1);
-      // A speck: an irregular blot a pixel or three across, its edge torn by noise, mostly a little long one way.
-      const rag = hash(px.add(stay)).sub(0.5).mul(1.1), along = vec2(r3.mul(1.6).add(0.7), float(1));
-      const blot = step(here.sub(centre).mul(along).length().add(rag), r4.mul(r4).mul(2.6).add(0.7));
-      const speck = blot.mul(step(0.9984, own));
-      // A hair: a short curved line, a pixel wide, of a dozen pixels or two.
-      const hairOn = step(0.99935, hash(seed.add(55.5))), dir = vec2(r3.sub(0.5), r4.sub(0.5)).normalize().mul(r1.mul(14).add(8));
-      const bend = vec2(dir.y, dir.x.negate()).mul(0.25), mid = centre.add(dir.mul(0.5)).add(bend);
-      const toEnd = (q: any, a: any, b: any) => { const ab = b.sub(a), u = clamp(dot(q.sub(a), ab).div(max(dot(ab, ab), 1e-4)), 0, 1); return q.sub(a.add(ab.mul(u))).length(); };
-      const hair = smoothstep(1.0, 0.35, min(toEnd(here, centre, mid), toEnd(here, mid, centre.add(dir)))).mul(hairOn);
-      const light = step(0.82, hash(seed.add(77.7)));                                    // (one in six is light)
-      const mark = speck.add(hair).mul(k.dust);
-      c = c.add(mark.mul(light.mul(0.4)).sub(mark.mul(float(1).sub(light)).mul(0.5)));
-      // The corners fall away.
-      c = c.mul(float(1).sub(smoothstep(0.38, 1.1, uv().sub(0.5).length().mul(1.41)).mul(k.vig)));
-      final = vec4(mix(final.rgb, clamp(c, 0, 1), k.mix).mul(step(k.bars, uv().y)).mul(step(uv().y, float(1).sub(k.bars))), final.a);
+      // The natural look needs none of the projector, dust or scratch
+      // calculations. Branch on the uniform so presets still switch live.
+      const source = final;
+      final = Fn(() => {
+        const result = source.toVar();
+        If(k.mix.greaterThan(0), () => {
+          const hash = (p: any): any => fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453));
+          const px = floor(uv().div(this.outPx)), t = k.clock;   // (t: the frame of a 24-a-second film; it all changes with it)
+          let c: any = source.rgb;
+          // The projector's lamp: a little brighter or dimmer with every frame.
+          c = c.mul(float(1).add(hash(vec2(t, 3.1)).sub(0.5).mul(k.flicker).mul(0.2)));
+          let lum: any = dot(c, w);
+          c = mix(vec3(lum), c, k.sat);
+          c = mix(c, vec3(lum).mul(k.tint), k.mono);
+          c = clamp(c.sub(0.5).mul(k.contrast).add(0.5), 0, 1);
+          lum = dot(c, w);
+          c = c.add(k.lift.mul(float(1).sub(lum))).mul(mix(vec3(1), k.gain, lum));
+          // Grain: coarser than a pixel on a film, heavier in the shadows. (Two scales, so it is clumped rather than a fine hiss.)
+          const fine = hash(px.add(vec2(t.mul(13.7), t.mul(7.1)))).sub(0.5);
+          const coarse = hash(floor(px.div(2)).add(vec2(t.mul(5.3), t.mul(9.7)))).sub(0.5);
+          c = c.add(fine.mul(0.6).add(coarse.mul(0.7)).mul(k.grain).mul(float(1.2).sub(lum)));
+          // Scratches: thin vertical lines that last a frame or two, broken along their length, light and dark.
+          for (let n = 0; n < 3; n++) {
+            const x = hash(vec2(t, 11 + n * 3.7)), on = step(0.62, hash(vec2(t, 21 + n * 5.3)));
+            const broken = step(0.3, hash(vec2(floor(uv().y.mul(7)), t.add(n))));
+            const line = smoothstep(0.0016, 0.0, abs(uv().x.sub(x))).mul(on).mul(broken).mul(k.scratch);
+            c = n % 2 ? c.sub(line.mul(0.35)) : c.add(line.mul(0.4));
+          }
+          // Dust: what lies on a real print is mostly tiny and ragged, the odd one a hair, and it is rare. It stays on the frame for a
+          // few frames (not a new scatter every time: that is a swarm of insects), sized by the picture's height so it is the same at any
+          // resolution, and a few are light (a speck on the negative), most dark.
+          const scale = float(1).div(this.outPx.y.mul(1080)), pos = px.mul(scale);          // (pixels as at 1080 high)
+          const stay = floor(t.div(3)), CELL = 18;
+          const cell = floor(pos.div(CELL)), seed = cell.add(stay.mul(5.17));
+          const own = hash(seed), r1 = hash(seed.add(3.3)), r2 = hash(seed.add(8.1)), r3 = hash(seed.add(21.7)), r4 = hash(seed.add(34.2));
+          const here = pos.sub(cell.mul(CELL)), centre = vec2(r1, r2).mul(CELL * 0.8).add(CELL * 0.1);
+          // A speck: an irregular blot a pixel or three across, its edge torn by noise, mostly a little long one way.
+          const rag = hash(px.add(stay)).sub(0.5).mul(1.1), along = vec2(r3.mul(1.6).add(0.7), float(1));
+          const blot = step(here.sub(centre).mul(along).length().add(rag), r4.mul(r4).mul(2.6).add(0.7));
+          const speck = blot.mul(step(0.9984, own));
+          // A hair: a short curved line, a pixel wide, of a dozen pixels or two.
+          const hairOn = step(0.99935, hash(seed.add(55.5))), dir = vec2(r3.sub(0.5), r4.sub(0.5)).normalize().mul(r1.mul(14).add(8));
+          const bend = vec2(dir.y, dir.x.negate()).mul(0.25), mid = centre.add(dir.mul(0.5)).add(bend);
+          const toEnd = (q: any, a: any, b: any) => { const ab = b.sub(a), u = clamp(dot(q.sub(a), ab).div(max(dot(ab, ab), 1e-4)), 0, 1); return q.sub(a.add(ab.mul(u))).length(); };
+          const hair = smoothstep(1.0, 0.35, min(toEnd(here, centre, mid), toEnd(here, mid, centre.add(dir)))).mul(hairOn);
+          const light = step(0.82, hash(seed.add(77.7)));                                    // (one in six is light)
+          const mark = speck.add(hair).mul(k.dust);
+          c = c.add(mark.mul(light.mul(0.4)).sub(mark.mul(float(1).sub(light)).mul(0.5)));
+          // The corners fall away.
+          c = c.mul(float(1).sub(smoothstep(0.38, 1.1, uv().sub(0.5).length().mul(1.41)).mul(k.vig)));
+          const bars = step(k.bars, uv().y).mul(step(uv().y, float(1).sub(k.bars)));
+          result.assign(vec4(mix(source.rgb, clamp(c, 0, 1), k.mix).mul(bars), source.a));
+        });
+        return result;
+      })();
     }
 
     const pp = new THREE.RenderPipeline(this.renderer);
@@ -426,7 +444,9 @@ export class PostFX {
         const cut = Math.hypot(e[12], e[13], e[14]) > 40 || e[0] + e[5] + e[10] < 2.4;
         // The shutter is open for a hundred-and-sixtieth of a second or so, however fast the frames come (the share of a
         // frame's motion): enough to take the edge off a pan, never enough to smear the picture.
-        if (!cut) open = Math.min(0.6, 6 / elapsed);
+        const moved = Math.abs(e[12]) + Math.abs(e[13]) + Math.abs(e[14]) > 1e-5
+          || Math.abs(e[1]) + Math.abs(e[2]) + Math.abs(e[6]) > 1e-6;
+        if (!cut && moved) open = Math.min(0.6, 6 / elapsed);
       }
       this.shutterOpen.value = open;
       this.lastInverse.copy(cam.matrixWorldInverse);

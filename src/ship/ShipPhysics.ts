@@ -349,7 +349,19 @@ export class ShipPhysics {
    * never rises above a wreck that is already deeper (picking a shallow depth after she has sunk past it).
    */
   get seabedY() { return this.bedY; }
-  set seabedY(y: number) { this.bedY = y; this.ground.set(this.terrain, -y); }
+  set seabedY(y: number) {
+    this.bedY = y;
+    if (this.ground.set(this.terrain, -y)) this.invalidateGround();
+  }
+
+  /** Both constraints and the cached safe travel distance refer to the old bottom. */
+  private invalidateGround() {
+    this.release();
+    this.contact = null;
+    this.aground.clear();
+    this.beachedAt = null;
+    for (const b of this.obstacles.bergs) b.aground = false;
+  }
   /** Height of the ground at a world position (m). */
   groundY(x: number, z: number) { return this.ground.at(x, z); }
   /** Icebergs and mines. */
@@ -626,8 +638,12 @@ export class ShipPhysics {
     this.sounded = { holes: -1, at: -Infinity };
     if (obstacles) this.obstacles.set(obstacles);
     applyState(this, s, true);
-    if (!s.flood.wing && saved.some(o => o.label.startsWith('Mine damage —'))) {
-      this.restoreMineList();
+    if (saved.some(o => o.label.startsWith('Mine damage —'))) {
+      if (!s.flood.wing) this.restoreMineList();
+      // Older voyages recorded only the door's open position.
+      if (!s.flood.jammed) for (const door of this.flooding.doors) {
+        if (!door.rupture && door.bulkhead === DAMAGE_1916.jammedDoor && door.open) door.jammed = true;
+      }
     }
     if (!s.obstacles?.met) this.obstacles.remember(this.flooding.openings.some((o) => o.label.startsWith('Iceberg damage')), s.flood.damageTime !== null, s.simTime);
     // She is not where she was: how long the ground could safely go unchecked was measured there. (Kept, it let a ship
@@ -719,6 +735,8 @@ export class ShipPhysics {
   /** Put her, whole and at rest, at a pose (a ship sent out by Fleet: a command, so her physics worker does it too). */
   placeAt(pos: Vec3, rot: Quat) {
     this.release();
+    this.contact = null;
+    this.aground.clear();
     this.beachedAt = null;
     this.body.setTranslation(pos, true);
     this.body.setRotation(rot, true);
@@ -741,8 +759,7 @@ export class ShipPhysics {
   setTerrain(s: TerrainSettings) {
     this.terrain = { ...s };
     // (Held where the old ground was, she would hang over the new.)
-    if (this.ground.set(this.terrain, -this.bedY)) this.release();
-    for (const b of this.obstacles.bergs) b.aground = false;
+    if (this.ground.set(this.terrain, -this.bedY)) this.invalidateGround();
     let lift = 0;
     for (const sg of this.segments) lift = Math.max(lift, this.buried(sg));
     if (lift > 0.5) for (const sg of this.segments) {
@@ -766,7 +783,11 @@ export class ShipPhysics {
   /** The ground is GroundContact's, flat or not; the engine's floor follows her far below it, only lest anything ever got through. */
   private layBed() {
     const t = this.segments[0].body.translation();
-    this.seabed.setTranslation({ x: t.x, y: this.bedY - 2000, z: t.z });
+    // The safety slab extends 30 km in every direction. Leave the fixed collider
+    // out of the broad-phase update until the depth or origin moves appreciably.
+    const bed = this.seabed.translation(), y = this.bedY - 2000;
+    if (Math.abs(bed.y - y) > 0.01 || Math.abs(t.x - bed.x) > 5000 || Math.abs(t.z - bed.z) > 5000)
+      this.seabed.setTranslation({ x: t.x, y, z: t.z });
   }
 
   readonly wash: DeckWash;
@@ -822,7 +843,7 @@ export class ShipPhysics {
     this.sounded = { holes: -1, at: -Infinity };
     this.release();
     this.beachedAt = null;
-    this.flooding.reset(this.hullBreak?.openings ?? []);
+    this.flooding.reset(this.breaks.flatMap(b => b.openings));
     this.damage.reset();
     this.obstacles.mend();
     this.clearWear();

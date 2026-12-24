@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import { G } from '../core/math';
 import { ShipEntity } from '../ship/ShipEntity';
 import { titanic, liners, linerSpec, type Liner } from '../ship/titanic/particulars';
-import { contactShips, interactShips, screwsAgainst } from '../sim/ShipContact';
+import { contactShips, forgetContacts, interactShips, screwsAgainst } from '../sim/ShipContact';
 import { PhysicsHost } from '../sim/PhysicsHost';
 import { machinery } from '../ship/titanic/machinery';
 import { Effects } from '../render/Effects';
@@ -209,8 +209,12 @@ export class Fleet {
     this.onRemove(e.ship);
     this.ships.splice(index, 1);
     e.root.removeFromParent();
+    forgetContacts(e.ship.phys, [this.player.phys, ...this.ships.map(s => s.phys)]);
+    e.sharp = false;
+    e.contactDue = 0;
     e.effects.reset();
     e.ship.reset();
+    if (e.started) e.host.frame(0, 1, true);
     e.version = -1;
   }
 
@@ -299,7 +303,12 @@ export class Fleet {
     if (!e) return;
     if (o.sharp !== undefined) e.sharp = o.sharp;
     if (o.heading !== undefined) e.heading = o.heading;
-    if (o.knots !== undefined) ship.phys.propulsion.setImmediate(engineOrder(o.knots));
+    if (o.knots !== undefined) {
+      const order = engineOrder(o.knots), plant = ship.phys.propulsion;
+      for (const side of ['port', 'starboard'] as const) {
+        if (plant.engines[side].order !== order) plant.ring(side, order, e.host.simTime);
+      }
+    }
   }
 
   /** Put a ship at sea: checked, placed (her worker too), her engines rung and her way on. */
@@ -319,8 +328,8 @@ export class Fleet {
     phys.seabedDepth = this.player.phys.seabedDepth;
     phys.seabedY = -phys.seabedDepth;
     entry.heading = heading;
-    const mid = titanic.lengthBP / 2, rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -heading);
-    const at = center.clone().addScaledVector(new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading)), -mid).setY(-titanic.designDraft);
+    const mid = ship.p.lengthBP / 2, rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -heading);
+    const at = center.clone().addScaledVector(new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading)), -mid).setY(-ship.p.designDraft);
     phys.placeAt({ x: at.x, y: at.y, z: at.z }, { x: rot.x, y: rot.y, z: rot.z, w: rot.w });
     phys.propulsion.setImmediate(engineOrder(knots));
     phys.setForwardSpeed(knots);
@@ -348,7 +357,7 @@ export class Fleet {
     this.time = time;
     if (!this.ships.length) return;
     const player = this.player.phys, ground = (x: number, z: number) => player.groundY(x, z);
-    const state = player.obstacles.state();
+    const state = this.ships.some(s => this.pool.get(s.p.name)?.host.mode === 'main') ? player.obstacles.state() : null;
     const others = [player];
     for (const e of this.pool.values()) if (e.root.parent && e !== this.shownAs) {
       const { ship, effects, host } = e, p = ship.phys;
@@ -371,7 +380,9 @@ export class Fleet {
         }
       }
       const f = new THREE.Vector3(1, 0, 0).applyQuaternion(p.main.body.rotation());
-      const error = e.heading - Math.atan2(f.z, f.x);
+      const delta = e.heading - Math.atan2(f.z, f.x);
+      // sin alone gives zero helm for a course exactly astern.
+      const error = THREE.MathUtils.clamp(Math.atan2(Math.sin(delta), Math.cos(delta)), -Math.PI / 2, Math.PI / 2);
       // (Gently, as a ship holds a course; sharply, as one keeps station in a turn.)
       const gain = e.sharp ? 170 : 65, damp = e.sharp ? 450 : 600;
       // (Going astern, the rudder turns her the other way: the helm is reversed, or her own correction would drive her round faster and

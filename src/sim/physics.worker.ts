@@ -54,7 +54,17 @@ async function start() {
   // minimised, page stalled), the simulation holds, as it did when it ran on the main thread.
   let lastMsgT = performance.now();
   const HEARTBEAT_MS = 1000;
-  self.onmessage = (e: MessageEvent<ToWorker>) => { inbox.push(e.data); lastMsgT = performance.now(); };
+  let sleeping = false;
+  self.onmessage = (e: MessageEvent<ToWorker>) => {
+    inbox.push(e.data);
+    lastMsgT = performance.now();
+    // Pooled ships without controls sleep until their next launch.
+    if (sleeping) {
+      sleeping = false;
+      last = lastMsgT;
+      yieldNow.postMessage(0);
+    }
+  };
   let failed = false;
 
   let busy = 0, busyAcc = 0, wallAcc = 0, lastBusyT = performance.now(), capMs = 0;
@@ -84,9 +94,12 @@ async function start() {
         try { (obj[name] as (...a: unknown[]) => unknown).apply(obj, c.args); }
         catch (err) { console.error('physics command failed', c.path, err); }
         finally { inCommand = false; }
-        if (c.path === 'reset') { torn.clear(); }
+        if (c.path === 'reset') { torn.clear(); acc = 0; for (const events of Object.values(ev)) events.length = 0; }
       }
-      if (m.cmds.length || m.seq !== ack) dirty = commanded = true;
+      if (m.cmds.length || m.seq !== ack) dirty = true;
+      // Telegraph orders cannot change damage. Repeated course corrections
+      // should not serialize hundreds of cells and openings.
+      if (m.cmds.some(c => c.path !== 'propulsion.ring' && c.path !== 'propulsion.setImmediate')) commanded = true;
       ack = m.seq;
       controls = m.controls;
     }
@@ -126,12 +139,16 @@ async function start() {
 
     if (dirty) {
       const tc = performance.now();
-      // After a command always in full: the main thread ran it too and may have come out differently.
+      // After a structural command always in full: the main thread ran it too and may have come out differently.
       const print = damagePrint(phys), open = openingsPrint(phys);
       const withCells = commanded || print !== lastPrint, withOpenings = commanded || open !== lastOpen;
       lastPrint = print; lastOpen = open;
       const msg: ShipStateMsg = { type: 'state', ack, simTime, stepMs, diag, ...captureState(phys, withCells, withOpenings), events: { visuals: ev.visuals.splice(0), impacts: ev.impacts.splice(0), tears: ev.tears.splice(0), blasts: ev.blasts.splice(0), ice: ev.ice.splice(0), shatters: ev.shatters.splice(0) } };
-      post(msg, [msg.flood.vol.buffer, msg.flood.net.buffer, msg.flood.sol.buffer]);
+      const transfer: Transferable[] = [msg.flood.vol.buffer, msg.flood.net.buffer, msg.flood.sol.buffer];
+      // captureState slices these arrays, so the solver retains its own buffers.
+      for (const v of Object.values(msg.girder)) if (v instanceof Float64Array) transfer.push(v.buffer);
+      if (msg.ship.deckWater) transfer.push(msg.ship.deckWater.buffer);
+      post(msg, transfer);
       capMs = capMs * 0.9 + (performance.now() - tc) * 0.1;
       msg.diag = undefined;
       diag = { busy, capMs, cells: withCells };
@@ -144,7 +161,8 @@ async function start() {
     // Behind (high time scale): yield only long enough to take messages, then carry on stepping.
     // setTimeout(0) is clamped to ≥ 4 ms when chained, a MessageChannel post is not.
     const stepDt = controls ? Math.min(MAX_DT, FIXED_DT * Math.max(1, controls.timeScale / 4)) : FIXED_DT;
-    if (controls && !controls.paused && live && acc >= stepDt) yieldNow.postMessage(0);
+    if (!live || !controls || controls.paused) sleeping = true;
+    else if (acc >= stepDt) yieldNow.postMessage(0);
     else setTimeout(tick, Math.max(0, 4 - (performance.now() - t0)));
   };
   const chan = new MessageChannel();

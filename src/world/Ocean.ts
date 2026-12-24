@@ -253,7 +253,7 @@ export class Ocean {
       const crest = exp(r.negate().div(5)).mul(exp(max(xs.sub(3), 0).div(16).pow(2).negate()));
       const trough = exp(d.negate().div(14)).mul(exp(xs.sub(60).div(26).pow(2).negate())).mul(-0.45);
       const sArm = xs.sub(8).mul(0.354);                    // Kelvin angle 19.47°
-      const arm = exp(d.sub(sArm).div(xs.mul(0.05).add(2.5)).pow(2).negate())
+      const arm = exp(d.sub(sArm).div(max(xs, 0).mul(0.05).add(2.5)).pow(2).negate())
         .mul(exp(max(xs, 0).negate().div(220))).mul(step(8, xs)).mul(0.32);
       const xa = p.x.sub(this.sternX);
       const stern = exp(d.negate().div(7)).mul(exp(xa.add(7).div(10).pow(2).negate())).mul(0.3);
@@ -265,17 +265,21 @@ export class Ocean {
     };
     const shipWave = shipWaveOf(this.hullInv[0], this.uShipH, this.uShipLat);
     // What a water simulation adds (see WaterSim), over the square it covers. Not looked at while there is none.
-    const simUV = (x: any, z: any) => vec2(x.sub(this.uSim.x), z.sub(this.uSim.y)).div(this.uSim.z).add(0.5);
+    const simUV = (x: any, z: any) => vec2(x.sub(this.uSim.x), z.sub(this.uSim.y)).div(max(1, this.uSim.z)).add(0.5);
     const shipW: any = Fn(() => {
       const wx = positionGeometry.x.add(centre.x), wz = positionGeometry.z.add(centre.y);
       const e = 0.8;
-      const h0 = shipWave(wx, wz);
-      const hx = shipWave(wx.add(e), wz);
-      const hz = shipWave(wx, wz.add(e));
-      const w: any = vec3(h0, hx.sub(h0).div(e), hz.sub(h0).div(e)).toVar();
+      const w = vec3(0).toVar();
+      // In simulated water the forward wave comes from the grid. Skip the
+      // three analytic hull samples when the remaining displacement is sub-mm.
+      If(this.uShipH.greaterThan(0.0005).or(abs(this.uShipLat).greaterThan(0.0005)), () => {
+        const h0 = shipWave(wx, wz).toVar();
+        w.addAssign(vec3(h0, shipWave(wx.add(e), wz).sub(h0).div(e), shipWave(wx, wz.add(e)).sub(h0).div(e)));
+      });
       If(this.uSim.z.greaterThan(1), () => {
-        const tap = (x: any, z: any) => this.simTex.sample(simUV(x, z)).level(0).r, g = 1.2, s0 = tap(wx, wz);
-        w.addAssign(vec3(s0, tap(wx.add(g), wz).sub(s0).div(g), tap(wx, wz.add(g)).sub(s0).div(g)));
+        // The grid already stores both slopes. Sample them once per pixel
+        // below, keeping the separate slopes of traffic and lateral waves.
+        w.x.addAssign(this.simTex.sample(simUV(wx, wz)).level(0).r);
       });
       // The other ships' own waves (never simulated: the water simulation is the player's).
       this.otherInv.forEach((inv, j) => {
@@ -319,7 +323,7 @@ export class Ocean {
     const slope = ripples.mul(this.uRipple).mul(gust);
     // A simulation's own slopes, to the cell: the mesh is too coarse for the lip of a bow wave.
     const simHere = this.simTex.sample(simUV(positionWorld.x, positionWorld.z)).toVar(), simOn = step(1, this.uSim.z);
-    const shipSx = mix(vShip.y, simHere.b, simOn).toVar(), shipSz = mix(vShip.z, simHere.a, simOn).toVar();
+    const shipSx = vShip.y.add(simHere.b.mul(simOn)).toVar(), shipSz = vShip.z.add(simHere.a.mul(simOn)).toVar();
     const sx = vWave.y.add(shipSx).add(slope.x);
     const sz = vWave.z.add(shipSz).add(slope.y);
     const N = normalize(vec3(sx.negate(), 1, sz.negate()));
@@ -818,13 +822,16 @@ export class Ocean {
 
   /** CPU copy of the ship-wave height the vertex shader adds at world (x, z) (for spray and foam). */
   shipWaveHeight(x: number, z: number): number {
-    if (this.sim) return this.sim.heightAt(x, z);
-    const H = this.uShipH.value;
-    if (H < 0.01 || !this.halfBreadth) return 0;
+    const grid = this.sim?.heightAt(x, z) ?? 0;
+    const H = this.uShipH.value, lat = this.uShipLat.value;
+    if ((H <= 0.0005 && Math.abs(lat) <= 0.0005) || !this.halfBreadth) return grid;
     const p = this.tmpV.set(x, 0, z).applyMatrix4(this.inv0);
     const r = this.hullRange.value;
     const px = Math.min(Math.max(p.x, r.x), r.y), py = Math.min(Math.max(p.y, 0), r.z);
     const d = Math.max(Math.abs(p.z) - this.halfBreadth(px, py), 0);
+    const along = (px - r.x) / (r.y - r.x);
+    const flank = lat * Math.exp(-d / 7) * THREE.MathUtils.smoothstep(Math.min(along, 1 - along), 0, 0.08) * (p.z > 0 ? 1 : -1);
+    if (H <= 0.0005) return grid + flank;
     const xs = this.stemX.value - p.x;
     const rr = Math.hypot(d, Math.min(xs, 0));
     const crest = Math.exp(-rr / 5) * Math.exp(-((Math.max(xs - 3, 0) / 16) ** 2));
@@ -833,7 +840,7 @@ export class Ocean {
     const arm = xs >= 8 ? 0.32 * Math.exp(-(((d - sArm) / (xs * 0.05 + 2.5)) ** 2)) * Math.exp(-xs / 220) : 0;
     const xa = p.x - this.sternX.value;
     const stern = 0.3 * Math.exp(-d / 7) * Math.exp(-(((xa + 7) / 10) ** 2));
-    return (crest + trough + arm + stern) * H;
+    return grid + flank + (crest + trough + arm + stern) * H;
   }
 
   reflectDue = true;

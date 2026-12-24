@@ -19,6 +19,19 @@ const snap = (phys: ShipPhysics, simTime: number): ShipStateMsg => ({
 });
 
 describe('worker state mirror', () => {
+  it('keeps a jammed door open across snapshots and releases it after repair', () => {
+    const { phys } = make(), mirror = make().phys;
+    const door = phys.flooding.doors[0];
+    door.open = door.jammed = true;
+    applyState(mirror, snap(phys, 1));
+    mirror.flooding.setDoors(false);
+    expect(mirror.flooding.doors[0].open).toBe(true);
+    phys.repairHull();
+    applyState(mirror, snap(phys, 2));
+    mirror.flooding.setDoors(false);
+    expect(mirror.flooding.doors[0].open).toBe(false);
+  });
+
   it('a mirror reads the same as the simulation, through damage and a break', () => {
     const sim = make(), mirror = make();
     const waves = new WaveField();

@@ -3,7 +3,7 @@ import { playerShader } from './ShipBend';
 import * as TSL from 'three/tsl';
 import type { HullProfile } from '../../ship/HullProfile';
 import type { Exterior } from '../../ship/titanic/exterior';
-import { darkness, reflectionMask } from './ShipMaterials';
+import { darkness, rainFilm, reflectionMask } from './ShipMaterials';
 import { hullOpenings, sternSidelights, type OpeningRow } from '../../ship/titanic/openings';
 import { noiseMap, rippleNormalMap } from '../Textures';
 import { waterLight } from '../../world/WaterLight';
@@ -394,7 +394,11 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
   // Inside of the shell: white-painted bulwarks above the deck, bare dark steel below it.
   const inside = select(y.greaterThan(deckY.sub(0.02)), color(0xe6e2d8), color(0x2a2522));
   const shown = select(frontFacing, livery, inside).toVar();
-  hullMat.colorNode = shown.mul(mix(1, 0.62, smoothstep(1.9, 0.3, positionWorld.y.add(runs.r.sub(0.5).mul(1.6))).mul(smoothstep(-0.15, 0.05, positionWorld.y))));
+  const wy = positionWorld.y;
+  const wash = smoothstep(1.9, 0.3, wy.add(runs.r.sub(0.5).mul(1.6)));
+  const rain = rainFilm.mul(runs.g.mul(0.35).add(0.26)).mul(float(1).sub(glass));
+  const wet = max(wash, rain).mul(smoothstep(-0.15, 0.05, wy)).mul(select(frontFacing, float(1), float(0))).toVar();
+  hullMat.colorNode = shown.mul(mix(1, 0.62, wet));
 
   // Perturbed normal: tangents along the ship (x) and up the side (y), projected onto the surface.
   const tx = normalize(vec3(1, 0, 0).sub(n0.mul(n0.x)).add(vec3(0, 1e-4, 0)));
@@ -404,7 +408,7 @@ export function makeHullMaterial(prof: HullProfile, ex: Exterior, xMin: number, 
 
   // Enamel topsides: glossy, with the clear coat; antifouling matte; brass and glass shine.
   // Wet as far up as the sea has just washed (above the water; under it all is wet, and nothing glistens).
-  const wy = positionWorld.y, wet = smoothstep(1.9, 0.3, wy.add(runs.r.sub(0.5).mul(1.6))).mul(smoothstep(-0.15, 0.05, wy)).toVar();
+
   // (No two plates took the paint, or have weathered, alike: each mirrors the sky a little differently.)
   const paintRough = mix(float(0.44), float(0.85), isRed).add(patch.r.sub(0.5).mul(0.16)).add(hash(strake.mul(91).add(floor(butt).mul(7))).sub(0.5).mul(0.2));
   hullMat.roughnessNode = mix(mix(mix(mix(paintRough, float(0.35), rim), float(0.06), glass), float(0.9), worn), float(0.16), wet);

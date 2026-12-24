@@ -100,6 +100,12 @@ export class Traffic {
     else this.manned.set(ship, { agent: { route: [], leg: 0, cruise, hold: 0, clearHeading: self.heading, mode: 'cruise' }, behavior, auto: false, age: 0, thinkIn: 0, stuck: 0, beached: 0, ram: { phase: 'run' } });
   }
 
+  /** A pooled liner may return before the next update with new orders. */
+  forget(ship: ShipEntity) {
+    this.manned.delete(ship);
+    this.pending.delete(ship.p.name);
+  }
+
   /** Take them all away. */
   clear() {
     for (const ship of this.manned.keys()) this.fleet.removeShip(ship, false);
@@ -141,12 +147,24 @@ export class Traffic {
 
     // ---- Those at sea ----
     const others = (except: ShipEntity, withPlayer: boolean): Mover[] => [...(withPlayer ? [me] : []), ...this.fleet.ships.filter((s) => s !== except).map((s) => this.mover(s.phys))];
-    let followers = 0;
+    let followers = 0, automatic = 0;
     for (const [ship, m] of [...this.manned]) {
       if (!this.fleet.ships.includes(ship)) { this.manned.delete(ship); continue; }       // (Taken away by a reset or by the player.)
+      if (m.auto && ++automatic > want && (terms.enabled || terms.busy === 'off')) {
+        this.fleet.removeShip(ship, false);
+        this.manned.delete(ship);
+        continue;
+      }
       m.age += dt;
       // The sea's own ships do as the setting says; the player's do as he told them.
-      if (m.auto) m.behavior = convoy && !lost ? 'follow' : 'business';
+      if (m.auto) {
+        const next = convoy && !lost ? 'follow' : 'business';
+        if (next !== m.behavior) {
+          m.behavior = next;
+          m.agent.route = []; m.agent.leg = m.agent.hold = m.thinkIn = 0;
+          m.agent.cruise = Math.min(16, Math.max(10, m.agent.cruise));
+        }
+      }
       else if (lost && (m.behavior === 'ram' || m.behavior === 'follow')) {
         m.behavior = 'business'; m.agent.route = []; m.agent.leg = 0; m.agent.cruise = Math.min(16, Math.max(10, m.agent.cruise)); m.thinkIn = 0;
         this.fleet.note(`${ship.p.name} gives up and goes about her business`);
@@ -192,7 +210,10 @@ export class Traffic {
         avoidPlayer = false;
         m.stuck = 0;
       } else {
-        if (m.agent.leg >= m.agent.route.length) m.agent.route.push(nextWaypoint(self, self.heading, this.deep, this.rng));
+        if (m.agent.leg >= m.agent.route.length) {
+          m.agent.route = [nextWaypoint(self, self.heading, this.deep, this.rng)];
+          m.agent.leg = 0;
+        }
       }
       const d = steer(m.agent, self, others(ship, avoidPlayer), this.deep, 1);
       // (Sharp for every ship that navigates herself: the gentle autopilot that holds a course takes over a minute to turn her through the

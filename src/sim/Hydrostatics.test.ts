@@ -58,6 +58,26 @@ describe('HydrostaticSolver on a box barge (analytic reference)', () => {
     expect(righting / (RHO_SEA * G * V)).toBeCloseTo(GZ, 6);
   });
 
+  it('rotates pressure and shifts its moment to the requested reference in a sloped sea', () => {
+    const rot = quatFromEuler(0.43, 1.1, -0.29), pos = v3(3500, -50, -2100);
+    const slope = { head: (x: number, y: number, z: number) => 0.1 * (x - pos.x) - y - 0.04 * (z - pos.z) };
+    const bins = { x0: -L / 2, dx: 5, out: new Float64Array(8) };
+    const offset = v3(6, -2, 3);
+    const r = solver.compute({ pos, rot }, slope, v3(pos.x + offset.x, pos.y + offset.y, pos.z + offset.z), bins);
+    // A constant pressure gradient on a closed body acts through its volume centroid.
+    const k = RHO_SEA * G * L * B * D;
+    const c = rotate(rot, v3(0, D / 2, 0));
+    const x = c.x - offset.x, y = c.y - offset.y, z = c.z - offset.z;
+    expect(r.force.x / k).toBeCloseTo(-0.1, 9);
+    expect(r.force.y / k).toBeCloseTo(1, 9);
+    expect(r.force.z / k).toBeCloseTo(0.04, 9);
+    expect(r.torque.x / k).toBeCloseTo(0.04 * y - z, 9);
+    expect(r.torque.y / k).toBeCloseTo(-0.1 * z - 0.04 * x, 9);
+    expect(r.torque.z / k).toBeCloseTo(x + 0.1 * y, 9);
+    const up = rotate(rot, v3(0, 1, 0));
+    expect(bins.out.reduce((a, b) => a + b, 0) / k).toBeCloseTo(-0.1 * up.x + up.y + 0.04 * up.z, 9);
+  });
+
   it('fully submerged: buoyancy equals the whole volume regardless of attitude', () => {
     const rot = quatFromEuler(0.7, -0.4, 1.1);
     const r = solver.compute({ pos: v3(0, -50, 0), rot }, stillWater, v3(0, -50, 0));
