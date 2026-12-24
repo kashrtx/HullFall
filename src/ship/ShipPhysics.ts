@@ -836,9 +836,27 @@ export class ShipPhysics {
 
   /**
    * Sandbox "repair": closes every hull breach, pumps the ship dry and clears the plate damage.
-   * A broken hull stays broken (its fracture can't be repaired): the pieces flood again.
+   * Restore a split hull upright at the largest surviving section. Keep the surrounding world.
    */
-  repairHull() {
+  repairHull(rejoin = true) {
+    if (rejoin && this.broken) {
+      const s = this.main, r = s.body.rotation(), t = s.body.translation();
+      const f = rotate(r, v3(1, 0, 0)), yaw = Math.atan2(-f.z, f.x);
+      const x = (s.xa + s.xb) / 2;
+      this.mend();
+      this.placeAt(v3(t.x + x * (f.x - Math.cos(yaw)), -this.p.designDraft, t.z + x * (f.z + Math.sin(yaw))),
+        { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+      this.propulsion.setImmediate('STOP');
+      this.propulsion.helmCommand = this.propulsion.rudderAngle = 0;
+      this.boilerPressure = this.lights = 1;
+      this.propulsion.fires = [1, 1, 1];
+      this.anchor.reset(); this.starboardAnchor.reset();
+      this.wash.reset();
+      this.groundDrag = null;
+      this.bowStrike1916 = false;
+      this.fittedAt = -Infinity;
+      this.borne = 0;
+    }
     this.verdict = this.sounding = null;
     this.sounded = { holes: -1, at: -Infinity };
     this.release();
@@ -847,7 +865,7 @@ export class ShipPhysics {
     this.damage.reset();
     this.obstacles.mend();
     this.clearWear();
-    if (!this.broken) this.girder.resetStrength();
+    if (!this.broken) { this.girder.resetStrength(); this.applyMassProps(); }
     this.pulls = [];
     this.underSince = null;
     this.founderedAt = null;

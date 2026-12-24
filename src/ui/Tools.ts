@@ -142,6 +142,10 @@ export class Tools {
   updateThrown(dt: number) { for (const t of this.launchers.values()) t.update(dt); }
   shiftOrigin(dx: number, dz: number) { for (const t of this.launchers.values()) t.shiftOrigin(dx, dz); }
   forget(ship: ShipEntity) {
+    if (this.shipSel === ship) {
+      this.shipSel = null;
+      if (this.shipMode && this.tool === 'place') this.renderOpts();
+    }
     if (ship === this.ship) {
       this.letGo();
       this.hover = null;
@@ -379,30 +383,42 @@ export class Tools {
 
   // ---- Ships (the placing tool) ----
 
+  syncShipChoice() {
+    const f = this.fleet;
+    if (!f || this.shipDrag) return;
+    this.shipName = f.options.liner;
+    this.shipSel = f.ships.find(s => s.p.name === this.shipName) ?? null;
+    if (this.shipSel) this.shipKnots = Math.round(f.course(this.shipSel)?.knots ?? 0);
+    if (this.shipMode && this.tool === 'place') this.renderOpts();
+  }
+
   private shipOpts(head: (s: string) => void, buttons: (...b: [string, () => void, boolean?][]) => HTMLElement) {
     const f = this.fleet;
     if (!f) return;
     const names = f.available;
-    if (!this.shipName || !names.includes(this.shipName)) this.shipName = names[0] ?? null;
+    if (!this.shipName || !names.includes(this.shipName)) this.shipName = f.options.liner;
     if (this.shipSel && !f.ships.includes(this.shipSel)) this.shipSel = null;
     const l = document.createElement('label'); l.textContent = 'Ship to put down';
     const s = document.createElement('select');
     for (const n of names) s.append(new Option(n, n, false, n === this.shipName));
-    s.addEventListener('change', () => { this.shipName = s.value as Liner; s.blur(); });
+    s.addEventListener('change', () => { this.shipName = s.value as Liner;
+      f.options.liner = this.shipName;
+      s.blur();
+      f.save(); f.selectionChanged(); });
     this.opts.append(l, s);
     const kn = (v: number) => (v < -0.5 ? `${(-v).toFixed(0)} kn astern` : v < 0.5 ? 'stopped' : `${v.toFixed(0)} kn`);
     this.range({ key: 'shipKnots', label: 'Her speed', min: -10, max: 23, step: 1, fmt: kn }, () => this.shipKnots, (v) => {
       this.shipKnots = v;
-      if (this.shipSel) f.order(this.shipSel, { knots: v });
+      if (this.shipSel) { f.manual(this.shipSel); f.order(this.shipSel, { knots: v }); }
     });
     const sel = this.shipSel, now = sel ? f.course(sel) : null;
     head(sel && now ? `${sel.p.name}` : 'No ship chosen');
     if (sel && now) {
       const p = document.createElement('p');
-      p.textContent = `Making ${kn(now.knots)}. The speed above is rung on her telegraphs; the course below, her helm steers to.`;
+      p.textContent = `The telegraphs use the nearest engine order. Allow time to change speed and course.`;
       this.opts.append(p);
       const deg = ((now.heading * 180) / Math.PI + 360) % 360;
-      this.range({ key: 'shipCourse', label: 'Her course', min: 0, max: 359, step: 1, fmt: (v) => `${v.toFixed(0).padStart(3, '0')}°` }, () => deg, (v) => f.order(sel, { heading: (v * Math.PI) / 180 }));
+      this.range({ key: 'shipCourse', label: 'Her course', min: 0, max: 359, step: 1, fmt: (v) => `${v.toFixed(0).padStart(3, '0')}°` }, () => deg, (v) => { f.manual(sel); f.order(sel, { heading: (v * Math.PI) / 180 }); });
       buttons(['Take her away', () => { f.removeShip(sel); this.shipSel = null; this.renderOpts(); }]);
     } else {
       const p = document.createElement('p');
@@ -453,6 +469,9 @@ export class Tools {
     if (on) {
       const { mid, heading } = this.shipPose(on);
       this.shipSel = on;
+      this.shipName = f.options.liner = on.p.name;
+      this.shipKnots = Math.round(f.course(on)?.knots ?? 0);
+      f.selectionChanged();
       this.shipDrag = { kind: 'move', at: mid.clone(), heading, ship: on, dx: mid.x - (sea?.x ?? mid.x), dz: mid.z - (sea?.z ?? mid.z), x: e.clientX, y: e.clientY, moved: false };
       this.renderOpts();
     } else if (sea && this.shipName) {
@@ -503,7 +522,7 @@ export class Tools {
       if (!f.place(this.shipName, d.at.x, d.at.z, d.heading, this.shipKnots)) this.shipSel = f.ships.find((s) => s.p.name === this.shipName) ?? null;
     } else if (d.kind === 'move' && d.ship && d.moved) {
       const c = f.course(d.ship);
-      f.place(d.ship.p.name as Liner, d.at.x, d.at.z, d.heading, c ? c.knots : this.shipKnots);
+      if (!f.place(d.ship.p.name as Liner, d.at.x, d.at.z, d.heading, c ? c.knots : this.shipKnots)) this.shipSel = d.ship;
     }
     this.renderOpts();
   }
@@ -1108,6 +1127,12 @@ export class Tools {
     // Live stat line
     if (this.statEl) {
       const d = this.ship.phys.damage;
+      if (this.tool === 'place' && this.shipMode) {
+        const course = this.shipSel && this.fleet?.course(this.shipSel);
+        const text = course ? `${this.shipSel!.p.name} · ${course.knots.toFixed(1)} kn` : 'Click water and drag to set heading';
+        if (this.statEl.textContent !== text) this.statEl.textContent = text;
+        return;
+      }
       if (this.tool === 'place') { const b = this.objects.count('berg'), m = this.objects.count('mine'); this.statEl.textContent = `${b} iceberg${b === 1 ? '' : 's'} and ${m} mine${m === 1 ? '' : 's'} in the sea`; return; }
       let txt = `${this.ship.p.name} · Hull leaks: ${d.totalLeakArea().toFixed(2)} m² · energy absorbed ${fmtE(d.totalEnergy)}`;
       if (this.tool === 'pull' && pulls.length) txt += ` · rope load ${(Math.max(...pulls.map(({ p }) => p.force)) / 1e6).toFixed(1)} MN`;

@@ -48,6 +48,7 @@ export function createSandboxPanel(opts: {
   waterClarity?: { value: number };
   /** The navigation of the ships at sea: what the ship chosen under Ship traffic is told to do. */
   ai?: Traffic;
+  wireless?: { status: () => string; send: () => void; cancel: () => void };
   /** The environment as loaded from storage (which preset, whether the sea follows the wind). */
   envStore?: { seaFollowsWind: boolean; preset: string };
 }) {
@@ -90,7 +91,12 @@ export function createSandboxPanel(opts: {
     set open(v: boolean) { if (v !== this.open) opts.onDoors(v); },
   };
   pDamage.addButton({ title: 'Repair hull & pump out' }).on('click', () => {
+    const split = phys.broken;
     phys.repairHull();
+    if (split) {
+      ship.forgetMotion(); ship.snapshot(sim.simTime); ship.syncVisual(sim.simTime);
+      for (const notify of ship.onReset) notify();
+    }
     tool.flooding = tool.draining = false;
     applyTools();
     pane.refresh();
@@ -224,7 +230,7 @@ export function createSandboxPanel(opts: {
   const choices = (...items: string[]) => Object.fromEntries(items.map(x => [x, x]));
 
   // ---- 1. Ships that come on their own: nothing to place, they are sent out and sail by themselves ----
-  // (Normal voyages only, never the 1912 or 1916 scenarios. Taking ships off the sea yourself turns it off, or it would only fill the sea again.)
+  // Removing one liner excludes her until the mode changes. Clearing all turns traffic off.
   const MODES: Record<string, string> = {
     off: 'Off. No ships appear by themselves: only the ones you place yourself below.',
     few: 'One other liner appears in the distance by itself and sails on, steering clear of land and of other ships. You place nothing.',
@@ -241,6 +247,12 @@ export function createSandboxPanel(opts: {
     sync();
     window.setInterval(sync, 400);
   };
+  if (opts.wireless) {
+    const radio = traffic.addFolder({ title: 'Marconi wireless · SOS' });
+    note(radio, opts.wireless.status);
+    radio.addButton({ title: 'Transmit SOS   ··· ——— ···' }).on('click', opts.wireless.send);
+    radio.addButton({ title: 'Cancel distress call' }).on('click', opts.wireless.cancel);
+  }
   const autoFolder = traffic.addFolder({ title: 'Ships that appear on their own' });
   autoFolder.addBinding(settings.data.physics, 'shipsAtSea', { label: 'Mode', options: { 'Off': 'off', 'A few': 'few', 'Busy': 'busy', 'Sail together': 'convoy' } })
     .on('change', () => settings.commit());
@@ -254,8 +266,15 @@ export function createSandboxPanel(opts: {
   const placeFolder = traffic.addFolder({ title: 'Place the chosen ship yourself' });
   placeFolder.addBinding(opt, 'route', { label: 'Approach', options: choices('Starboard', 'Port', 'Head-on', 'Crossing') });
   placeFolder.addBinding(opt, 'distance', { label: 'Gap (m)', min: 80, max: 1500, step: 10 });
-  placeFolder.addBinding(opt, 'speed', { label: 'Engines', options: choices('Stopped', 'Slow', 'Full') });
-  if (fleet.available.includes('HMHS Britannic')) placeFolder.addBinding(opt, 'portsOpen', { label: 'Open ward ports' });
+  placeFolder.addBinding(opt, 'speed', { label: 'Engines', options: choices('Stopped', 'Slow', 'Full') }).on('change', () => {
+    const s = fleet.ships.find(s => s.p.name === opt.liner);
+    if (s) {
+      fleet.manual(s);
+      fleet.order(s, { knots: opt.speed === 'Stopped' ? 0 : opt.speed === 'Slow' ? 10 : 22 });
+    }
+  });
+  if (fleet.available.includes('HMHS Britannic')) placeFolder.addBinding(opt, 'portsOpen', { label: 'Open ward ports' }).on('change', () =>
+    fleet.ships.find(s => s.p.name === 'HMHS Britannic')?.phys.setWardPorts(opt.portsOpen));
   placeFolder.addBinding(opt, 'remember', { label: 'Keep on reload' });
   traffic.on('change', () => fleet.save());
   placeFolder.addButton({ title: 'Place her at sea now' }).on('click', () => fleet.spawn());
@@ -266,26 +285,28 @@ export function createSandboxPanel(opts: {
   const ai = opts.ai;
   if (ai) {
     const at = () => fleet.ships.find((s) => s.p.name === opt.liner);
-    const now = () => `${opt.liner}: ${ai.describe(at())}`;
+    const now = () => {
+      const target = at(), course = target && fleet.course(target);
+      const speed = course ? ` · ${course.knots.toFixed(1)} kn` : '';
+      return `${opt.liner} · ${ai.describe(target)}${speed}`;
+    };
     const show = () => pane.refresh();
     const give = (b: Behavior, told: string) => {
       const s = at();
       if (!s) { fleet.note(`${opt.liner} is not at sea yet: place her first`); return; }
+      fleet.manual(s);
       ai.command(s, b);
       fleet.note(`${opt.liner}: ${told}`);
       show();
     };
     const orders = traffic.addFolder({ title: 'Tell the chosen ship what to do' });
     note(orders, now);
-    // (A ship placed is at sea a moment later, in her own time: the readout is looked at again then.)
-    const spawn = fleet.spawn.bind(fleet);
-    fleet.spawn = (...a: Parameters<typeof fleet.spawn>) => { spawn(...a); window.setTimeout(show, 800); };
     orders.addButton({ title: 'Mind her own business' }).on('click', () => give('business', 'minding her own business'));
     orders.addButton({ title: 'Follow me' }).on('click', () => give('follow', 'following you'));
     orders.addButton({ title: 'Ram me' }).on('click', () => give('ram', 'making to ram you'));
     orders.addButton({ title: 'Hold her course' }).on('click', () => give('hold', 'holding her course'));
     orders.addBinding(ai, 'formation', { label: 'Formation', options: Object.fromEntries(Object.entries(FORMATIONS).map(([k, f]) => [f.label, k])) }).on('change', show);
-    linerBinding.on('change', show);
+    linerBinding.on('change', () => fleet.selectionChanged());
   }
 
   // ---- Seabed & land ----

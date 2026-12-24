@@ -199,6 +199,9 @@ export class Evacuation {
   }
 
   /** Floating-origin coordinates. Future rescue craft may claim each party once. */
+  get awaitingPickup() {
+    return this.boats.some(b => b.status === 'afloat' || b.status === 'lowering');
+  }
   get survivors() {
     return this.boats.flatMap((b, id) =>
       b.status === 'afloat' ? [{ id, position: b.position.clone(), count: b.occupants }] : [],

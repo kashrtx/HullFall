@@ -16,11 +16,12 @@ const { float, normalize, positionGeometry, texture, uniform, varying } = TSL as
 
 export class Weather {
   readonly stars: THREE.Points;
-  readonly rain: THREE.LineSegments;
-  private rainPos: Float32Array;
-  private rainSeed: Float32Array;
-  private readonly RAIN = 6000;
-  private readonly BOX = 60;
+  readonly rain: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.MeshBasicNodeMaterial>;
+  private readonly drift = uniform(new THREE.Vector3());
+  private readonly wind = uniform(new THREE.Vector3());
+  private lastRain = 0;
+  private readonly RAIN = 11500;
+  private readonly BOX = 28;
   starsEnabled = true;
   private readonly starLight = uniform(0);
 
@@ -53,16 +54,34 @@ export class Weather {
     scene.add(this.stars);
 
     // ---- Rain ----
-    this.rainPos = new Float32Array(this.RAIN * 6);
-    this.rainSeed = new Float32Array(this.RAIN * 3);
-    for (let i = 0; i < this.RAIN; i++) {
-      this.rainSeed[i * 3] = rand() * this.BOX * 2 - this.BOX;
-      this.rainSeed[i * 3 + 1] = rand() * this.BOX;
-      this.rainSeed[i * 3 + 2] = rand() * this.BOX * 2 - this.BOX;
-    }
-    const rg = new THREE.BufferGeometry();
-    rg.setAttribute('position', new THREE.BufferAttribute(this.rainPos, 3));
-    this.rain = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0xaab8c4, transparent: true, opacity: 0.35, depthWrite: false }));
+    // One immutable seed per drop. Wrap the volume in world space so wind
+    // changes and camera movement never drag every drop across the screen.
+    const rg = new THREE.InstancedBufferGeometry();
+    const quad = new THREE.PlaneGeometry(1, 1);
+    rg.setIndex(quad.index);
+    for (const [name, attr] of Object.entries(quad.attributes)) rg.setAttribute(name, attr);
+    const seeds = Float32Array.from({ length: this.RAIN * 4 }, () => rand());
+    rg.setAttribute('drop', new THREE.InstancedBufferAttribute(seeds, 4));
+    const mat = new THREE.MeshBasicNodeMaterial({ color: 0xc9dcea, transparent: true,
+      depthWrite: false, side: THREE.DoubleSide });
+    mat.forceSinglePass = true;
+    const { attribute, cameraPosition, fract, cross, vec3, uv, smoothstep, abs, length } = TSL as any;
+    const seed = attribute('drop', 'vec4'), size = seed.w;
+    const span = vec3(this.BOX * 2, this.BOX, this.BOX * 2);
+    const movement = vec3(this.drift.x, this.drift.y.mul(size.mul(0.35).add(0.8)), this.drift.z);
+    const rel = fract(seed.xyz.add(movement.sub(cameraPosition).div(span))).sub(0.5).mul(span);
+    const dist = length(rel);
+    const wide = normalize(cross(rel, this.wind).add(vec3(0.0001, 0, 0)));
+    const width = dist.mul(0.0011).add(0.012).mul(size.mul(0.6).add(0.7));
+    const tail = this.wind.mul(positionGeometry.y.mul(size.mul(0.016).add(0.012)));
+    mat.positionNode = rel.add(cameraPosition).add(wide.mul(width.mul(positionGeometry.x))).add(tail);
+    const fade = smoothstep(0.6, 3, dist).mul(float(1).sub(smoothstep(13, this.BOX, dist)))
+      .mul(smoothstep(-0.1, 0.4, rel.y.add(cameraPosition.y))).mul(size.mul(0.55).add(0.45));
+    const v = uv().y;
+    const edge = abs(uv().x.sub(0.5)).div(v.mul(0.26).add(0.24));
+    mat.opacityNode = varying(fade).mul(float(1).sub(smoothstep(0, 1, edge)))
+      .mul(smoothstep(0, 0.75, v)).mul(float(1).sub(smoothstep(0.78, 1, v)));
+    this.rain = new THREE.Mesh(rg, mat);
     this.rain.frustumCulled = false;
     this.rain.visible = false;
     scene.add(this.rain);
@@ -84,22 +103,11 @@ export class Weather {
     this.rain.visible = amount > 0.01 && !under;
     if (!this.rain.visible) return;
     const n = Math.floor(this.RAIN * amount);
-    this.rain.geometry.setDrawRange(0, n * 2);
-    const fall = 9, B = this.BOX;
+    this.rain.geometry.instanceCount = n;
     const wd = (s.windFromDeg * Math.PI) / 180;
-    const wx = -Math.cos(wd) * s.windSpeed, wz = -Math.sin(wd) * s.windSpeed;
-    const len = 0.06; // streak = 60 ms of motion (camera exposure)
-    const c = camera.position, P = this.rainPos, S = this.rainSeed;
-    const wrap = (v: number, size: number) => ((v % size) + size) % size;
-    for (let i = 0; i < n; i++) {
-      const y = wrap(S[i * 3 + 1] - fall * t, B);
-      const x = wrap(S[i * 3] + wx * t - c.x + B, 2 * B) - B + c.x;
-      const z = wrap(S[i * 3 + 2] + wz * t - c.z + B, 2 * B) - B + c.z;
-      const yy = c.y - B / 2 + y;
-      P[i * 6] = x; P[i * 6 + 1] = yy; P[i * 6 + 2] = z;
-      P[i * 6 + 3] = x - wx * len; P[i * 6 + 4] = yy + fall * len; P[i * 6 + 5] = z - wz * len;
-    }
-    (this.rain.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.rain.material as THREE.LineBasicMaterial).opacity = 0.2 + 0.25 * amount * (1 - this.env.night * 0.7);
+    const flow = this.wind.value.set(-Math.cos(wd) * s.windSpeed * 0.67, -9, -Math.sin(wd) * s.windSpeed * 0.67);
+    this.drift.value.addScaledVector(flow, Math.max(0, Math.min(t - this.lastRain, 0.1)));
+    this.lastRain = t;
+    this.rain.material.opacity = (0.38 + 0.36 * amount) * (1 - this.env.night * 0.72);
   }
 }

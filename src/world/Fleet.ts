@@ -28,6 +28,7 @@ type Entry = {
   ready: Promise<void>; started: boolean;
   /** Sim time gathered towards the next look at whether she touches another ship (≈ 60 a second, see update). */
   contactDue: number;
+  launchId?: number;
 };
 
 /** The clock of the player's voyage, which every other ship keeps to. */
@@ -69,9 +70,11 @@ export class Fleet {
   note = (_text: string) => {};
   impact = (_p: THREE.Vector3, _energy: number) => {};
   splash = (_p: THREE.Vector3, _strength: number) => {};
+  selectionChanged = () => {};
+  manual = (_ship: ShipEntity) => {};
   onRemove = (_ship: ShipEntity) => {};
   /** The player took ships off the sea (clear traffic, remove, take her away): what sends ships out of its own accord should stop. */
-  onUserRemoved = () => {};
+  onUserRemoved = (_name?: Liner) => {};
 
   /** @param flash the player's explosion flash, shared by every other ship's effects (see Effects.flash). */
   constructor(private player: ShipEntity, private waves: WaveField, private flash?: THREE.PointLight) {
@@ -204,10 +207,11 @@ export class Fleet {
   }
 
   private detach(e: Entry) {
+    e.launchId = (e.launchId ?? 0) + 1;
     const index = this.ships.indexOf(e.ship);
     if (index < 0) return;
-    this.onRemove(e.ship);
     this.ships.splice(index, 1);
+    this.onRemove(e.ship);
     e.root.removeFromParent();
     forgetContacts(e.ship.phys, [this.player.phys, ...this.ships.map(s => s.phys)]);
     e.sharp = false;
@@ -225,14 +229,14 @@ export class Fleet {
       delete this.saved[name];
     }
     this.save();
-    this.onUserRemoved();
+    this.onUserRemoved(all ? undefined : this.options.liner);
   }
 
   /** Take one ship out of the sea (the placing tool). */
   removeShip(ship: ShipEntity, byUser = true) {
     for (const [name, e] of this.pool) if (e.ship === ship) { this.detach(e); delete this.saved[name]; }
     this.save();
-    if (byUser) this.onUserRemoved();
+    if (byUser) this.onUserRemoved(ship.p.name);
   }
 
   reset(historic = false) {
@@ -272,7 +276,7 @@ export class Fleet {
 
   /** Why a ship could not lie with her middle at (x, z) heading so (too shallow, another hull in the way), or null. */
   blocked(name: Liner, x: number, z: number, heading: number): string | null {
-    const mid = titanic.lengthBP / 2, e = this.pool.get(name), f = new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading));
+    const e = this.pool.get(name), mid = (e?.ship.p ?? linerSpec(name)).lengthBP / 2, f = new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading));
     const p = new THREE.Vector3(), inv = new THREE.Quaternion();
     for (let s = -mid; s <= mid; s += 8) {
       p.set(x, 0, z).addScaledVector(f, s);
@@ -314,14 +318,20 @@ export class Fleet {
   /** Put a ship at sea: checked, placed (her worker too), her engines rung and her way on. */
   private launch(name: Liner, center: THREE.Vector3, heading: number, knots: number, told: string | null, done?: () => void): string | null {
     if (name === this.player.p.name) return 'that is the ship in command';
-    if (this.historic) { this.note('Reset the 1912 voyage to add traffic'); return 'not on the night of 1912'; }
+    if (this.historic) { this.note('Return to the sandbox to add traffic'); return 'historical voyage'; }
     const no = this.blocked(name, center.x, center.z, heading);
     if (no) { this.note(`${no[0].toUpperCase()}${no.slice(1)}. Try another place or heading.`); return no; }
     const e = this.pool.get(name);
     if (e) this.detach(e);
     const entry = e ?? this.build(name), ship = entry.ship, phys = ship.phys;
     // (Her worker still starting, the first moments after loading: she goes out as soon as it is up.)
-    if (!entry.started) { void entry.ready.then(() => this.launch(name, center, heading, knots, told, done)); return null; }
+    if (!entry.started) {
+      const token = entry.launchId;
+      void entry.ready.then(() => {
+        if (entry.launchId === token) this.launch(name, center, heading, knots, told, done);
+      });
+      return null;
+    }
     // The map as the player has it (floating origin), then where she is to be: all of it commands her worker carries out too.
     const po = this.player.phys.ground.origin, own = phys.ground.origin;
     if (po.x !== own.x || po.z !== own.z) phys.shiftOrigin(po.x - own.x, po.z - own.z);
@@ -340,6 +350,7 @@ export class Fleet {
     this.group.add(entry.root);
     this.ships.push(ship);
     done?.();
+    this.selectionChanged();
     if (told) this.note(told);
     return null;
   }

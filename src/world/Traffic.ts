@@ -56,6 +56,8 @@ export class Traffic {
   private readonly manned = new Map<ShipEntity, Manned>();
   private readonly pending = new Map<Liner, { route: Agent['route']; cruise: number; behavior: 'business' | 'follow'; since: number }>();
   private spawnIn = 5;
+  readonly excluded = new Set<Liner>();
+  private previous?: Busy;
   /** The formation the ships that follow keep. */
   formation: Formation = 'vee';
 
@@ -113,7 +115,7 @@ export class Traffic {
     this.pending.clear();
   }
 
-  private mover(p: ShipPhysics): Self {
+  mover(p: ShipPhysics): Self {
     const main = p.main, r = main.body.rotation(), q = new THREE.Quaternion(r.x, r.y, r.z, r.w), t = main.body.translation(), v = main.body.linvel();
     const mid = new THREE.Vector3((main.xa + main.xb) / 2, 0, 0).applyQuaternion(q).add(new THREE.Vector3(t.x, t.y, t.z));
     const f = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
@@ -130,6 +132,8 @@ export class Traffic {
   /** @param dt simulated seconds since the last frame (0 while the game is paused) */
   update(dt: number, terms: TrafficTerms) {
     if (dt <= 0) return;
+    if (this.previous !== terms.busy) this.excluded.clear();
+    this.previous = terms.busy;
     const convoy = terms.busy === 'convoy';
     const want = !terms.enabled || terms.busy === 'off' ? 0 : terms.busy === 'few' ? 1 : 2;
     const me = this.mover(this.player);
@@ -226,7 +230,7 @@ export class Traffic {
     this.spawnIn -= dt;
     if (own >= want || this.spawnIn > 0) return;
     this.spawnIn = convoy ? 3 : 10 + this.rng() * 25;
-    const free = this.fleet.available.filter((n) => !this.fleet.ships.some((s) => s.p.name === n) && !this.pending.has(n));
+    const free = this.fleet.available.filter((n) => !this.excluded.has(n) && !this.fleet.ships.some((s) => s.p.name === n) && !this.pending.has(n));
     if (!free.length) return;
     const name = free[Math.floor(this.rng() * free.length)];
     if (convoy) {

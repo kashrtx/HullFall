@@ -1,3 +1,5 @@
+import { Rescue } from './world/Rescue';
+import { marconi } from './audio/Marconi';
 import { bowerAnchors } from './render/BowerAnchors';
 import { Evacuation } from './render/Evacuation';
 import { ShipCard } from './ui/ShipCard';
@@ -196,8 +198,11 @@ async function main() {
   const fleet = new Fleet(ship, waves, effects.flash);
   // Other liners that sail on their own (a setting; normal voyages only), by their own navigation.
   const traffic = new Traffic(fleet, phys);
+  const transmit = marconi(audio);
+  let rescue: Rescue | undefined;
   // Ships the player takes off the sea stay off: with "Ships at sea" on, the sea would only be filled again at once.
-  fleet.onUserRemoved = () => {
+  fleet.onUserRemoved = name => {
+    if (name) { traffic.excluded.add(name); return; }
     if (settings.data.physics.shipsAtSea === 'off') return;
     settings.data.physics.shipsAtSea = 'off';
     settings.commit();
@@ -548,7 +553,16 @@ async function main() {
     }
   };
   const noAnswer = (why: string) => hud.toast(`No answer from the engine room. ${why}`);
-  const panel = createSandboxPanel({ fleet, ai: traffic, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); sim.timeScale = 1; resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
+  const panel = createSandboxPanel({ fleet, ai: traffic,
+    wireless: {
+      status: () => voyageMode === 'sandbox' ? rescue?.status ?? 'Starting wireless' : 'Historical voyage · wireless unavailable',
+      send: () => {
+        if (voyageMode !== 'sandbox' || !rescue) return;
+        if (!rescue.responder) { void transmit(); rescue.request(); }
+        hud.toast(rescue.status);
+      },
+      cancel: () => rescue?.cancel('Distress call cancelled'),
+    }, objects, onEngineFault: noAnswer, onNight1912: () => reenact(), onMorning1916: () => reenact1916(), onReset: () => { stopScenarios(); restoreWorld(); sim.timeScale = 1; resetShip(); }, env, waves, ship, sim, stats, strip, onDoors: (open) => bridge.onDoors?.(open), waterClarity: ocean.clarity, envStore: storedEnv });
   // Closed during the night of 1912: the sandbox gets its own world back.
   restoreWorld();
   const bridge = new Bridge(phys, key => ship.fittings.screwState(ship.props[key].children[0])!);
@@ -818,6 +832,8 @@ async function main() {
     worldSounds.splash(p, 0.17, camera.position);
   });
   evacuation.slipstream = slipstream;
+  rescue = new Rescue(fleet, traffic, ship, evacuation);
+  phys.damage.onVisual.push(e => { if (e.type === 'reset') rescue?.cancel(); });
   phys.damage.onVisual.push(event => {
     if (event.type === 'reset') music.resetIncident();
   });
@@ -903,6 +919,7 @@ async function main() {
   const toolsUi = (tools = new Tools(ship, camera, controls, renderer.domElement, scene, waves, effects, worldSounds, () => sim.simTime, objects, obstacles, fleet.ships));
   fleet.onRemove = s => {
     traffic.forget(s);
+    if (rescue?.responder === s) rescue.cancel('Rescue vessel withdrawn');
     toolsUi.forget(s);
     trafficSounds.get(s)?.sounds.update((x, y, z) => s.groupAt(x).localToWorld(new THREE.Vector3(x, y, z)), camera.position, camFwd, true);
   };
@@ -975,6 +992,8 @@ async function main() {
   }
   toolsUi.listener = () => camera.position;
   toolsUi.fleet = fleet;
+  fleet.selectionChanged = () => { toolsUi.syncShipChoice(); panel.pane.refresh(); };
+  toolsUi.syncShipChoice();
   // Click any ship (hers too) with no tool in hand: how she is, at a glance.
   const shipCard = new ShipCard(camera, renderer.domElement, () => [ship, ...fleet.ships], () => toolsUi.tool === 'none', () => sim.simTime);
   function listenForBlades(vessel: ShipEntity) {
@@ -1480,6 +1499,7 @@ async function main() {
     evacuation.shiftOrigin(dx, dz);
     fleet.shiftOrigin(dx, dz);
     traffic.shiftOrigin(dx, dz);
+    rescue?.shiftOrigin(dx, dz);
     effects.shiftOrigin(dx, dz);
     dynWater.shiftOrigin(dx, dz);
     ocean.shiftOrigin(dx, dz);
@@ -1716,6 +1736,8 @@ async function main() {
     const tel = phys.telemetry(sim.simTime);
     updateAnchors(camera.position,simAdvance,sim.paused,!designing && !fleet.previewing,(x,z)=>waves.height(x,z,renderT));
     guard('slipstream', () => slipstream.update(ship, (x, z) => waves.height(x, z, renderT)));
+    if (voyageMode === 'sandbox' && !sim.paused && !designing && !title.isOpen)
+      guard('rescue', () => rescue?.update(simAdvance));
     guard('evacuation', () => {
       evacuation.update(simAdvance, renderT, tel, (x, z) => waves.height(x, z, renderT),
         camera.position, sim.paused || designing || fleet.previewing, env.night, voyageMode);
@@ -1874,6 +1896,7 @@ async function main() {
     // Rain stops when paused, but never falls faster than real time (streaks at 60× would be noise).
     if (simAdvance > 0 || previous) weatherClock += frameDt;
     weather.update(camera, weatherClock);
+    ocean.rainfall.value.set(env.settings.rain, (weatherClock * 2.7) % 1);
     const t2 = performance.now();
     {
       // Daylight is used up on its way down.

@@ -7,7 +7,7 @@ import { stillWater } from './Hydrostatics';
 
 beforeAll(async () => { await RAPIER.init(); });
 
-it('repairing the hull after it has broken keeps the pieces and goes on simulating', () => {
+it('partial repair keeps fractures and full repair rejoins the hull', () => {
   const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
   const dt = 1 / 20;
   world.timestep = dt;
@@ -23,14 +23,21 @@ it('repairing the hull after it has broken keeps the pieces and goes on simulati
   expect(ship.breaks).toHaveLength(2);
   const fractures = ship.breaks.flatMap(b => b.openings);
 
-  ship.repairHull();
+  ship.repairHull(false);
   expect(() => { for (let i = 0; i < 40; i++) step(); }).not.toThrow();
   expect(ship.broken).toBe(true);
   expect(ship.flooding.segOf).not.toBeNull();
   // The fracture can't be repaired: its openings are still there; the iceberg damage is gone.
   for (const o of fractures) expect(ship.flooding.openings).toContain(o);
   expect(ship.flooding.openings.filter((o) => o.kind === 'breach').length).toBe(fractures.length);
-  expect(Number.isFinite(ship.body.translation().y)).toBe(true);
+  ship.repairHull();
+  expect(ship.segments).toHaveLength(1);
+  expect(ship.breaks).toHaveLength(0);
+  expect(ship.flooding.segOf).toBeNull();
+  expect(ship.flooding.openings.some(o => o.kind === 'breach')).toBe(false);
+  for (let i = 0; i < 60; i++) step();
+  expect(ship.flooding.totalWater).toBe(0);
+  expect(Math.abs(ship.body.translation().y + titanic.designDraft)).toBeLessThan(1);
 }, 240_000);
 
 it('repairing an intact ship empties it and clears the damage time', () => {

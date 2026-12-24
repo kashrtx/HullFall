@@ -74,6 +74,7 @@ export class Ocean {
   private readonly compP: THREE.Vector4[] = [];  // reduced phase
   private readonly uCount = uniform(0, 'int');
   private readonly uCentre = uniform(new THREE.Vector2());
+  readonly rainfall = uniform(new THREE.Vector2());
   private readonly uRipple = uniform(0);                      // ripple steepness
   /** Map position of the world's origin for the ripples, and their drift: offsets (m) of each layer, in its own frame. */
   private readonly ripOff = RIPPLES.map(() => uniform(new THREE.Vector2()));
@@ -320,7 +321,19 @@ export class Ocean {
     const gp = positionWorld.xz.add(this.uGust.xy), g1 = texture(noiseMap(), gp.div(2900)).r, g2 = texture(noiseMap(), gp.yx.div(710)).g;
     const gust = mix(float(1), g1.mul(0.65).add(g2.mul(0.35)).mul(1.5).add(0.22), this.uGust.z).toVar();
     const ripples = RIPPLES.map(rip).reduce((a, b) => a.add(b)).toVar();
-    const slope = ripples.mul(this.uRipple).mul(gust);
+    const slope = ripples.mul(this.uRipple).mul(gust).toVar();
+    // Short, expanding impact rings perturb the reflected sky only near the camera.
+    If(this.rainfall.x.greaterThan(0.01).and(dist.lessThan(48)), () => {
+      const cell = positionWorld.xz.mul(1.7);
+      const seed = fract(sin(dot(floor(cell), vec2(17.13, 45.37))).mul(4375.13));
+      const age = fract(seed.add(this.rainfall.y));
+      const offset = fract(cell).sub(0.5).add(vec2(seed, fract(seed.mul(23))).sub(0.5).mul(0.31));
+      const radius = length(offset);
+      const ring = float(1).sub(smoothstep(0, 0.045, abs(radius.sub(age.mul(0.28)))));
+      const strength = ring.mul(float(1).sub(age)).mul(this.rainfall.x).mul(0.105)
+        .mul(float(1).sub(smoothstep(12, 48, dist)));
+      slope.addAssign(offset.mul(strength.div(max(radius, 0.01))));
+    });
     // A simulation's own slopes, to the cell: the mesh is too coarse for the lip of a bow wave.
     const simHere = this.simTex.sample(simUV(positionWorld.x, positionWorld.z)).toVar(), simOn = step(1, this.uSim.z);
     const shipSx = vShip.y.add(simHere.b.mul(simOn)).toVar(), shipSz = vShip.z.add(simHere.a.mul(simOn)).toVar();
