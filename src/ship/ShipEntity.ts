@@ -217,7 +217,7 @@ export class ShipEntity {
     return (['starboard', 'port', 'centre'] as const).map((w) => {
       const g = this.props[w], s = this.fittings.screwState(g.children[0])!, rpm = this.screwRpm(w);
       return {
-        key: w, rpm, at: this.phys.mounts[w], share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
+        key: w, rpm, at: { x: g.position.x, y: g.position.y, z: g.position.z, diameter: this.phys.mounts[w].diameter }, share: s.share, angle: g.rotation.x, omega: s.spec.omega(), tips: s.tips,
         torn: s.left.some((f) => f > 0.02 && f < 0.985), load: Math.min(1.2, Math.abs(s.spec.omega()) / s.spec.full),
       };
     });
@@ -548,7 +548,22 @@ export class ShipEntity {
   }
 
   /** Place every piece as it was at sim time t. */
+  private mountVersion = -1;
+  private readonly mountShift = new THREE.Vector3();
+
   syncVisual(t: number) {
+    // The shaft housings deform in the hull shader. Move each rigid screw by
+    // the same displacement at the bearing, without warping spinning blades.
+    if (this.mountVersion !== this.crumple.version) {
+      this.mountVersion = this.crumple.version;
+      for (const key of ['port', 'starboard', 'centre'] as const) {
+        const m = this.phys.mounts[key];
+        const socket = { x: m.x + (key === 'centre' ? 0.4 : 0.9), y: m.y, z: m.z };
+        this.crumple.folded(socket, this.mountShift);
+        this.props[key].position.copy(m).add(this.mountShift);
+      }
+      for (const v of this.views) for (const [original, copy] of v.movers) copy.position.copy(original.position);
+    }
     this.syncBreak();
     const segs = this.phys.segments;
     const n = new THREE.Vector3(), pt = new THREE.Vector3();

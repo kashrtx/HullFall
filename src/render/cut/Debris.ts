@@ -15,6 +15,7 @@ export interface Body {
   C: THREE.Vector3; q: THREE.Quaternion; v: THREE.Vector3; w: THREE.Vector3;
   /** Relative to sea water: below 1 it floats. */
   density: number;
+  heavy?: boolean;
   /** Lying on the ship: pose in her frame, and her up (world) when it came to rest. */
   rest: { m: THREE.Matrix4; x: number; up: THREE.Vector3 } | null;
   still: number; age: number; wet: boolean;
@@ -61,12 +62,12 @@ export class Debris {
   }
 
   /** Let an object (meshes in a frame whose place in the world is `world`) go. */
-  add(obj: THREE.Object3D, box: THREE.Box3, world: THREE.Matrix4, v: THREE.Vector3, w: THREE.Vector3, density: number, o: { wire?: boolean; payload?: unknown } = {}): Body {
+  add(obj: THREE.Object3D, box: THREE.Box3, world: THREE.Matrix4, v: THREE.Vector3, w: THREE.Vector3, density: number, o: { wire?: boolean; heavy?: boolean; payload?: unknown } = {}): Body {
     const c0 = box.getCenter(new THREE.Vector3()), h = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
     h.set(Math.max(h.x, 0.04), Math.max(h.y, 0.04), Math.max(h.z, 0.04));
     const C = c0.clone().applyMatrix4(world), q = new THREE.Quaternion();
     world.decompose(this.t[0], q, this.t[1]);
-    const b: Body = { obj, c0, h, C, q, v: v.clone(), w: w.clone(), density, rest: null, still: 0, age: 0, wet: false, wire: !!o.wire, inside: false, payload: o.payload, shadow: null };
+    const b: Body = { obj, c0, h, C, q, v: v.clone(), w: w.clone(), density, rest: null, still: 0, age: 0, wet: false, wire: !!o.wire, heavy: o.heavy, inside: false, payload: o.payload, shadow: null };
     obj.matrixAutoUpdate = false;
     this.group.add(obj);
     this.bodies.push(b);
@@ -114,7 +115,7 @@ export class Debris {
         }
         this.place(b);
         // Wires are gone in the water; what fell inside her is out of sight; nobody follows wreckage down.
-        if ((b.wire && (b.wet || b.age > 20)) || (b.inside && b.age > 2) || b.C.y < -450) this.remove(b);
+        if ((b.wire && (b.wet || b.age > 20)) || (b.inside && b.age > 2) || (!b.heavy && b.C.y < -450)) this.remove(b);
       }
     }
     for (const p of pieces) (this.prev.get(p.g) ?? this.prev.set(p.g, new THREE.Matrix4()).get(p.g)!).copy(p.g.matrixWorld);
@@ -266,7 +267,7 @@ export class Debris {
         const side = sh.halfBreadth(pl.x, Math.min(pl.y, top)) - Math.abs(pl.z);
         if (side <= 0) continue;
         // Out through the deck or the side, whichever is nearer. Well inside: it was cut loose in there.
-        if (Math.min(up, side) > 3) { if (b.age < 0.2) b.inside = true; continue; }
+        if (Math.min(up, side) > 3) { if (!b.heavy && b.age < 0.2) b.inside = true; continue; }
         if (up <= side) n.set(0, 1, 0); else n.set(0, 0, Math.sign(pl.z) || 1);
         n.transformDirection(pc.g.matrixWorld);
         const was = this.prev.get(pc.g);

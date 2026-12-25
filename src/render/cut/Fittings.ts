@@ -477,7 +477,7 @@ export class Fittings {
       obj.add(m);
     }
     const payload: Payload = { group: g, label };
-    return this.debris.add(obj, g.box, world, v, w, wood ? 0.62 : 5, { payload });
+    return this.debris.add(obj, g.box, world, v, w, wood ? 0.62 : 5, { payload, heavy: label.endsWith(" screw") && sizeOf(g.box) > 2 });
   }
 
   /** A group comes off its part: it becomes debris, and what stood on it or hung from it comes too. */
@@ -509,10 +509,15 @@ export class Fittings {
       if (q.funnel >= 0 && !q.groups) { if (this.funnels.isUp(q.funnel)) this.funnels.release(q.funnel, piece.g, 'its casing was cut from under it'); continue; }
       this.dropPart(q, piece, throwV);
     }
-    // A wing shaft's housing carries its screw.
-    if (p.own && box.min.x < 16 && p.label.endsWith('shaft bossing')) {
-      for (const q of this.parts) if (q.own && q.label === p.label.replace('shaft bossing', 'screw')) this.dropPart(q, piece, throwV);
-    }
+  }
+
+  // A chip can come off the housing without severing the bearing. Check
+  // the anchored steel left at its aft end, even if the cut removed it all.
+  private checkBearing(p: Part, piece: PieceRef, v: THREE.Vector3 | null) {
+    if (!p.own || !p.label.endsWith('shaft bossing') || !p.groups) return;
+    if (p.groups.some(g => g.box.min.x <= p.box.min.x + 0.3)) return;
+    const screw = this.screws.find(q => q.label === p.label.replace('shaft bossing', 'screw'));
+    if (screw) this.dropPart(screw, piece, v);
   }
 
   /** Transfer intact boats to the evacuation renderer without spawning duplicate debris. */
@@ -561,6 +566,7 @@ export class Fittings {
     p.groups = [];
     this.takeFunnel(p);
     this.commit(p);
+    this.checkBearing(p, piece, v);
     for (const g of gs) this.release(p, g, piece, v);
   }
 
@@ -570,6 +576,7 @@ export class Fittings {
     p.groups = this.groupsOf(p).filter((o) => o !== g);
     this.takeFunnel(p);
     this.commit(p);
+    this.checkBearing(p, piece, v);
     this.release(p, g, piece, v);
   }
 
@@ -623,6 +630,7 @@ export class Fittings {
     p.groups = rest;
     this.takeFunnel(p);
     this.commit(p);
+    this.checkBearing(p, piece, v);
     for (const o of off) this.release(p, o, piece, v);
     return off.length;
   }

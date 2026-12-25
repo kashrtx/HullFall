@@ -48,16 +48,19 @@ export class AsyncShaders {
     this.ok = !!(this.nodes?.nodeBuilderCache && pipelines?.getForRender && typeof r._renderObjectDirect === 'function' && r.backend?.isWebGPUBackend);
     this.direct = r._renderObjectDirect;
     if (!this.ok) return;
-    // Pipelines asynchronously, for what is drawn for the first time. (Nothing waits on these promises but warm(): the
-    // list is emptied now and then.) Something already on screen whose shader has to change (a new environment map,
+    // Track first draws so menu transitions can wait for compilation. Something already on screen whose shader has to change (a new environment map,
     // say) is rebuilt on the spot as before: left out until its new pipeline was ready, whole scenes went black.
     const sink: Promise<unknown>[] = [];
     const update = pipelines.updateForRender.bind(pipelines);
     pipelines.updateForRender = (ro: unknown) => {
       if (!this.active || !this.fresh) return update(ro);
       const list = this.pending ?? sink;
-      if (!this.pending && sink.length > 256) sink.length = 0;
-      return pipelines.getForRender(ro, list);
+      const pipeline = pipelines.getForRender(ro, list);
+      if (!this.pending && sink.length) {
+        this.compiling++;
+        void Promise.allSettled(sink.splice(0)).then(() => { this.compiling--; });
+      }
+      return pipeline;
     };
     const self = this;
     // (An own property: the renderer reads `this._renderObjectDirect` at the start of every render.)
@@ -82,8 +85,12 @@ export class AsyncShaders {
     return n.get(ro).nodeBuilderState !== undefined || n.nodeBuilderCache.has(n.getForRenderCacheKey(ro));
   }
 
+  private compiling = 0;
+  get complete() { return !this.skipped && !this.compiling; }
+
   /** Draw a frame (every pass of it), building new shader code only within the budget and compiling off this thread. */
   draw(frame: () => void): void {
+    this.skipped = 0;
     if (!this.ok) { frame(); return; }
     this.deadline = performance.now() + this.budget;
     this.active = true;

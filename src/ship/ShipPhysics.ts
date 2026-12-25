@@ -818,7 +818,6 @@ export class ShipPhysics {
     this.founderedAt = null;
     this.obstacles.reset();
     this.contact = null;
-    this.pancaked = new WeakMap();
     this.verdict = this.sounding = null;
     this.sounded = { holes: -1, at: -Infinity };
     this.release();
@@ -873,6 +872,12 @@ export class ShipPhysics {
 
   /** Forget the crack, the fatigue and what the tools had cut away (the plating is new again). */
   private clearWear() {
+    this.pancaked = new WeakMap();
+    this.endLoad = new WeakMap();
+    this.pressed = new WeakMap();
+    this.buckled = new WeakSet();
+    this.lies = null;
+    this.borne = 0;
     this.crack = null;
     this.toolSev.fill(0);
     this.cutSev.fill(0);
@@ -957,6 +962,7 @@ export class ShipPhysics {
     if (![...this.aground].some(([piece, on]) => piece.xb >= this.p.lengthBP - 4 &&
       on.x.some(x => x > this.p.lengthBP - 45))) return;
     this.bowStrike1916 = false;
+    this.endLoad.set(this.segmentAt(this.p.lengthBP), 2);
     const L = this.p.lengthBP, xs = L - 30, top = this.hull.top(xs);
     // Driven up and back from the stem, folding at the forward well deck; plating split along the fold.
     this.damage.crush({ x: L - 4, y: 4, z: 0, dx: -0.6, dy: 0.8, dz: 0, depth: 5, radius: 9, reach: 7 });
@@ -1356,7 +1362,8 @@ export class ShipPhysics {
       if (t) this.aground.set(sg, t);
     }
     if (this.aground.size || this.hung.size || this.held.size || this.ground.terrain.s.land !== 'off') this.settleAshore(dt, simTime);
-    this.bendBowOnBottom();
+    if (this.bowStrike1916) this.bendBowOnBottom();
+    else for (const [sg, t] of this.aground) this.bendLoadedEnd(sg, t, dt);
   }
 
   /**
@@ -1403,7 +1410,7 @@ export class ShipPhysics {
    * fitted to what is left, they settle into one another rather than stand on each other like blocks.
    */
   private piecesPress(h1: number, h2: number, F: number) {
-    if (F < PIECE_CRUSH) return;
+    if (F < PIECE_CRUSH * 0.1) return;
     const A = this.pieceOf(h1), B = this.pieceOf(h2);
     if (!A || !B || A === B) return;
     const c1 = this.world.getCollider(h1), c2 = this.world.getCollider(h2);
@@ -1426,16 +1433,52 @@ export class ShipPhysics {
       // Crushed so far there: the field where the steel now at l was built (found by stepping back along it).
       const fl = this.damage.field, done = fl.at(l, v3());
       for (let i = 0; i < 2; i++) fl.at(v3(l.x - done.x, l.y - done.y, l.z - done.z), done);
-      const c = Math.hypot(done.x, done.y, done.z), Fc = PIECE_CRUSH * (1 + PIECE_CRUSH_FOLDED * c);
+      // Deckhouses under a falling section give way before the hull shell.
+      const below = s * n.y / nl < -0.5;
+      const upper = sg.upper?.handle === (sg === A ? h1 : h2);
+      const capacity = below && upper ? PIECE_CRUSH * 0.1 : PIECE_CRUSH;
+      const c = Math.hypot(done.x, done.y, done.z), Fc = capacity * (1 + PIECE_CRUSH_FOLDED * c);
       // (Folded up solid past a few metres: what is left is the hull itself, which does not give way to another piece of her.)
       if (F <= Fc || c > PIECE_CRUSH_MOST) continue;
-      const by = Math.min(PIECE_CRUSH_STEP, 0.05 * (F / Fc - 1));
+      // At 60× the solver takes much longer steps. A sustained stack must
+      // compress at the same rate per second. A short blow still dents both.
+      const rate = (below ? 1.5 : 1) * Math.max(0, F / Fc - 1);
+      const by = Math.min(PIECE_CRUSH_MOST - c, PIECE_CRUSH_STEP * Math.max(1, this.lastDt * 10), rate * this.lastDt);
       let o = this.pressed.get(sg);
       if (!o) this.pressed.set(sg, (o = { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, depth: 0 }));
       Object.assign(o, { x: l.x, y: l.y, z: l.z, dx: dir.x, dy: dir.y, dz: dir.z });
       o.depth += by;
       if (o.depth >= 0.25) { this.damage.crush({ ...o, radius: 6, xa: sg.xa, xb: sg.xb }); o.depth = 0; }
     }
+  }
+
+  private endLoad = new WeakMap<HullSegment, number>();
+  /** A steeply trimmed hull can be supported at one end while the other is
+   * still out of the water. Accumulate bearing load, not solver iterations.
+   * This is local buckling. The girder still decides whether she separates. */
+  private bendLoadedEnd(sg: HullSegment, t: Touch, dt: number) {
+    const len = sg.xb - sg.xa;
+    if (len < MAIN_HALF || !t.x.length || !this.breakable || dt <= 0) return;
+    const r = sg.body.rotation() as Quat, rise = rotate(r, v3(1, 0, 0)).y;
+    if (Math.abs(rise) < 0.14) return;
+    const sign = rise < 0 ? 1 : -1, tip = sign > 0 ? sg.xb : sg.xa;
+    const far = tip - sign * len;
+    if (sg.body.translation().y + rotate(r, v3(far, this.hull.top(Math.max(0, far)), 0)).y < 0) return;
+    let load = 0;
+    for (let i = 0; i < t.x.length; i++) if (Math.abs(t.x[i] - tip) < Math.min(38, len * 0.25)) load += t.f[i];
+    const ratio = load / (sg.massProps.mass * G);
+    if (ratio < 0.06) return;
+    const before = this.endLoad.get(sg) ?? 0;
+    if (before >= 2) return;
+    const after = Math.min(2, before + dt * Math.min(0.85, (ratio - 0.06) * 2.5) * Math.abs(rise));
+    this.endLoad.set(sg, after);
+    const steps = Math.floor(after * 4) - Math.floor(before * 4);
+    if (!steps) return;
+    const x = tip - sign * Math.min(18, len * 0.16), top = this.hull.top(x);
+    const dir = rotateInv(r, v3(0, 1, 0));
+    this.damage.crush({ x, y: this.hull.bottom(x) + 2, z: 0, dx: dir.x, dy: dir.y, dz: dir.z,
+      depth: steps / 4, radius: 16, bend: true, xa: sg.xa, xb: sg.xb });
+    if (before < 1 && after >= 1) for (const side of [-1, 1]) this.damage.markSeam(x - 4, x + 4, top - 3, side);
   }
 
   private sagged = new WeakMap<HullSegment, number>();
@@ -1821,7 +1864,10 @@ export class ShipPhysics {
     // beam, not against her keel. Taken whole, it threw a ship heeled over on the bottom into two pieces.)
     const r = sg.body.rotation() as Quat, upY = Math.max(0, 1 - 2 * (r.x * r.x + r.z * r.z));
     if (t && all > 0) t.x.forEach((x, i) => pts.push({ x, f: (t.f[i] * this.borne * upY) / all }));
-    this.girder.setSupport(pts);
+    // Filter the distribution too: adjacent clay contacts trade impulses even
+    // with zero motion. A bedded hull should not feel them as alternating bends.
+    const resting = this.hung.has(sg.body.handle) && (this.lain.get(sg)?.lain ?? 0) >= 12;
+    this.girder.setSupport(pts, 6, -Math.expm1(-dt / (resting ? 8 : 0.55)));
   }
 
   /** The crack running through the hull girder before the break (null while none has started). */

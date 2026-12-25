@@ -74,7 +74,13 @@ it('a wreck lying on the bottom is not "struck" every step at high time scales',
   const energy = ship.damage.totalEnergy;
   let strikes = 0;
   ship.onSeabedImpact.push(() => strikes++);
-  for (let i = 0; i < 400; i++) step(); // 100 s lying on the bottom
+  let previous = ship.girder.utilisation, largestJump = 0;
+  for (let i = 0; i < 400; i++) {
+    step();
+    largestJump = Math.max(largestJump, Math.abs(previous - ship.girder.utilisation));
+    previous = ship.girder.utilisation;
+  }
+  expect(largestJump).toBeLessThan(0.02);
   expect(strikes).toBeLessThan(5);
   expect(ship.damage.totalEnergy - energy).toBeLessThan(5e6);
 }, 240_000);
@@ -97,5 +103,25 @@ it('registers keel drag in both directions and clears it when the ship floats fr
       expect(Math.abs(ship.body.linvel().x)).toBeLessThan(Math.abs(speed));
     } else expect(ship.groundDrag).toBeNull();
   }
+  world.free();
+});
+
+it.each([0.05, 0.25])('a loaded end buckles progressively while the opposite end is above water (dt %s)', dt => {
+  const world = new RAPIER.World({ x: 0, y: -G, z: 0 });
+  const s = new ShipPhysics(titanic, world, { renderMeshes: false });
+  const sg = s.main, b = sg.body;
+  b.setRotation({ x: 0, y: 0, z: Math.sin(-0.25), w: Math.cos(-0.25) }, true);
+  b.setTranslation({ x: 0, y: 4, z: 0 }, true);
+  const load = sg.massProps.mass * G * 0.4;
+  const touch = { x: [sg.xb - 8], f: [load], up: { x: 0, y: 1, z: 0 }, pts: [], J: load * dt, work: 0, crushWork: 0 };
+  const press = () => s['bendLoadedEnd'](sg, touch, dt);
+  press();
+  expect(s.damage.field.crumpled).toBe(false);
+  for (let i = 1; i < 4 / dt; i++) press();
+  expect(s.damage.field.crumpled).toBe(true);
+  const version = s.damage.field.version;
+  b.setTranslation({ x: 0, y: -80, z: 0 }, true);
+  for (let i = 0; i < 10 / dt; i++) press();
+  expect(s.damage.field.version).toBe(version);
   world.free();
 });

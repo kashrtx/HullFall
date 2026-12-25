@@ -289,6 +289,7 @@ async function main() {
     const o = waves.origin;
     if (o.x || o.z) shiftOrigin(-o.x, -o.z);
     arrival.hide();   // (the last voyage's)
+    lookingAt = null;
     ship.reset();
     objects.again();
     fleet.reset(historic);
@@ -453,7 +454,7 @@ async function main() {
   let afresh: THREE.Vector3 | null = null;
   /** The liner chosen in the menu, if not the one in command. */
   let chosen: Liner | null = null;
-  const spoiled = () => afloat && (phys.broken || phys.beachedAt !== null || phys.founderedAt !== null || phys.flooding.damageTime !== null || ship.crumple.crumpled);
+  const spoiled = () => afloat && (phys.broken || phys.beachedAt !== null || phys.founderedAt !== null || phys.flooding.damageTime !== null || ship.crumple.crumpled || phys.worldCom().y < -15);
   const showShip = () => {
     fleet.preview(chosen ?? (afresh ? selected.name as Liner : null), afresh);
     const own = !fleet.previewing;
@@ -467,7 +468,10 @@ async function main() {
       watersShown = '';
       terrain.preview(null);
       filmed.lookToward(null);
-      if (afresh) { afresh = null; filmed.cut(); showShip(); }
+      if (afresh && title.isOpen) {
+        filmed.lookToward(new THREE.Vector3(0.35, 0, -1));
+        filmed.cut();
+      }
       return;
     }
     const first = !afresh && spoiled();
@@ -1142,7 +1146,17 @@ async function main() {
   };
   // The main menu: the first time over a running sea; opened again, the voyage waits (the settings left it as it was).
   let afloat = false, pausedBeforeTitle = false;
+  // Keep the new scene covered while WebGPU compiles newly visible materials.
+  // This also covers the first preview after a wreck and a same-ship restart.
+  let coveredFrames = 0;
+  const coverScene = () => {
+    const canvas = renderer.domElement;
+    canvas.style.transition = 'none';
+    canvas.style.opacity = '0';
+    coveredFrames = 2;
+  };
   title.onChange = (open) => {
+    if (afloat || fleet.previewing || !open) coverScene();
     music.show('main', open);
     if (open) {
       keepVoyage();
@@ -1150,12 +1164,21 @@ async function main() {
       shipCard.show(null);
       dropKeys(); shipSounds.whistle.set(false);
       toolsUi.select('none');
-      if (afloat) { pausedBeforeTitle = sim.paused; sim.paused = true; }
+      if (afloat) {
+        pausedBeforeTitle = sim.paused;
+        sim.paused = true;
+        putCameraOnHer();
+      }
       filmed.begin(afloat ? rig.offset() : null);
-      rig.cinema = (dt, cam, piece, at, world) => { filmed.update(dt, cam, piece, at, world); title.setVeil(filmed.veil); };
+      if (spoiled()) previewWaters(phys.ground.terrain.s.land);
+      rig.cinema = (dt, cam, piece, at, world) => {
+        filmed.update(dt, cam, piece, afresh ? focus : at, world);
+        title.setVeil(filmed.veil);
+      };
     } else {
       if (afloat) sim.paused = pausedBeforeTitle;
       // (The ship in command again, not one only looked at.)
+      afresh = null;
       title.onPreview(null);
       if (!afloat && !night.running) fleet.reset();
       if (!tutorial.seen && !tutorial.isOpen) tourSoon();
@@ -1238,10 +1261,15 @@ async function main() {
    * or was running behind the menu. Read from her body, where she now is: her drawn pose is not moved there until the next frame.
    */
   const putCameraOnHer = () => {
-    const bt = phys.main.body.translation(), br = phys.main.body.rotation(), bq = new THREE.Quaternion(br.x, br.y, br.z, br.w);
+    lookingAt = null;
+    autoFollow = null;
+    sim.follow = 'auto';
+    rig.set('orbit');
+    const main = phys.main, mid = phys.broken ? (main.xa + main.xb) / 2 : titanic.lengthBP / 2;
+    const bt = main.body.translation(), br = main.body.rotation(), bq = new THREE.Quaternion(br.x, br.y, br.z, br.w);
     const frame = new THREE.Object3D();
     frame.quaternion.copy(bq);
-    rig.home(frame, new THREE.Vector3(titanic.lengthBP / 2, 12, 0).applyQuaternion(bq).add(new THREE.Vector3(bt.x, bt.y, bt.z)), true);
+    rig.home(frame, new THREE.Vector3(mid, 12, 0).applyQuaternion(bq).add(new THREE.Vector3(bt.x, bt.y, bt.z)), true);
   };
   const resumeVoyage = (v: SavedVoyage, free = false) => {
     const scenario = !free && scenarioSaved(v) !== null, kept = v.scenario;
@@ -1331,8 +1359,8 @@ async function main() {
       // The voyage at sea now: closing the menu carries on with it. Unless it has ended on the land, and Continue was
       // pressed (Esc only goes back to look at her).
       if (pressed && lodged()) { backWhole(selected.name); pausedBeforeTitle = false; return; }
-      // Continue (not Esc, which only goes back to look at her as she was): the camera goes to her, not to where it had been left.
-      if (pressed) putCameraOnHer();
+      // Continue and Esc both return to the player.
+      putCameraOnHer();
       return;
     }
     const v = loadVoyage();
@@ -1356,6 +1384,7 @@ async function main() {
     panel.persist();
     if (o.ship !== selected.name || o.portsOpen !== !!selected.portsOpen) { changeShip(o.ship, o.portsOpen, 'sail'); return; }
     fleet.preview(null);
+    pausedBeforeTitle = false;
     sim.timeScale = 1;
     resetShip();
     // (The physics lays its ground a moment after the settings change: the old waters are not shown again meanwhile.)
@@ -1511,7 +1540,7 @@ async function main() {
   };
 
   // ---------- Loop: fixed-step simulation, interpolated rendering ----------
-  let lastRenderT = 0;
+  let lastRenderT = 0, menuElapsed = 0, wasPaused = false;
   let skyLitAt = env.settings.timeOfDay;
   let weatherClock = 0;
   let lastT = performance.now();
@@ -1686,6 +1715,9 @@ async function main() {
     stats.stepDt = stepDt;
     phys.wind.speed = env.settings.windSpeed;
     phys.wind.fromDeg = env.settings.windFromDeg;
+    // Covers the pause button, keyboard, settings and returning to the tab.
+    if (wasPaused && !sim.paused && !title.isOpen && !designing && lookingAt) putCameraOnHer();
+    wasPaused = sim.paused;
     const simAdvanceRaw = host.frame(frameDt, sim.timeScale, sim.paused);
     sim.simTime = host.simTime;
     stats.stepMs = host.stepMs;
@@ -1694,6 +1726,9 @@ async function main() {
     const renderT = host.renderTime();
     const simAdvance = Math.max(0, renderT - lastRenderT);
     lastRenderT = renderT;
+    // The sea and weather can run while the actual voyage stays paused.
+    menuElapsed = title.isOpen && sim.paused ? menuElapsed + frameDt : 0;
+    const sceneryTime = renderT + menuElapsed;
 
     // Ship's clock: runs with simulated time (rolling the date over at midnight). The sky and its
     // reflections are re-lit every few simulated minutes, which the sun's motion can't show anyway.
@@ -1760,7 +1795,8 @@ async function main() {
     }
     guard('thrown', () => tools?.updateThrown(simAdvance));
     ship.fittings.debris.cull(camera.position, camera.position.y < 0 || sim.cutaway);
-    ocean.followCrush(ship.crumple, ship.damageView);
+    const displayed = fleet.previewShip ?? ship;
+    ocean.followCrush(displayed.crumple, displayed.damageView);
     const asBuilt = fleet.previewedAfresh;
     ocean.setHullPose(asBuilt ? [{ m: asBuilt.matrixWorld, xa: -10, xb: titanic.lengthBP + 10 }] : pieces.map((pc) => ({ m: pc.g.matrixWorld, xa: pc.xa, xb: pc.xb })));
 
@@ -1806,7 +1842,7 @@ async function main() {
       wrecks.push({ g: pc.g, at: pieceMids[i], radius: (pc.xb - pc.xa) / 2 });
     });
     if (afresh) focus.set(afresh.x, 12, afresh.z);
-    if (lookingAt) {
+    if (lookingAt && !title.isOpen) {
       if (!fleet.ships.includes(lookingAt)) {
         // (She has gone, taken off the sea or out of reach: the camera comes back to her own ship.)
         const gone = lookingAt.p.name;
@@ -1820,7 +1856,7 @@ async function main() {
     }
     rig.update(frameDt, followed, focus, {
       wrecks,
-      surface: (x, z) => waves.height(x, z, renderT),
+      surface: (x, z) => waves.height(x, z, sceneryTime),
       canDive: sim.underwater,
       speed: Math.hypot(phys.main.body.linvel().x, phys.main.body.linvel().z),
       ground: cameraGround,
@@ -1838,14 +1874,14 @@ async function main() {
       const wz = -Math.sin(windAngle) * env.settings.windSpeed - lv.z;
       const localX = wx * fwdV.x + wz * fwdV.z, localZ = wz * fwdV.x - wx * fwdV.z;
       const apparent = Math.hypot(localX, localZ);
-      flagWind.value.set(apparent > 0.01 ? localX / apparent : -1, apparent > 0.01 ? localZ / apparent : 0, apparent, renderT);
+      flagWind.value.set(apparent > 0.01 ? localX / apparent : -1, apparent > 0.01 ? localZ / apparent : 0, apparent, sceneryTime);
       const upY = camUp.set(0, 1, 0).applyQuaternion(mainQ).y;
       const even = THREE.MathUtils.smoothstep(upY, 0.8, 0.95) * (1 - THREE.MathUtils.smoothstep(Math.abs(fwdV.y), 0.06, 0.16));
       const sideV = otherUp.set(0, 0, 1).applyQuaternion(mainQ);
       ocean.setShip(lv.x * fwdV.x + lv.z * fwdV.z, ship.broken ? 0 : even, simAdvance, ship.screws(), Math.hypot(lv.x, lv.z), lv.x * sideV.x + lv.z * sideV.z);
       ocean.setWind(env.settings.windSpeed, env.settings.windFromDeg + 180);
       ocean.setLight(env.keyDir, env.sun.color, env.sunLight, env.hemi.color, env.skyLight, env.night * (1 - env.settings.cloudCover));
-      setWaterLight(env.keyDir, env.sun.color, env.sunLight, renderT, waves.origin);
+      setWaterLight(env.keyDir, env.sun.color, env.sunLight, sceneryTime, waves.origin);
       mainCameraAbove.value = rig.underwater ? 0 : 1;
     }
     // (Up to ≈ 140 frames a second both are drawn every frame; above that, one of them on each frame in turn.)
@@ -1860,7 +1896,7 @@ async function main() {
     previousLook.copy(camera.quaternion);
     ocean.stepSim(simAdvance, renderT);
     const shown = terrain.showing;
-    ocean.update(camera.position.x, camera.position.z, renderT, shown === phys.ground ? phys.ground.terrain.ports
+    ocean.update(camera.position.x, camera.position.z, sceneryTime, shown === phys.ground ? phys.ground.terrain.ports
       : shown.terrain.ports.map((p) => ({ ...p, x: p.x - shown.origin.x + waves.origin.x, z: p.z - shown.origin.z + waves.origin.z })));
     ship.cutaway.update();
     ship.damageView.update();
@@ -1894,7 +1930,7 @@ async function main() {
     guard('simulated water', () => dynWater.update(simAdvance, frameDt, renderT, camera, rig.underwater && clearView() ? Math.max(0.55, 1 - 0.85 * env.night) : 1 - 0.85 * env.night));
     sinkingFx.update(simAdvance, renderT);
     // Rain stops when paused, but never falls faster than real time (streaks at 60× would be noise).
-    if (simAdvance > 0 || previous) weatherClock += frameDt;
+    if (simAdvance > 0 || title.isOpen) weatherClock += frameDt;
     weather.update(camera, weatherClock);
     ocean.rainfall.value.set(env.settings.rain, (weatherClock * 2.7) % 1);
     const t2 = performance.now();
@@ -1903,7 +1939,7 @@ async function main() {
       const depth = rig.underwater ? Math.max(0, -camera.position.y) : 0;
       env.dim = clearView() ? 0.35 + 0.65 * Math.exp(-depth / 250) : Math.exp(-depth / 70);
     }
-    env.update(focus, camera, sim.paused ? 0 : frameDt);
+    env.update(focus, camera, sim.paused && !title.isOpen ? 0 : frameDt);
     {
       // Under the surface: light fades with depth (visibility ≈ 60–250 m), the sea surface seen from below.
       // Above/below with hysteresis (see CameraRig), so waves at the lens don't flicker the look.
@@ -2008,7 +2044,15 @@ async function main() {
       camera.position.add(joltOff); camera.updateMatrixWorld();
       jolt.t = Math.max(0, jolt.t - frameDt);
     }
-    if (fitCanvas()) shaders.draw(() => { if (designing) renderer.render(scene, camera); else postFx.render(); });
+    if (fitCanvas()) {
+      shaders.draw(() => { if (designing) renderer.render(scene, camera); else postFx.render(); });
+      title.rendered(shaders.complete);
+      if (coveredFrames && shaders.complete && --coveredFrames === 0) {
+        const canvas = renderer.domElement;
+        canvas.style.transition = settings.data.accessibility.reduceMotion ? 'none' : 'opacity .45s ease';
+        canvas.style.opacity = '1';
+      }
+    }
     if (shook) { camera.position.sub(joltOff); camera.updateMatrixWorld(); }
     const t3 = performance.now();
     stats.oceanMs = stats.oceanMs * 0.9 + (t2 - t1) * 0.1;

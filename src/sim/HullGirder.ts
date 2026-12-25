@@ -173,7 +173,7 @@ export class HullGirder {
    * over ±`halfWidth` m (keel blocks into sediment; a sharp point load would only add a spike), and the
    * result is smoothed over a few steps because contact impulses jitter between solver iterations.
    */
-  setSupport(points: readonly { x: number; f: number }[], halfWidth = 6) {
+  setSupport(points: readonly { x: number; f: number }[], halfWidth = 6, response = 0.3) {
     const raw = this.supportRaw;
     raw.fill(0);
     for (const { x, f } of points) {
@@ -184,7 +184,7 @@ export class HullGirder {
       if (wsum <= 0) continue;
       for (let i = i0; i <= i1; i++) raw[i] += (f * Math.max(0, 1 - Math.abs(this.xs[i] - x) / (halfWidth + this.dx))) / wsum;
     }
-    for (let i = 0; i < this.n; i++) this.support[i] += (raw[i] - this.support[i]) * 0.3;
+    for (let i = 0; i < this.n; i++) this.support[i] += (raw[i] - this.support[i]) * response;
   }
 
   /** Total seabed support (N). */

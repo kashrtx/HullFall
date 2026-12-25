@@ -158,31 +158,50 @@ export class Fleet {
   private warmed: THREE.Object3D[] = [];
 
   /** The sister shown behind the main menu in the player's place (see preview), or null. */
-  private shownAs: Entry | null = null;
+  private shownAs: Pick<Entry, 'ship' | 'root'> | null = null;
+  // Never borrow a live NPC. It may be a wreck, or receive a late worker snapshot.
+  private readonly display = new Map<Liner, Pick<Entry, 'ship' | 'root'>>();
+  private displayModel(name: Liner) {
+    const pooled = this.pool.get(name);
+    if (pooled && !this.ships.includes(pooled.ship)) return pooled;
+    let model = this.display.get(name);
+    if (!model) {
+      const ship = new ShipEntity(linerSpec(name), new RAPIER.World({ x: 0, y: -G, z: 0 }), false);
+      const root = new THREE.Group();
+      root.add(ship.group);
+      this.display.set(name, model = { ship, root });
+    }
+    return model;
+  }
   /** Where she is shown as built, upright and afloat: her middle. Null: in the player's place and pose. */
   private afresh: THREE.Vector3 | null = null;
   /**
    * Behind the main menu: one of the pooled sisters drawn exactly where the player's ship is (she is hidden meanwhile),
    * so choosing a ship shows her at once. Drawn only, never simulated: her pose is the player's, every frame (see
-   * posePreview). null puts her away. An active NPC lends her view while the voyage is paused.
+   * posePreview). null puts her away. Active NPCs keep their own poses.
    */
   preview(name: Liner | null, afresh: THREE.Vector3 | null = null): boolean {
     this.afresh = afresh;
     if (this.shownAs) {
       const e = this.shownAs;
-      if (!this.ships.includes(e.ship)) e.root.removeFromParent();
-      e.effects.group.visible = true;
+      e.root.removeFromParent();
+      const pooled = this.pool.get(e.ship.p.name as Liner);
+      if (pooled === e) pooled.effects.group.visible = true;
       this.shownAs = null;
     }
     // (As built, the player's own liner is another of her: her own is the wreck.)
     if (!name || (name === this.player.p.name && !afresh)) return true;
-    const e = this.pool.get(name) ?? this.build(name);
+    const e = this.displayModel(name);
     // (Her own smoke and wake would be made by a ship that is not moving: the player's, from the same funnels, show.)
-    e.effects.group.visible = false;
+    const pooled = this.pool.get(name);
+    if (pooled === e) pooled.effects.group.visible = false;
+    e.ship.syncVisual(-1);
     if (!e.root.parent) this.group.add(e.root);
     this.shownAs = e;
+    this.positionPreview();
     return true;
   }
+  get previewShip() { return this.shownAs?.ship; }
   get previewing(): boolean { return this.shownAs !== null; }
   /** The one shown as built (see preview): her group, for the sea to make room for. */
   get previewedAfresh(): THREE.Object3D | null { return this.afresh && this.shownAs ? this.shownAs.ship.group : null; }
@@ -193,6 +212,12 @@ export class Fleet {
     if (!e) return;
     e.ship.shader.flagWind.value.copy(this.player.shader.flagWind.value);
     e.ship.shader.shipLights.value = 1;
+    this.positionPreview();
+    e.ship.cull(camera.position, camera.position.y < 0, camera.far, clarity, lodPx);
+  }
+
+  private positionPreview() {
+    const e = this.shownAs!;
     const from = this.player.group, to = e.ship.group;
     if (this.afresh) {
       // As a voyage begins: heading along the map, upright at her draught, her middle where asked.
@@ -203,7 +228,6 @@ export class Fleet {
       to.quaternion.copy(from.quaternion);
     }
     to.updateMatrixWorld();
-    e.ship.cull(camera.position, camera.position.y < 0, camera.far, clarity, lodPx);
   }
 
   private detach(e: Entry) {

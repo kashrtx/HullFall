@@ -107,6 +107,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
   };
   const P = mountsFor(p.name);
   const props = { port: makeProp(P.port), starboard: makeProp(P.starboard), centre: makeProp(P.centre) };
+  let centreShaft: THREE.Mesh;
   // Centre shaft: out of the propeller post (forward edge of the aperture, x ≈ 2.77 m) into the screw's
   // boss, the post swelling round it, and the opening it turns in plated all round.
   {
@@ -115,6 +116,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     shaftMat.positionNode = shader.bentPosition();
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 3.0, 16).rotateZ(Math.PI / 2), shaftMat);
     shaft.geometry.translate(c.x + 1.9, c.y, 0);
+    centreShaft = shaft;
     group.add(shaft);
     const ring = new THREE.Mesh(new THREE.LatheGeometry([[0.3, 0], [0.72, 0], [0.86, 0.12], [0.9, 0.5], [0.9, 2], [0.8, 4], [0.6, 6]].map(([r, y]) => new THREE.Vector2(r, y)), 24).rotateZ(-Math.PI / 2), bossMat);
     ring.geometry.translate(APERTURE.x + APERTURE.hx - APERTURE.inset - 0.12, c.y, 0);
@@ -144,6 +146,7 @@ export function buildShipVisuals(p: ShipParticulars, hull: ParametricHull, profi
     screw(props.starboard, 'Starboard screw', 'starboard', P.starboard.diameter), screw(props.port, 'Port screw', 'port', P.port.diameter),
     screw(props.centre, 'Centre screw', 'centre', P.centre.diameter),
     { mesh: rudder, label: 'Rudder', what: 'rudder', anchor: (x) => x > -0.35 },
+    { mesh: centreShaft, label: 'Centre shaft bossing', what: null, anchor: x => x >= P.centre.x + 2.8 },
     ...bossings.map((mesh, i) => ({ mesh, label: `${i ? 'Port' : 'Starboard'} shaft bossing`, what: null, anchor: (x: number, y: number, z: number) => Math.abs(z) < hull.halfBreadth(x, y) + 0.25 })),
   ];
   return { group, hullMesh, propellers, props, rudder, own, mats, funnels: [...ext.funnels, ...ext.masts] };

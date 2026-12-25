@@ -304,6 +304,7 @@ export class MainMenu {
     if (!this.open_) return;
     this.onConditions(null);
     this.swapId++;
+    this.reveal?.(); this.reveal = undefined;
     this.dip.classList.remove("on");
     this.open_ = false;
     clearInterval(this.timer);
@@ -349,6 +350,7 @@ export class MainMenu {
       this.choice = { ...this.choice, ship: this.active.name as Liner, portsOpen: !!this.active.portsOpen, waters: (settings.data.world.land as NewVoyage['waters']) ?? 'off' };
       this.syncNew();
       this.onConditions(this.choice);
+      this.preview(this.choice.ship);
       this.fresh.querySelector<HTMLElement>('[data-g=ship] [aria-checked=true]')?.focus({ preventScroll: true });
     } else if (p === 'night') {
       this.onConditions(this.era);
@@ -358,7 +360,7 @@ export class MainMenu {
       for (const b of this.night.querySelectorAll<HTMLElement>('[data-g=night] button')) b.querySelector('span')!.textContent = sc.ships[b.dataset.v as Liner];
       this.night.querySelector<HTMLElement>('.ports1916')!.hidden = this.era !== '1916';
       this.nightShip = this.era === '1916' && this.active.name === 'RMS Titanic' ? 'HMHS Britannic' : this.active.name as Liner;
-      if (this.nightShip !== this.active.name) this.preview(this.nightShip);
+      this.preview(this.nightShip);
       this.syncNight();
       this.night.querySelector<HTMLElement>('[aria-checked=true]')?.focus({ preventScroll: true });
     } else {
@@ -398,6 +400,18 @@ export class MainMenu {
       : 'The voyage under way now will be put aside for good.';
   }
 
+  // Reveal only after complete frames, even if shader compilation spans many refreshes.
+  private readyFrames = 0;
+  private reveal?: () => void;
+  private waitForPicture() {
+    this.readyFrames = 0;
+    return new Promise<void>(resolve => { this.reveal = resolve; });
+  }
+  rendered(complete: boolean) {
+    if (!this.reveal) return;
+    this.readyFrames = complete ? this.readyFrames + 1 : 0;
+    if (this.readyFrames >= 2) { this.reveal(); this.reveal = undefined; }
+  }
   /**
    * Show a ship behind the menu (null: the one in command), through a dip to black: the screen darkens, the ship is
    * changed while nothing can be seen, and the picture comes back with her in it, named in the corner.
@@ -411,12 +425,14 @@ export class MainMenu {
       const reduce = settings.data.accessibility.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
       this.caption.classList.remove('on');
       this.dip.classList.add('on');
-      if (!reduce) await wait(400);
+      if (!reduce) await Promise.allSettled(this.dip.getAnimations().map(a => a.finished));
+      // Give the compositor a painted, fully opaque frame before a cold build.
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
       if (id !== this.swapId) return;
       this.onPreview(want === this.active.name ? null : want);
       this.shown = want;
       // (A frame or two to draw her before the picture comes back.)
-      await wait(reduce ? 0 : 160);
+      await this.waitForPicture();
       if (id !== this.swapId) return;
       this.dip.classList.remove('on');
       this.caption.querySelector('b')!.textContent = want;
@@ -449,5 +465,3 @@ export class MainMenu {
     if (!this.gfx.hidden) this.gfx.querySelector('.fps')!.textContent = f > 0 ? `Running at ${Math.round(f)} frames a second` : '';
   }
 }
-
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
